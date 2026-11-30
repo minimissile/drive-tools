@@ -6,6 +6,7 @@ import { Button, Field, Notice } from "../ui/primitives";
 import { Pagination } from "../ui/Pagination";
 import {
   publishingQuestionIssue,
+  publishingQuestionLimit,
   type PublishingQuestion,
   type PublishingRecord,
 } from "../../shared/zhidao-workflow";
@@ -82,7 +83,7 @@ export function PublishingReview({
     !record.links.length &&
     !Object.keys(record.rowShares ?? {}).length &&
     !record.publicationRunId &&
-    !!record.generation?.excludedKeywords?.length;
+    effective.length < publishingQuestionLimit;
   const changeRows = (next: PublishingQuestion[]) => {
     onDirty();
     draft.update({ rows: next });
@@ -104,8 +105,8 @@ export function PublishingReview({
             <span className="muted"> · 已确认 {confirmed} 条</span>
           </strong>
           <p className="publishing-help">
-            检查标题和回答，确认后按实际条数准备独立链接。扩展覆盖会检索补充资料、重新分组并生成，计入现有
-            AI 预算；新结果通过前保留原稿。
+            确认后按问答条数准备独立链接。可扩展关键词，让 AI
+            补充适合这份资源的问答。
           </p>
         </div>
         <div className="publishing-review-actions">
@@ -318,6 +319,15 @@ export function PublishingReview({
                 />
               </Field>
               {issue ? <Notice warning>{issue}</Notice> : null}
+              {!row.reviewed
+                ? record.generation?.validation?.suggestions
+                    ?.filter((suggestion) => suggestion.rowId === row.id)
+                    .map((suggestion, i) => (
+                      <p className="publishing-review-suggestion" key={i}>
+                        <strong>编辑建议</strong> {suggestion.reason}
+                      </p>
+                    ))
+                : null}
             </section>
           );
         })}

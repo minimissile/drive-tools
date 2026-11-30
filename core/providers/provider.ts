@@ -11,7 +11,13 @@ import type { ProviderShareStatsPage } from "../../shared/share-statistics";
 import type { ShareCreationOptions } from "../../shared/share-options";
 export type JsonObject = Record<string, any>;
 export interface ProviderTransport {
-  storageRequest?(accountId: string, url: string, init: RequestInit): Promise<Response>;
+  /** Reinitialize the same account's official web session; never replay a write. */
+  refreshSession?(accountId: string): Promise<void>;
+  storageRequest?(
+    accountId: string,
+    url: string,
+    init: RequestInit,
+  ): Promise<Response>;
   fileBytes?(
     accountId: string,
     url: string,
@@ -58,12 +64,19 @@ export interface TransferResult {
 export interface TransferSource {
   inspect(parentId: string, page: number): Promise<ShareInspection>;
   /** Resolve read-only prerequisites before the caller journals the remote write. */
-  prepare(selected: RemoteFile[], path: string): Promise<() => Promise<TransferResult>>;
+  prepare(
+    selected: RemoteFile[],
+    path: string,
+  ): Promise<() => Promise<TransferResult>>;
 }
 export interface DriveProvider {
   readSharePassphrase?(account: Account, share: OwnShare): Promise<string>;
-  fileCapabilities?(account: Account): Promise<import("../../shared/drive-files").DriveDirectory["capabilities"]>;
-  membership?(account: Account): Promise<import("../../shared/drive-membership").DriveMembership>;
+  fileCapabilities?(
+    account: Account,
+  ): Promise<import("../../shared/drive-files").DriveDirectory["capabilities"]>;
+  membership?(
+    account: Account,
+  ): Promise<import("../../shared/drive-membership").DriveMembership>;
   readFile?(
     account: Account,
     file: RemoteFile,
@@ -101,11 +114,21 @@ export interface DriveProvider {
   ): Promise<ShareInspection>;
   list(account: Account, parentId: string): Promise<RemoteFile[]>;
   /** Explicit, resumable own-directory metadata reads; null next means complete. */
-  listPage?(account: Account, parentId: string, cursor?: string): Promise<import("../../shared/drive-sync").DriveListPage>;
+  listPage?(
+    account: Account,
+    parentId: string,
+    cursor?: string,
+  ): Promise<import("../../shared/drive-sync").DriveListPage>;
   ensureFolder(account: Account, path: string): Promise<string>;
   /** Resolve the parent before the caller records a fresh archive folder request. */
-  prepareArchiveFolder?(account: Account, path: string): Promise<(() => Promise<string>) | null>;
-  openTransferSource?(account: Account, source: ShareInput): Promise<TransferSource>;
+  prepareArchiveFolder?(
+    account: Account,
+    path: string,
+  ): Promise<(() => Promise<string>) | null>;
+  openTransferSource?(
+    account: Account,
+    source: ShareInput,
+  ): Promise<TransferSource>;
   assertArchiveTransferSize?(
     account: Account,
     source: ShareInput,
@@ -151,7 +174,9 @@ export interface DriveProvider {
   ownShareLookup?(
     account: Account,
     signal?: AbortSignal,
-  ): Promise<(files: RemoteFile[], shareId?: string) => Promise<OwnShare | null>>;
+  ): Promise<
+    (files: RemoteFile[], shareId?: string) => Promise<OwnShare | null>
+  >;
   recoverOwnShare(
     account: Account,
     source: ShareInput,

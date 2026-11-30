@@ -1,375 +1,462 @@
-import { chooseOption } from "./e2e-select.mjs";
-// Browser plugin not available. Exercise the real Electron renderer and IPC
-// using the existing Playwright workflow with isolated, offline sessions.
-import { _electron as electron } from "playwright-core";
-import { createRequire } from "node:module";
-import { mkdtemp, mkdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-const require = createRequire(import.meta.url);
-const dataPath = await mkdtemp(join(tmpdir(), "panxu-share-statistics-e2e-"));
-const evidence =
-  process.env.PANXU_QA_DIR ??
-  (await mkdtemp(join(tmpdir(), "panxu-share-statistics-evidence-")));
-await mkdir(evidence, { recursive: true });
-const dev = process.env.PANXU_E2E_DEV === "1";
-const env = {
-  ...process.env,
-  PANXU_DATA_DIR: dataPath,
-  ...(dev
-    ? { PANXU_DEV_URL: "http://127.0.0.1:8070", PANXU_DEV_ROOT: process.cwd() }
-    : {}),
-};
-delete env.ELECTRON_RUN_AS_NODE;
-const app = await electron.launch({
-  executablePath: process.env.PANXU_ELECTRON_PATH ?? require("electron"),
-  args: [dev ? join(process.cwd(), "dist-dev") : process.cwd()],
-  env,
-  timeout: 45000,
-});
-const errors = [],
-  checks = [];
-let page;
-try {
-  page = await app.firstWindow();
-  page.on("pageerror", (e) => errors.push(e.message));
-  page.on("console", (m) => {
-    if (m.type() === "error") errors.push(m.text());
+import { mkdir, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chooseOption } from "./e2e-select.mjs";
+
+// The route affects this renderer only. Provider transport and CSV contents
+// are exercised separately with the temporary database in share-statistics.test.ts.
+async function mockShareStatistics(method, args) {
+  const qa = (window.__shareStatisticsQa ??= {
+    phase: sessionStorage.getItem("share-statistics-qa-phase") ?? "empty",
+    calls: [],
   });
-  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "资源库", exact: true }).click();
-  await page.locator(".resource-list").waitFor();
-  await page.evaluate(() =>
-    window.panxu.invoke("updater.configure", { autoCheck: false }),
-  );
-  await app.evaluate(() => {
-    globalThis.fetch = async () => {
-      throw new Error("统计测试禁止外部网络请求");
+  const time = "2026-11-30T03:20:00Z";
+  const accounts = [
+    ["baidu", "课程资料"],
+    ["quark", "学习归档"],
+    ["uc", "UC 资料"],
+    ["xunlei", "迅雷资料"],
+    ["pikpak", "PikPak 资料"],
+    ["guangya", "光鸭归档"],
+    ["cmcc", "移动云盘归档"],
+  ].map(([provider, alias]) => ({
+    id: provider,
+    alias,
+    provider,
+    enabled: true,
+    uid: "fixture-owner",
+    status: "connected",
+  }));
+  const configured = qa.phase !== "empty";
+  const synced = ["ready", "updated", "failed"].includes(qa.phase);
+  const historyMetric = (value, added = null) => ({
+    value,
+    added,
+    atLeast: false,
+    known: value == null ? 0 : 1,
+    unknown: value == null ? 1 : 0,
+    compared: Number(added != null),
+  });
+  const snapshots = synced
+    ? [1, ...(qa.phase !== "ready" ? [2] : [])].reverse().map((id) => ({
+        id,
+        capturedAt: id === 1 ? time : "2026-11-30T04:20:00Z",
+        baseline: id === 1,
+        provider: id === 2 ? "baidu" : undefined,
+        accountId: id === 2 ? "baidu" : undefined,
+        filtered: false,
+        total: id === 1 ? 56 : 1,
+        newShares: id === 1 ? null : 0,
+        summary: {
+          views:
+            id === 1
+              ? {
+                  value: 629,
+                  atLeast: true,
+                  known: 54,
+                  unknown: 2,
+                  added: null,
+                }
+              : historyMetric(119, 10),
+          saves: historyMetric(id === 1 ? 8 : 5),
+          downloads: historyMetric(0),
+          ...(id === 1 ? { trafficBytes: historyMetric(2048) } : {}),
+        },
+      }))
+    : [];
+  if (method === "snapshot") {
+    const base = await window.panxu.invoke(method, args);
+    return {
+      ...base,
+      accounts: configured ? accounts : [],
+      resources: [],
+      jobs: [],
+      drafts: [],
     };
+  }
+  if (method === "shareStats.refresh") {
+    qa.calls.push({ method, args });
+    qa.phase =
+      qa.phase === "ready"
+        ? "updated"
+        : qa.phase === "updated"
+          ? "failed"
+          : "ready";
+    return args.accountIds.map((accountId) => ({
+      accountId,
+      count: qa.phase === "failed" ? 0 : 1,
+      status: qa.phase === "failed" ? "failed" : "success",
+      message: qa.phase === "failed" ? "官网读取超时" : "同步成功",
+    }));
+  }
+  if (method === "shareStats.export") {
+    qa.calls.push({ method, args });
+    return "/tmp/分享统计.csv";
+  }
+  if (method === "shareStats.snapshots")
+    return { items: snapshots, total: snapshots.length, page: 1, pageSize: 15 };
+  if (method === "shareStats.open") {
+    qa.calls.push({ method, args });
+    return true;
+  }
+  if (method === "shareStats.list") {
+    if (qa.readError) throw new Error("本地统计读取失败");
+    const pageSize = args.pageSize;
+    const phase = qa.phase;
+    const metric = (
+      value,
+      precision = value == null ? "unknown" : "exact",
+    ) => ({
+      value,
+      precision,
+    });
+    const record = (provider, index, views, saves, downloads) => ({
+      accountId: provider,
+      accountAlias: accounts.find((a) => a.id === provider).alias,
+      provider,
+      shareId: `${provider}-${index}`,
+      title:
+        provider === "baidu"
+          ? "桌面设计工具安装与常见问题排查指南"
+          : provider === "xunlei"
+            ? "迅雷课程配套文档"
+            : `归档资料 ${index}`,
+      url: `https://${
+        {
+          baidu: "pan.baidu.com",
+          xunlei: "pan.xunlei.com",
+          quark: "pan.quark.cn",
+          uc: "drive.uc.cn",
+          pikpak: "mypikpak.com",
+          guangya: "www.guangyapan.com",
+          cmcc: "yun.139.com",
+        }[provider]
+      }/s/${provider}-${index}`,
+      syncedAt: time,
+      state: "active",
+      present: provider !== "quark" || index !== 50 || phase === "ready",
+      metrics: {
+        views: metric(views, provider === "xunlei" ? "at_least" : undefined),
+        saves: metric(saves),
+        downloads: metric(downloads),
+        ...(provider === "guangya" ? { trafficBytes: metric(2048) } : {}),
+      },
+      previousAt: provider === "baidu" && phase !== "ready" ? time : null,
+      previousMetrics:
+        provider === "baidu" && phase !== "ready"
+          ? { views: metric(109), saves: metric(5), downloads: metric(0) }
+          : null,
+      resourceId: provider === "baidu" ? "resource" : null,
+      resourceTitle:
+        provider === "baidu"
+          ? "桌面应用安装、中文环境配置、使用入门和常见故障排查"
+          : null,
+      targetPath:
+        provider === "baidu"
+          ? "/课程/工具安装/桌面应用安装与中文环境配置/使用入门"
+          : null,
+    });
+    const all = synced
+      ? [
+          record("baidu", 0, phase === "ready" ? 109 : 119, 5, 0),
+          record("xunlei", 0, 100, null, null),
+          record("pikpak", 0, 12, 3, null),
+          ...Array.from({ length: 51 }, (_, i) => record("quark", i, 8, 0, 0)),
+          record("guangya", 0, null, null, null),
+          record("cmcc", 0, null, null, null),
+        ]
+      : [];
+    const items = all.filter(
+      (row) =>
+        (!args.provider || row.provider === args.provider) &&
+        (!args.accountId || row.accountId === args.accountId) &&
+        (args.scope !== "managed" || row.resourceId) &&
+        (args.state === "missing"
+          ? !row.present
+          : row.present &&
+            (args.state === "all" || row.state === args.state)) &&
+        (!args.query ||
+          [row.title, row.url, row.resourceTitle]
+            .join(" ")
+            .includes(args.query)),
+    );
+    const metricNames = ["views", "saves", "downloads"];
+    if (
+      args.provider === "guangya" ||
+      items.some((row) => row.provider === "guangya")
+    )
+      metricNames.push("trafficBytes");
+    const summary = Object.fromEntries(
+      metricNames.map((name) => {
+        const applicable =
+          name === "trafficBytes"
+            ? items.filter((row) => row.provider === "guangya")
+            : items;
+        const values = applicable
+          .map((row) => row.metrics[name])
+          .filter((m) => m?.value != null);
+        return [
+          name,
+          {
+            value: values.length
+              ? values.reduce((sum, m) => sum + m.value, 0)
+              : null,
+            atLeast: values.some((m) => m.precision === "at_least"),
+            known: values.length,
+            unknown: applicable.length - values.length,
+            added:
+              name === "views" &&
+              phase !== "ready" &&
+              applicable.some((row) => row.provider === "baidu")
+                ? 10
+                : null,
+            compared: name === "views" && phase !== "ready" ? 1 : 0,
+          },
+        ];
+      }),
+    );
+    const page = Math.min(
+      args.page,
+      Math.max(1, Math.ceil(items.length / pageSize)),
+    );
+    return {
+      items: items.slice((page - 1) * pageSize, page * pageSize),
+      total: items.length,
+      summary,
+      newShares: phase === "ready" || !synced ? null : 0,
+      page,
+      pageSize,
+      syncs: (configured ? accounts : []).map((a) => {
+        return {
+          accountId: a.id,
+          status: !synced
+            ? "never"
+            : a.provider === "uc"
+              ? "disabled"
+              : qa.phase === "failed" && a.provider === "baidu"
+                ? "failed"
+                : "success",
+          succeededAt: synced ? time : null,
+          count: all.filter((row) => row.provider === a.provider && row.present)
+            .length,
+          error:
+            qa.phase === "failed" && a.provider === "baidu"
+              ? "官网读取超时"
+              : null,
+        };
+      }),
+    };
+  }
+  if (method === "share.open") throw new Error("测试窗口不打开真实分享链接");
+  return window.panxu.invoke(method, args);
+}
+
+export async function run({ page, windowId, checkpoint }) {
+  const evidence =
+    process.env.PANXU_QA_DIR ??
+    (await mkdtemp(join(tmpdir(), "panxu-share-statistics-")));
+  await mkdir(evidence, { recursive: true });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.route("**/src/api/client.ts*", async (route) => {
+    const response = await route.fetch();
+    const source = await response.text();
+    const patched = source.replace(
+      /return window\.panxu\.invoke[^;]+;/,
+      "return mockShareStatistics(method, args);",
+    );
+    assert.notEqual(patched, source);
+    await route.fulfill({
+      response,
+      body: mockShareStatistics.toString() + "\n" + patched,
+      contentType: "application/javascript",
+    });
   });
-  assert.match(await page.title(), /盘序/);
-  if (dev) assert.equal(new URL(page.url()).origin, "http://127.0.0.1:8070");
-  else assert.match(page.url(), /dist\/index.html/);
-  const nav = page.getByRole("navigation", { name: "主导航" });
-  await nav.getByRole("button", { name: "分享统计", exact: true }).click();
+  await page.reload();
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const select = (label, value) =>
+    chooseOption(
+      page.getByRole("combobox", { name: label, exact: true }),
+      value,
+    );
+  const summary = page.locator(".share-stats-summary");
+  const rows = page.locator(".share-stats-table tbody tr");
+  const accountDetails = page.locator(".share-stats-sync summary");
+  const table = page.getByRole("table", { name: "本人分享明细", exact: true });
+  const search = page.getByRole("searchbox", {
+    name: "搜索分享统计",
+    exact: true,
+  });
+  const sync = button("同步筛选账号");
+
   await page
     .getByRole("heading", { name: "还没有分享统计", exact: true })
     .waitFor();
-  await page.screenshot({
-    path: join(evidence, "01-share-statistics-empty.png"),
-  });
-  checks.push("页面身份、首屏、空态及账号入口");
-  const accounts = await page.evaluate(async () => {
-    const result = [];
-    for (const [provider, alias] of [
-      ["quark", "夸克资料账号"],
-      ["uc", "UC资料账号"],
-      ["baidu", "百度资料账号"],
-      ["xunlei", "迅雷待重新登录账号"],
-    ])
-      result.push(
-        await window.panxu.invoke("account.add", { provider, alias }),
-      );
-    return result;
-  });
-  await app.evaluate(async ({ session }, accounts) => {
-    globalThis.__shareStatisticsQa = { phase: 0, calls: [], failure: false };
-    for (const a of accounts.filter((a) => a.provider !== "xunlei")) {
-      const s = session.fromPartition(`persist:panxu-${a.id}`);
-      await s.protocol.handle("https", (request) => {
-        const url = new URL(request.url),
-          qa = globalThis.__shareStatisticsQa;
-        qa.calls.push({
-          accountId: a.id,
-          path: url.pathname,
-          method: request.method,
-        });
-        const response = (data) =>
-          new Response(JSON.stringify(data), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
-        if (url.pathname === "/account/info")
-          return response({
-            success: true,
-            code: "OK",
-            data: { user_id: `qa-${a.id}`, nickname: "统计验收本人" },
-          });
-        if (url.pathname === "/api/gettemplatevariable")
-          return response({
-            errno: 0,
-            result: {
-              uk: `qa-${a.id}`,
-              bdstoken: "fixture-only",
-              username: "本人",
-            },
-          });
-        if (qa.failure && a.provider === "quark")
-          return response({
-            code: 500,
-            status: 500,
-            message: "测试中的网络失败",
-          });
-        if (url.pathname === "/share/record")
-          return response({
-            errno: 0,
-            total: 1,
-            list: [
-              {
-                shareId: "baidu-stat",
-                title: "百度分享统计示例",
-                shortlink: "https://pan.baidu.com/s/1baidu-stat",
-                status: 0,
-                vCnt: 109,
-                tCnt: 5,
-                dCnt: 0,
-                ctime: 1792020000,
-              },
-            ],
-          });
-        if (url.pathname.endsWith("share/mypage/detail")) {
-          const rows =
-            a.provider === "quark"
-              ? Array.from({ length: qa.phase ? 54 : 55 }, (_, i) => ({
-                  share_id: `q-${i}`,
-                  title:
-                    i === 0
-                      ? "从零开始的设计工具安装指南"
-                      : i === 1
-                        ? "安装课程 · 第一讲"
-                        : `实用软件资料 ${String(i).padStart(2, "0")}`,
-                  share_url: `https://pan.quark.cn/s/q-${i}?pwd=not-exported`,
-                  status: 1,
-                  click_pv:
-                    i === 0
-                      ? 120 + qa.phase * 10
-                      : i === 2
-                        ? undefined
-                        : 55 - i,
-                  save_pv: i === 0 ? 18 : 0,
-                  download_pv: i === 0 ? 9 : 0,
-                  created_at: 1792020000000,
-                }))
-              : [
-                  {
-                    share_id: "uc-stat",
-                    title: "UC多端传输使用说明",
-                    share_url: "https://drive.uc.cn/s/uc-stat",
-                    status: 1,
-                    click_pv: 18,
-                    save_pv: 2,
-                  },
-                ];
-          return response({
-            code: 0,
-            status: 200,
-            data: { list: rows },
-            metadata: { _total: rows.length },
-          });
-        }
-        throw new Error(`测试未允许的请求：${url.pathname}`);
-      });
-    }
-  }, accounts);
-  const db = new DatabaseSync(join(dataPath, "panxu.db"));
-  for (const a of accounts)
-    db.prepare(
-      "UPDATE accounts SET uid=?,status='connected',verified_at=? WHERE id=?",
-    ).run(`qa-${a.id}`, new Date().toISOString(), a.id);
-  const thunder = accounts.find((a) => a.provider === "xunlei");
-  const snapshotAt = "2026-10-16T01:00:00.000Z";
-  const metric = (value, precision = "exact") => ({ value, precision });
-  db.prepare(
-    "INSERT INTO share_statistics(account_id,share_id,owner_uid,data,synced_at) VALUES(?,?,?,?,?)",
-  ).run(
-    thunder.id,
-    "thunder-stat",
-    `qa-${thunder.id}`,
-    JSON.stringify({
-      shareId: "thunder-stat",
-      title: "迅雷历史分享快照",
-      url: "https://pan.xunlei.com/s/thunder-stat",
-      state: "active",
-      createdAt: snapshotAt,
-      expiresAt: null,
-      metrics: {
-        views: metric(100, "at_least"),
-        saves: metric(null, "unknown"),
-        downloads: metric(null, "unknown"),
-      },
-    }),
-    snapshotAt,
+  assert.equal(await summary.count(), 0);
+  assert.equal(await sync.isDisabled(), true);
+  await button("前往账号管理").waitFor();
+  await page.evaluate(() =>
+    sessionStorage.setItem("share-statistics-qa-phase", "configured"),
   );
-  db.prepare(
-    "INSERT INTO share_statistics_syncs(account_id,status,attempted_at,succeeded_at,share_count) VALUES(?,'success',?,?,1)",
-  ).run(thunder.id, snapshotAt, snapshotAt);
-  const quark = accounts.find((a) => a.provider === "quark");
-  db.prepare(
-    "INSERT INTO resources(id,title,source_url,source_key,provider,category,tags,summary,created_at,updated_at) VALUES('stat-resource','设计工具安装资料','https://pan.quark.cn/s/source-stat','source-stat','quark','工具','[]','本人资料',?,?)",
-  ).run(snapshotAt, snapshotAt);
-  db.prepare(
-    "INSERT INTO copies(id,resource_id,account_id,directory,status,share_id,share_url,share_owner_uid,created_at,updated_at) VALUES('stat-copy','stat-resource',?,'/盘序资源/设计工具','ready','q-0','https://pan.quark.cn/s/q-0',?,?,?)",
-  ).run(quark.id, `qa-${quark.id}`, snapshotAt, snapshotAt);
-  db.prepare(
-    "INSERT INTO split_items(id,copy_id,file_id,file,ancestors,path,depth,status,share_id,share_url,owner_uid) VALUES('stat-child','stat-copy','file','{}','[]','课程 / 第一讲',1,'ready','q-1','https://pan.quark.cn/s/q-1',?)",
-  ).run(`qa-${quark.id}`);
+  // Re-read the account snapshot through the normal renderer command flow.
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "工作台", exact: true })
+    .click();
   await page.reload();
-  await page.getByRole("heading", { name: "分享统计", exact: true }).waitFor();
-  await page.getByRole("button", { name: "同步筛选账号", exact: true }).click();
   await page
-    .getByText("同步完成：3个账号成功，1个失败，0个跳过。", { exact: true })
-    .waitFor();
-  await page
-    .locator(".share-stats-summary .panel")
-    .first()
-    .getByText("58", { exact: true })
-    .waitFor();
-  await page
-    .locator(".share-stats-table tbody tr")
-    .first()
-    .getByText("首次同步，无增量", { exact: true })
-    .first()
-    .waitFor();
-  checks.push("真实IPC与三盘只读适配同步；迅雷认证失败保留历史快照");
-  await page.screenshot({
-    path: join(evidence, "02-share-statistics-overview.png"),
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "分享统计", exact: true })
+    .click();
+  await select("统计网盘", "quark");
+  assert.equal(await sync.isEnabled(), true);
+  await select("统计网盘", "");
+  await sync.click();
+  await summary.getByText("56", { exact: true }).waitFor();
+  await page.getByText("离线可查看最近快照", { exact: true }).waitFor();
+  const syncToast = page.locator(".toast").filter({ hasText: "同步完成" });
+  if (await syncToast.isVisible())
+    await syncToast.getByRole("button", { name: "关闭提示" }).click();
+  await rows.first().getByText("首次同步", { exact: true }).waitFor();
+  await table.getByText("100+", { exact: true }).waitFor();
+  assert.equal(await rows.count(), 50);
+  assert.deepEqual(
+    (await page.evaluate(() => window.__shareStatisticsQa.calls[0])).args
+      .accountIds,
+    ["baidu", "quark", "uc", "xunlei", "pikpak", "guangya", "cmcc"],
+  );
+  const layout = await page.locator(".share-stats-list").evaluate((panel) => {
+    const table = panel.querySelector("table");
+    const scroller = table.parentElement;
+    const toolbar = panel.querySelectorAll(
+      ".share-stats-toolbar :is(.search, .select-control)",
+    );
+    return {
+      tableTop: table.getBoundingClientRect().top,
+      tableFits: scroller.scrollWidth <= scroller.clientWidth,
+      filterRows: new Set(
+        Array.from(toolbar, (c) => Math.round(c.getBoundingClientRect().top)),
+      ).size,
+      fullRows: [...table.tBodies[0].rows].filter(
+        (r) => r.getBoundingClientRect().bottom <= window.innerHeight,
+      ).length,
+    };
   });
-  await chooseOption(page.getByLabel("统计网盘"), "baidu");
-  const baiduRow = page
-    .locator(".share-stats-table tbody tr")
-    .filter({ hasText: "百度分享统计示例" });
-  await baiduRow.waitFor();
+  await page.screenshot({ path: join(evidence, "01-overview.png") });
+  assert.equal(layout.tableFits, true, JSON.stringify(layout));
+  assert.equal(layout.filterRows, 1, JSON.stringify(layout));
+  assert.ok(layout.fullRows >= 4, JSON.stringify(layout));
+
+  await button("下一页").click();
+  await page.getByText("第 2 / 2 页 · 共 56 个分享", { exact: true }).waitFor();
+  await table.getByText("归档资料 50", { exact: true }).waitFor();
+  await select("统计范围", "managed");
+  await table
+    .getByText("桌面设计工具安装与常见问题排查指南", { exact: true })
+    .waitFor();
+  assert.equal(await rows.count(), 1);
+  await button("查看分享").click();
+  assert.deepEqual(
+    await page.evaluate(() => window.__shareStatisticsQa.calls.at(-1)),
+    {
+      method: "shareStats.open",
+      args: { accountId: "baidu", shareId: "baidu-0" },
+    },
+  );
+  await button("导出 CSV").click();
+  await page
+    .locator(".toast[data-tone=success]")
+    .filter({ hasText: "已导出当前筛选的全部分享统计。" })
+    .waitFor();
   assert.equal(
-    await baiduRow.locator("td").nth(2).locator("strong").textContent(),
-    "109",
+    (await page.evaluate(() => window.__shareStatisticsQa.calls.at(-1))).args
+      .scope,
+    "managed",
   );
+
+  await select("统计范围", "all");
+  await search.fill("无匹配的标题");
+  await page
+    .getByRole("heading", { name: "没有符合条件的分享", exact: true })
+    .waitFor();
+  await button("清除明细筛选").click();
+  await table.waitFor();
+  await select("统计网盘", "uc");
+  await page
+    .getByRole("heading", { name: "所选网盘的统计已禁用", exact: true })
+    .waitFor();
+  assert.equal(await sync.isDisabled(), true);
+  await select("统计网盘", "guangya");
+  await table.getByText("2 KiB", { exact: true }).waitFor();
+  await summary.getByText("2 KiB", { exact: true }).waitFor();
+  await select("统计排序", "trafficBytes");
+  await select("统计网盘", "cmcc");
+  await table.getByText("移动云盘归档", { exact: true }).waitFor();
   assert.equal(
-    await baiduRow.locator("td").nth(4).locator("strong").textContent(),
-    "0",
+    await table
+      .getByRole("columnheader", { name: "下载流量", exact: true })
+      .count(),
+    0,
   );
-  await chooseOption(page.getByLabel("统计网盘"), "uc");
-  const ucRow = page
-    .locator(".share-stats-table tbody tr")
-    .filter({ hasText: "UC多端传输使用说明" });
-  await ucRow.waitFor();
+  assert.equal(await sync.isEnabled(), true);
+  await accountDetails.focus();
+  await page.keyboard.press("Enter");
+  await button("同步 移动云盘归档").waitFor();
+  assert.equal(await button("同步 移动云盘归档").isEnabled(), true);
+  await accountDetails.click();
+
+  await checkpoint();
+  await select("统计网盘", "baidu");
+  await select("统计账号", "baidu");
+  const singleSync = button("同步此账号");
+  await singleSync.click();
+  await table.getByText("较上次 +10", { exact: true }).waitFor();
+  await summary.getByText("较上次 +10", { exact: true }).waitFor();
+  await button("历史快照").click();
+  const history = page.getByRole("dialog", { name: "历史统计快照" });
+  const entries = history.getByRole("row");
+  await entries.nth(1).getByText("119", { exact: true }).waitFor();
+  await entries.nth(1).getByText("较上次 +10", { exact: true }).waitFor();
+  await entries.nth(1).getByText("课程资料", { exact: true }).waitFor();
+  await entries.nth(2).getByText("已知 629+", { exact: true }).waitFor();
+  await entries.nth(2).getByText("2 KiB", { exact: true }).waitFor();
+  assert.equal(await entries.count(), 3);
   assert.equal(
-    await ucRow.locator("td").nth(4).locator("strong").textContent(),
-    "未返回",
+    await history.getByRole("button", { name: "查看快照" }).count(),
+    0,
   );
-  await chooseOption(page.getByLabel("统计网盘"), "xunlei");
+  await page.screenshot({ path: join(evidence, "03-snapshot.png") });
+  await history.getByRole("button", { name: "关闭弹窗" }).click();
+  await table.getByText("119", { exact: true }).waitFor();
+  await singleSync.click();
+  await accountDetails.getByText(/1 个同步失败/).waitFor();
+  await table.getByText("119", { exact: true }).waitFor();
+  await accountDetails.click();
   await page
-    .locator(".share-stats-table")
-    .getByText("100+", { exact: true })
+    .getByText("官网读取超时 · 已保留上次快照", { exact: true })
     .waitFor();
-  checks.push("四盘过滤与真实0、缺失指标、100+下限分别显示");
-  await chooseOption(page.getByLabel("统计网盘"), "quark");
-  await chooseOption(page.getByLabel("统计范围"), "managed");
-  await page
-    .locator(".share-stats-summary .panel")
-    .first()
-    .getByText("2", { exact: true })
-    .waitFor();
-  await page
-    .getByRole("searchbox", { name: "搜索分享标题、链接或关联资料…" })
-    .fill("第一讲");
-  await page
-    .locator(".share-stats-summary .panel")
-    .first()
-    .getByText("1", { exact: true })
-    .waitFor();
-  await page
-    .locator(".share-stats-table")
-    .getByText("项目资料：设计工具安装资料 · 拆分链接", { exact: true })
-    .waitFor();
-  checks.push("整份资料与拆分子链接关联、路径搜索");
-  await page.getByRole("searchbox").fill("");
-  await chooseOption(page.getByLabel("统计范围"), "all");
-  await page.getByRole("button", { name: "下一页", exact: true }).click();
-  await page.getByText("第 2 / 2 页 · 共 55 个分享", { exact: true }).waitFor();
-  const exportPath = join(evidence, "statistics-export.csv");
-  await app.evaluate(({ dialog }, exportPath) => {
-    dialog.showSaveDialog = async () => ({
-      canceled: false,
-      filePath: exportPath,
-    });
-  }, exportPath);
-  await page.getByRole("button", { name: "导出 CSV", exact: true }).click();
-  await page
-    .getByText("已导出当前筛选的全部分享统计。", { exact: true })
-    .waitFor();
-  const exported = await readFile(exportPath, "utf8");
-  assert.equal(exported.split("\r\n").length, 57);
-  assert.ok(!exported.includes("not-exported"));
-  checks.push("分页与全部筛选结果CSV导出，无提取码");
-  await page.getByRole("button", { name: "上一页", exact: true }).click();
-  db.prepare(
-    "UPDATE share_statistics_syncs SET attempted_at='1970-01-01T00:00:00.000Z' WHERE account_id=?",
-  ).run(quark.id);
-  await app.evaluate(() => {
-    globalThis.__shareStatisticsQa.phase = 1;
+  await page.screenshot({ path: join(evidence, "02-recovery.png") });
+  await accountDetails.click();
+
+  await select("统计网盘", "");
+  await select("分享状态", "missing");
+  await table.getByText("归档资料 50", { exact: true }).waitFor();
+  await table.getByText("保留历史快照", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.__shareStatisticsQa.readError = true;
   });
-  await page.getByRole("button", { name: "同步筛选账号", exact: true }).click();
-  const topRow = page
-    .locator(".share-stats-table tbody tr")
-    .filter({ hasText: "从零开始的设计工具安装指南" });
-  await topRow.getByText("较上次 +10", { exact: true }).waitFor();
-  await page.locator(".main-content").evaluate((el) => {
-    el.scrollTop = 0;
+  await search.fill("读取错误");
+  await page.getByText("本地统计读取失败", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.__shareStatisticsQa.readError = false;
   });
-  await page.screenshot({
-    path: join(evidence, "03-share-statistics-delta.png"),
-  });
-  await chooseOption(page.getByLabel("分享状态"), "missing");
+  await button("重试读取").click();
   await page
-    .locator(".share-stats-table")
-    .getByText("已不在列表", { exact: true })
+    .getByRole("heading", { name: "没有符合条件的分享", exact: true })
     .waitFor();
-  checks.push("二次同步快照增量、消失分享历史保留");
-  await chooseOption(page.getByLabel("分享状态"), "all");
-  await page
-    .locator(".share-stats-summary .panel")
-    .first()
-    .getByText("54", { exact: true })
-    .waitFor();
-  await page.setViewportSize({ width: 900, height: 800 });
-  await page.screenshot({
-    path: join(evidence, "04-share-statistics-compact.png"),
-  });
-  assert.ok(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  );
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.screenshot({
-    path: join(evidence, "05-share-statistics-mobile.png"),
-  });
-  assert.ok(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  );
-  assert.equal(await page.locator("vite-error-overlay").count(), 0);
+
   assert.deepEqual(errors, []);
-  const requests = await app.evaluate(
-    () => globalThis.__shareStatisticsQa.calls,
-  );
-  assert.ok(requests.every((r) => r.method === "GET"));
-  assert.ok(requests.every((r) => !r.path.startsWith("/s/")));
-  checks.push(
-    "900px与390px无页面溢出、无框架错误、控制台健康、未打开分享页或写远端数据",
-  );
-  db.close();
-  console.log(JSON.stringify({ checks, errors, evidence, dataPath }, null, 2));
-} catch (error) {
-  await page
-    ?.screenshot({ path: join(evidence, "failure.png"), fullPage: true })
-    .catch(() => {});
-  console.error(
-    JSON.stringify({ checks, errors, evidence, dataPath }, null, 2),
-  );
-  throw error;
-} finally {
-  await app.close();
+  return { windowId, layout, evidence };
 }

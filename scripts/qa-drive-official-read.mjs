@@ -66,7 +66,7 @@ export async function run({ page, checkpoint }) {
   const send = (method, params = {}, session) =>
     new Promise((resolve, reject) => {
       const id = ++serial;
-      pending.set(id, { resolve, reject });
+      pending.set(id, { resolve, reject, method });
       socket.send(
         JSON.stringify({
           id,
@@ -82,7 +82,7 @@ export async function run({ page, checkpoint }) {
       const p = pending.get(message.id);
       pending.delete(message.id);
       message.error
-        ? p?.reject(Error(message.error.message))
+        ? p?.reject(Error(`${p.method}: ${message.error.message}`))
         : p?.resolve(message.result);
       return;
     }

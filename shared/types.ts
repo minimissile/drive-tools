@@ -455,7 +455,10 @@ export interface AppApi {
   readonly initialPage?: string;
   onDevSessionsChanged?(callback: () => void): () => void;
   invoke<T = unknown>(method: string, args?: unknown): Promise<T>;
-  onChanged(callback: () => void): () => void;
+  onChanged(
+    callback: () => void,
+    scope?: import("./data-changes").DataChangeScope,
+  ): () => void;
   onUpdateChanged(
     callback: (state: import("./updates").UpdateState) => void,
   ): () => void;

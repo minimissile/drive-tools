@@ -30,6 +30,16 @@ import {
   validateShareOptions,
 } from "./share-options";
 
+function limitedCloudShare(row: JsonObject, provider: "quark" | "uc") {
+  if (Number(row.expired_type) > 1) return true;
+  const expiry = actualShareExpiry(row.expired_at ?? row.expire_timestamp);
+  // Quark records permanent shares with a fixed Shanghai timestamp in 2100.
+  return (
+    !!expiry &&
+    !(provider === "quark" && expiry === "2099-12-31T16:00:00.000Z")
+  );
+}
+
 export class QuarkProvider implements DriveProvider {
   constructor(
     private transport: ProviderTransport,
@@ -529,7 +539,12 @@ export class QuarkProvider implements DriveProvider {
     const withoutFiles: JsonObject[] = [];
     const restrictedRows = new Set<JsonObject>();
     for (const row of await this.ownRows(account, undefined, true, signal)) {
-      if (!row.share_id || (row.status != null && Number(row.status) !== 1)) continue;
+      if (
+        !row.share_id ||
+        (row.status != null && Number(row.status) !== 1) ||
+        limitedCloudShare(row, this.id)
+      )
+        continue;
       byId.set(String(row.share_id), row);
       const ids = row.fid_list ?? row.fids ?? row.file_list?.map((file: JsonObject) => file.fid);
       if (Array.isArray(ids) && ids.length) {
@@ -555,8 +570,13 @@ export class QuarkProvider implements DriveProvider {
         signal?.throwIfAborted();
         try {
           if (restrictedRows.has(row)) throw this.shareContentRestricted();
-          if (await this.containsFiles(account, row, files))
-            return await this.shareInfo(account, String(row.share_id));
+          if (await this.containsFiles(account, row, files)) {
+            const { share, detail } = await this.shareDetails(
+              account,
+              String(row.share_id),
+            );
+            if (!limitedCloudShare(detail, this.id)) return share;
+          }
         } catch (error) {
           if (!(error instanceof AppError && error.code === "SHARE_CONTENT_RESTRICTED"))
             throw error;
@@ -762,11 +782,19 @@ export class QuarkProvider implements DriveProvider {
         this.id === "quark" && !!this.passphrases,
       );
       await onCreated?.(share);
-      const row = options
-        ? (await this.ownRows(account, share.id)).find(
-            (item) => String(item.share_id) === share.id,
-          )
-        : undefined;
+      const row = (await this.ownRows(account, share.id)).find(
+        (item) => String(item.share_id) === share.id,
+      );
+      if (
+        !options?.expiresInDays &&
+        (limitedCloudShare(detail, this.id) ||
+          (row && limitedCloudShare(row, this.id)))
+      )
+        throw new AppError(
+          "SHARE_OPTIONS_UNVERIFIED",
+          `${this.label}返回了限期分享，请核对原建链结果。`,
+          true,
+        );
       if (
         options &&
         (!row ||
@@ -783,11 +811,7 @@ export class QuarkProvider implements DriveProvider {
           `${this.label}已返回新分享，但有效期或提取码未通过核对，请查看官方网盘分享记录。`,
           true,
         );
-      if (
-        !(options && row
-          ? await this.containsFiles(account, row, files)
-          : await this.verifyShare(account, share.id, files))
-      )
+      if (!row || !(await this.containsFiles(account, row, files)))
         throw new AppError(
           "OWNERSHIP_UNVERIFIED",
           "未在本人分享记录中确认目标文件，暂不允许分发。",
@@ -853,6 +877,9 @@ export class QuarkProvider implements DriveProvider {
     return (
       /^[A-Za-z0-9]{4}$/.test(share.code) &&
       (!expectedCode || share.code === expectedCode) &&
+      (options.expiresInDays !== 0 ||
+        (!limitedCloudShare(detail, this.id) &&
+          !limitedCloudShare(row, this.id))) &&
       (actualType == null ||
         actualType === "" ||
         Number(actualType) === expectedType) &&
@@ -965,12 +992,18 @@ export class QuarkProvider implements DriveProvider {
       .filter(
         (r) =>
           r.share_id &&
+          !limitedCloudShare(r, this.id) &&
           (r.file_num == null || Number(r.file_num) === files.length),
       )
       .slice(0, 30);
-    for (const row of candidates)
-      if (await this.containsFiles(account, row, files))
-        return this.shareInfo(account, String(row.share_id));
+    for (const row of candidates) {
+      if (!(await this.containsFiles(account, row, files))) continue;
+      const { share, detail } = await this.shareDetails(
+        account,
+        String(row.share_id),
+      );
+      if (!limitedCloudShare(detail, this.id)) return share;
+    }
     return null;
   }
   async verifyShare(account: Account, shareId: string, files: RemoteFile[]) {

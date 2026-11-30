@@ -1,12 +1,15 @@
 import type { Provider } from "./types";
 
-export type MetricName = "views" | "saves" | "downloads";
+export const countMetricNames = ["views", "saves", "downloads"] as const;
+export type CountMetricName = (typeof countMetricNames)[number];
+export type MetricName = CountMetricName | "trafficBytes";
 export interface ShareMetric {
   value: number | null;
   precision: "exact" | "at_least" | "unknown";
   reason?: string;
 }
-export type ShareMetrics = Record<MetricName, ShareMetric>;
+export type ShareMetrics = Record<CountMetricName, ShareMetric> &
+  Partial<Record<"trafficBytes", ShareMetric>>;
 export type ShareState = "active" | "expired" | "unavailable" | "unknown";
 export interface ProviderShareStatistic {
   shareId: string;
@@ -18,7 +21,7 @@ export interface ProviderShareStatistic {
   metrics: ShareMetrics;
 }
 export interface ProviderShareStatsPage {
-  items: ProviderShareStatistic[];
+  items: (ProviderShareStatistic & { accessCode?: string })[];
   hasMore: boolean;
   nextCursor?: string;
   total: number | null;
@@ -40,7 +43,7 @@ export interface ShareStatistic extends ProviderShareStatistic {
 }
 export interface ShareStatsSync {
   accountId: string;
-  status: "never" | "running" | "success" | "failed";
+  status: "never" | "running" | "success" | "failed" | "disabled";
   attemptedAt: string | null;
   succeededAt: string | null;
   count: number;
@@ -61,15 +64,38 @@ export interface MetricTotal {
   atLeast: boolean;
   known: number;
   unknown: number;
+  added?: number | null;
+  compared?: number;
 }
-export interface ShareStatsResult {
-  items: ShareStatistic[];
+export interface ShareStatsHeader {
+  total: number;
+  summary: Record<CountMetricName, MetricTotal> &
+    Partial<Record<"trafficBytes", MetricTotal>>;
+  newShares: number | null;
+}
+export interface ShareStatsSnapshot extends ShareStatsHeader {
+  id: number;
+  capturedAt: string;
+  baseline: boolean;
+  provider?: Provider;
+  accountId?: string;
+  filtered: boolean;
+}
+export interface ShareStatsSnapshotPage {
+  items: ShareStatsSnapshot[];
   total: number;
   page: number;
   pageSize: number;
-  summary: Record<MetricName, MetricTotal>;
+}
+export interface ShareStatsResult extends ShareStatsHeader {
+  items: ShareStatistic[];
+  page: number;
+  pageSize: number;
   syncs: ShareStatsSync[];
 }
+
+export const shareStatsDisabledMessage =
+  "网盘当前未提供可用的浏览次数，分享统计已禁用。";
 export interface ShareStatsRefreshResult {
   accountId: string;
   status: "success" | "failed" | "skipped";
@@ -77,11 +103,11 @@ export interface ShareStatsRefreshResult {
   message: string;
 }
 
-export const metricNames: MetricName[] = ["views", "saves", "downloads"];
 export const metricLabels: Record<MetricName, string> = {
   views: "浏览次数",
   saves: "保存 / 转存次数",
   downloads: "下载次数",
+  trafficBytes: "下载流量",
 };
 export const shareStateLabels: Record<ShareState, string> = {
   active: "有效",
@@ -89,14 +115,17 @@ export const shareStateLabels: Record<ShareState, string> = {
   unavailable: "已失效 / 受限",
   unknown: "状态未返回",
 };
-export function formatShareMetric(metric: ShareMetric) {
-  return metric.value == null
+export function formatShareMetric(metric?: ShareMetric) {
+  return metric?.value == null
     ? "未返回"
     : `${metric.value.toLocaleString("zh-CN")}${metric.precision === "at_least" ? "+" : ""}`;
 }
-export function shareMetricDelta(current: ShareMetric, previous?: ShareMetric) {
+export function shareMetricDelta(
+  current: ShareMetric | undefined,
+  previous?: ShareMetric,
+) {
   if (
-    current.precision !== "exact" ||
+    current?.precision !== "exact" ||
     previous?.precision !== "exact" ||
     current.value == null ||
     previous.value == null ||

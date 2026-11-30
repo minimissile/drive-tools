@@ -30,6 +30,7 @@ import { resolveAiModels } from "../shared/ai-models";
 import { accountMembershipSchema } from "../shared/drive-membership";
 import { accountCapacitySchema } from "../shared/drive-capacity";
 import { resourceTags } from "./resource-tags";
+import { rankResourceTitles, resourceTextMatch } from "./resource-search";
 import { normalizeResourceCategory, resourceCategoryOptions } from "../shared/resource-categories";
 import { intakeCategoryKey } from "./resource-category-migration";
 import { telegramPostUrl } from "../shared/telegram-resources";
@@ -196,13 +197,18 @@ export class Repository {
     );
     return origin ? telegramPostUrl(origin.channel, origin.message_id) : undefined;
   }
-  getResource(id: string) {
-    const row = this.db.get<Row>("SELECT * FROM resources WHERE id=?", id);
+  getResource(id: string, { libraryOnly = false } = {}) {
+    const row = this.db.get<Row>(
+      `SELECT r.* FROM resources r WHERE r.id=?${libraryOnly ? ` AND ${visibleResource}` : ""}`,
+      id,
+    );
     if (!row) throw new AppError("NOT_FOUND", "资源不存在。");
     return this.resource(row);
   }
   resourcePage(input: {
     query: string;
+    shareUrl?: string;
+    match?: "literal" | "fuzzy";
     category: string;
     provider?: Provider | "all";
     accountId: string;
@@ -212,17 +218,13 @@ export class Repository {
     const where = [visibleResource],
       values: (string | number)[] = [];
     const query = input.query.trim();
-    if (query.length >= 3) {
-      where.push(
-        "r.rowid IN (SELECT rowid FROM resource_search WHERE resource_search MATCH ?)",
-      );
-      values.push(`"${query.replace(/"/g, '""')}"`);
-    } else if (query) {
-      where.push(
-        "(r.title LIKE ? ESCAPE '\\' OR r.summary LIKE ? ESCAPE '\\' OR r.tags LIKE ? ESCAPE '\\')",
-      );
-      const term = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
-      values.push(term, term, term);
+    if (input.shareUrl) {
+      where.push(`r.id IN (
+        SELECT id FROM resources WHERE source_url=?
+        UNION ALL SELECT resource_id FROM resource_drive_links WHERE url=?
+        UNION ALL SELECT resource_id FROM copies WHERE share_url=?
+      )`);
+      values.push(input.shareUrl, input.shareUrl, input.shareUrl);
     }
     if (input.category !== "all") {
       where.push("r.category=?");
@@ -240,24 +242,63 @@ export class Repository {
       values.push(input.accountId);
       if (provider) values.push(provider);
     }
-    const filter = where.length ? ` WHERE ${where.join(" AND ")}` : "";
-    const total = this.db.get<{ n: number }>(
-      `SELECT COUNT(*) n FROM resources r${filter}`,
+    const baseFilter = `WHERE ${where.join(" AND ")}`;
+    const phrase = query ? resourceTextMatch(query) : null;
+    const words =
+      input.match === "fuzzy" && /\s/u.test(query)
+        ? [...new Set(query.split(/\s+/u))]
+        : [];
+    const terms = words.map(resourceTextMatch);
+    const textMatches = phrase ? [phrase.sql] : [];
+    if (terms.length)
+      textMatches.push(`(${terms.map(({ sql }) => sql).join(" AND ")})`);
+    const filter = textMatches.length
+      ? `${baseFilter} AND (${textMatches.join(" OR ")})`
+      : baseFilter;
+    const searchValues = [
       ...values,
+      ...(phrase?.values ?? []),
+      ...terms.flatMap(({ values }) => values),
+    ];
+    const textTotal = this.db.get<{ n: number }>(
+      `SELECT COUNT(*) n FROM resources r ${filter}`,
+      ...searchValues,
     )!.n;
+    const recentFirst = "r.updated_at DESC,r.id";
+    const rankedTitles =
+      !textTotal && query && input.match === "fuzzy"
+        ? rankResourceTitles(
+            query,
+            this.db.all<{ id: string; title: string }>(
+              `SELECT r.id,r.title FROM resources r ${baseFilter} ORDER BY ${recentFirst}`,
+              ...values,
+            ),
+          )
+        : null;
+    const total = rankedTitles?.length ?? textTotal;
     const page = Math.max(
       1,
-      Math.min(input.page, Math.max(1, Math.ceil(total / input.pageSize))),
+      Math.min(input.page, Math.ceil(total / input.pageSize)),
     );
+    const offset = (page - 1) * input.pageSize;
+    const rankPhrase = terms.length ? phrase : null;
+    const order = rankPhrase
+      ? `CASE WHEN ${rankPhrase.sql} THEN 0 ELSE 1 END, ${recentFirst}`
+      : recentFirst;
     return {
-      items: this.db
-        .all<Row>(
-          `SELECT r.* FROM resources r${filter} ORDER BY r.updated_at DESC,r.id LIMIT ? OFFSET ?`,
-          ...values,
-          input.pageSize,
-          (page - 1) * input.pageSize,
-        )
-        .map((r) => this.resource(r)),
+      items: rankedTitles
+        ? rankedTitles
+            .slice(offset, offset + input.pageSize)
+            .map(({ id }) => this.getResource(id))
+        : this.db
+            .all<Row>(
+              `SELECT r.* FROM resources r ${filter} ORDER BY ${order} LIMIT ? OFFSET ?`,
+              ...searchValues,
+              ...(rankPhrase?.values ?? []),
+              input.pageSize,
+              offset,
+            )
+            .map((r) => this.resource(r)),
       total,
       page,
       pageSize: input.pageSize,

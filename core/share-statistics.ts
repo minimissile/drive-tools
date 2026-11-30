@@ -1,17 +1,14 @@
-import {
-  unsupportedStatisticsProviders,
-  providerStatisticsNotes,
-} from "../shared/providers";
 import { z } from "zod";
 import { providerSchema } from "../shared/schemas";
 import { providers } from "../shared/platforms";
-import type { Account } from "../shared/types";
+import type { Account, ShareInput } from "../shared/types";
 import {
-  metricNames,
+  countMetricNames,
   metricLabels,
   formatShareMetric,
   shareMetricDelta,
   shareStateLabels,
+  shareStatsDisabledMessage,
   type ProviderShareStatistic,
   type ShareStatistic,
   type ShareStatsFilter,
@@ -19,13 +16,22 @@ import {
   type ShareStatsSync,
   type ShareStatsRefreshResult,
   type ShareMetrics,
-  type MetricTotal,
 } from "../shared/share-statistics";
 import type { DriveProvider } from "./providers/provider";
 import { Repository } from "./repository";
 import { parseJson } from "./database";
 import { AppError, safeMessage } from "./errors";
 import { csv } from "./csv";
+import {
+  ShareStatisticsHistory,
+  type StoredShareStatistic as Stored,
+} from "./share-statistics-history";
+import {
+  summarizeShareStats,
+  summaryMetricNames,
+} from "./share-statistics-summary";
+import { parseShare } from "./links";
+import type { SecretStore } from "./secrets";
 
 export const shareStatsFilterSchema = z.object({
   provider: providerSchema.optional(),
@@ -35,26 +41,22 @@ export const shareStatsFilterSchema = z.object({
   state: z
     .enum(["all", "active", "expired", "unavailable", "unknown", "missing"])
     .default("all"),
-  sort: z.enum(["views", "saves", "downloads", "createdAt"]).default("views"),
+  sort: z
+    .enum([...countMetricNames, "trafficBytes", "createdAt"])
+    .default("views"),
   page: z.number().int().min(1).max(1_000_000).default(1),
   pageSize: z.number().int().min(1).max(100).default(50),
 });
+export const shareStatsSnapshotScopeSchema = shareStatsFilterSchema
+  .pick({ page: true, pageSize: true })
+  .extend({ pageSize: z.number().int().min(1).max(100).default(15) });
 type Authenticate = <T>(
   accountId: string,
   fn: (account: Account, provider: DriveProvider) => Promise<T>,
 ) => Promise<T>;
-type Stored = {
-  account_id: string;
-  share_id: string;
-  owner_uid: string;
-  data: string;
-  synced_at: string;
-  present: number;
-  previous_metrics: string | null;
-  previous_at: string | null;
-};
 
 export class ShareStatisticsService {
+  private history: ShareStatisticsHistory;
   private pending = new Map<string, Promise<ShareStatsRefreshResult>>();
   private readers = 0;
   private waiting: (() => void)[] = [];
@@ -65,10 +67,18 @@ export class ShareStatisticsService {
     private repo: Repository,
     private authenticate: Authenticate,
     private changed: () => void,
+    private secrets: SecretStore,
   ) {
     this.repo.db.run(
       "UPDATE share_statistics_syncs SET status='failed',error='上次同步中断，保留之前的数据，请重新同步。' WHERE status='running'",
     );
+    this.history = new ShareStatisticsHistory(this.db);
+    if (
+      !this.history.comparison().latest.length &&
+      this.history.revisions().length
+    ) {
+      this.capture(shareStatsFilterSchema.parse({}), true);
+    }
   }
   private get db() {
     return this.repo.db;
@@ -83,22 +93,31 @@ export class ShareStatisticsService {
           succeeded_at: string | null;
           share_count: number;
           error: string | null;
+          disabled_uid: string | null;
         }>("SELECT * FROM share_statistics_syncs")
         .map((r) => [r.account_id, r]),
     );
     return this.repo.accounts().map((a) => {
       const row = rows.get(a.id);
+      const disabled = !!a.uid && row?.disabled_uid === a.uid;
       return {
         accountId: a.id,
-        status: row?.status ?? "never",
+        status: disabled
+          ? "disabled"
+          : row?.status === "disabled"
+            ? "never"
+            : (row?.status ?? "never"),
         attemptedAt: row?.attempted_at ?? null,
         succeededAt: row?.succeeded_at ?? null,
         count: row?.share_count ?? 0,
-        error: row?.error ?? null,
+        error: disabled ? shareStatsDisabledMessage : (row?.error ?? null),
       };
     });
   }
-  async refresh(accountIds?: string[]): Promise<ShareStatsRefreshResult[]> {
+  async refresh(
+    accountIds?: string[],
+    filter = shareStatsFilterSchema.parse({}),
+  ): Promise<ShareStatsRefreshResult[]> {
     const ids = accountIds
       ? [...new Set(accountIds)]
       : this.repo
@@ -119,6 +138,10 @@ export class ShareStatisticsService {
         }
       }),
     );
+    if (results.some((result) => result.status === "success")) {
+      this.capture(filter);
+      this.changed();
+    }
     return results;
   }
   private refreshAccount(accountId: string) {
@@ -150,14 +173,18 @@ export class ShareStatisticsService {
       count: 0,
       message,
     });
-    if (unsupportedStatisticsProviders.includes(account.provider))
-      return skipped(providerStatisticsNotes[account.provider]!);
     if (!account.enabled || !account.uid)
       return skipped("请先启用账号并核验登录。");
-    const last = this.db.get<{ attempted_at: string }>(
-      "SELECT attempted_at FROM share_statistics_syncs WHERE account_id=?",
+    const last = this.db.get<{
+      attempted_at: string;
+      succeeded_at: string | null;
+      disabled_uid: string | null;
+    }>(
+      "SELECT attempted_at,succeeded_at,disabled_uid FROM share_statistics_syncs WHERE account_id=?",
       accountId,
     );
+    if (last?.disabled_uid === account.uid)
+      return skipped(shareStatsDisabledMessage);
     const elapsed = last ? Date.now() - Date.parse(last.attempted_at) : NaN;
     // A restored snapshot or corrected system clock must not lock out reads
     // for hours because its saved timestamp lies in the future.
@@ -168,7 +195,7 @@ export class ShareStatisticsService {
       );
     const attemptedAt = new Date().toISOString();
     this.db.run(
-      "INSERT INTO share_statistics_syncs(account_id,status,attempted_at) VALUES(?,'running',?) ON CONFLICT(account_id) DO UPDATE SET status='running',attempted_at=excluded.attempted_at,error=NULL",
+      "INSERT INTO share_statistics_syncs(account_id,status,attempted_at) VALUES(?,'running',?) ON CONFLICT(account_id) DO UPDATE SET status='running',attempted_at=excluded.attempted_at,disabled_uid=NULL,error=NULL",
       accountId,
       attemptedAt,
     );
@@ -183,6 +210,7 @@ export class ShareStatisticsService {
               "此网盘适配器尚未提供分享统计。",
             );
           const records = new Map<string, ProviderShareStatistic>();
+          const accessCodes = new Map<string, string>();
           const cursors = new Set<string>();
           let cursor: string | undefined,
             completed = false,
@@ -194,13 +222,16 @@ export class ShareStatisticsService {
               cursor,
             );
             if (result.total != null) expected = result.total;
-            const before = records.size;
-            for (const row of result.items) records.set(row.shareId, row);
-            if (result.items.length && records.size === before)
-              throw new AppError(
-                "INCOMPLETE_LIST",
-                "分享列表重复返回同一页，统计未更新，请稍后重试。",
-              );
+            for (const row of result.items) {
+              if (records.has(row.shareId))
+                throw new AppError(
+                  "INCOMPLETE_LIST",
+                  "分享列表返回了重复记录，统计未更新，请稍后重试。",
+                );
+              const { accessCode, ...statistic } = row;
+              records.set(row.shareId, statistic);
+              if (accessCode) accessCodes.set(row.shareId, accessCode);
+            }
             if (!result.hasMore) {
               if (expected != null && records.size < expected)
                 throw new AppError(
@@ -240,7 +271,33 @@ export class ShareStatisticsService {
               "ACCOUNT_UID_MISMATCH",
               "同步期间账号身份变化，统计未更新，请登录原账号。",
             );
-          const syncedAt = new Date().toISOString();
+          if (
+            (current.provider === "quark" || current.provider === "uc") &&
+            records.size > 0 &&
+            ![...records.values()].some((r) => r.metrics.views.value != null)
+          ) {
+            this.db.run(
+              "UPDATE share_statistics_syncs SET status='disabled',disabled_uid=?,error=NULL WHERE account_id=?",
+              current.uid!,
+              accountId,
+            );
+            return null;
+          }
+          const saveAccessCodes = await this.prepareAccessCodes(
+            current,
+            accessCodes,
+          );
+          if (this.repo.getAccount(accountId).uid !== current.uid)
+            throw new AppError(
+              "ACCOUNT_UID_MISMATCH",
+              "同步期间账号身份变化，统计未更新。",
+            );
+          const syncedAt = new Date(
+            Math.max(
+              Date.now(),
+              (Date.parse(last?.succeeded_at ?? "") || 0) + 1,
+            ),
+          ).toISOString();
           this.db.transaction(() => {
             this.db.run(
               "UPDATE share_statistics SET present=0 WHERE account_id=?",
@@ -273,10 +330,12 @@ export class ShareStatisticsService {
               records.size,
               accountId,
             );
+            saveAccessCodes?.();
           });
           return records.size;
         },
       );
+      if (count == null) return skipped(shareStatsDisabledMessage);
       return {
         accountId,
         status: "success",
@@ -294,6 +353,92 @@ export class ShareStatisticsService {
     } finally {
       this.changed();
     }
+  }
+  private accessCodeKey(account: Account) {
+    return `share-stats-codes:${account.id}:${account.uid}`;
+  }
+  private async prepareAccessCodes(
+    account: Account,
+    codes: Map<string, string>,
+  ) {
+    if (!codes.size) return null;
+    const key = this.accessCodeKey(account);
+    try {
+      const previous = parseJson<Record<string, string>>(
+        await this.secrets.get(key),
+        {},
+      );
+      return await this.secrets.prepareSet(
+        key,
+        JSON.stringify({
+          ...previous,
+          ...Object.fromEntries(codes),
+        }),
+      );
+    } catch (error) {
+      // Reading metrics remains possible on devices without secure storage.
+      if (error instanceof AppError && error.code === "ENCRYPTION_UNAVAILABLE")
+        return null;
+      throw error;
+    }
+  }
+  async openSource(accountId: string, shareId: string): Promise<ShareInput> {
+    const account = this.repo.getAccount(accountId);
+    const row = this.db.get<Stored>(
+      "SELECT * FROM share_statistics WHERE account_id=? AND owner_uid=? AND share_id=?",
+      accountId,
+      account.uid,
+      shareId,
+    );
+    const data = parseJson<ProviderShareStatistic | null>(row?.data, null);
+    if (!data?.url)
+      throw new AppError("SHARE_NOT_READY", "没有可打开的本人分享链接。");
+    const source = parseShare(data.url);
+    if (source.provider !== account.provider)
+      throw new AppError("INVALID_LINK", "分享链接与所选网盘不一致。");
+    const accountCodes =
+      parseJson<Record<string, string> | null>(
+        await this.secrets.get(this.accessCodeKey(account)),
+        null,
+      ) ?? {};
+    if (Object.hasOwn(accountCodes, shareId)) {
+      source.code = accountCodes[shareId];
+      return source;
+    }
+    const candidates = this.db.all<{ secret_key: string; url: string }>(
+      `
+      SELECT 'share:' || c.id secret_key,c.share_url url FROM copies c
+      WHERE c.account_id=? AND c.share_owner_uid=? AND c.share_id=? AND c.share_url IS NOT NULL
+      UNION ALL
+      SELECT 'split:' || i.id secret_key,i.share_url url FROM split_items i
+      JOIN copies c ON c.id=i.copy_id
+      WHERE c.account_id=? AND i.owner_uid=? AND i.share_id=? AND i.share_url IS NOT NULL
+    `,
+      accountId,
+      account.uid,
+      shareId,
+      accountId,
+      account.uid,
+      shareId,
+    );
+    for (const candidate of candidates) {
+      let saved: ShareInput;
+      try {
+        saved = parseShare(candidate.url);
+      } catch {
+        continue;
+      }
+      if (saved.url !== source.url) continue;
+      const code = (await this.secrets.get(candidate.secret_key)) || saved.code;
+      if (code) {
+        source.code = code;
+        break;
+      }
+    }
+    return source;
+  }
+  snapshots(scope: z.infer<typeof shareStatsSnapshotScopeSchema>) {
+    return this.history.list(scope);
   }
   private matching(filter: ShareStatsFilter): ShareStatistic[] {
     const accounts = new Map(this.repo.accounts().map((a) => [a.id, a]));
@@ -316,7 +461,10 @@ export class ShareStatisticsService {
         t,
       ]),
     );
-    const conditions = ["s.owner_uid=a.uid"],
+    const conditions = [
+        "s.owner_uid=a.uid",
+        "(sync.disabled_uid IS NULL OR sync.disabled_uid<>a.uid)",
+      ],
       values: string[] = [];
     if (filter.provider) {
       conditions.push("a.provider=?");
@@ -327,7 +475,9 @@ export class ShareStatisticsService {
       values.push(filter.accountId);
     }
     const rows = this.db.all<Stored>(
-      `SELECT s.* FROM share_statistics s JOIN accounts a ON a.id=s.account_id WHERE ${conditions.join(" AND ")}`,
+      `SELECT s.* FROM share_statistics s JOIN accounts a ON a.id=s.account_id
+       LEFT JOIN share_statistics_syncs sync ON sync.account_id=a.id
+       WHERE ${conditions.join(" AND ")}`,
       ...values,
     );
     const query = filter.query.toLocaleLowerCase();
@@ -388,13 +538,13 @@ export class ShareStatisticsService {
           ? a.createdAt
             ? Date.parse(a.createdAt)
             : null
-          : a.metrics[filter.sort].value;
+          : (a.metrics[filter.sort]?.value ?? null);
       const bv =
         filter.sort === "createdAt"
           ? b.createdAt
             ? Date.parse(b.createdAt)
             : null
-          : b.metrics[filter.sort].value;
+          : (b.metrics[filter.sort]?.value ?? null);
       return av == null && bv != null
         ? 1
         : bv == null && av != null
@@ -404,38 +554,80 @@ export class ShareStatisticsService {
             a.shareId.localeCompare(b.shareId);
     });
   }
+  private capture(filter: ShareStatsFilter, baseline = false) {
+    this.db.transaction(() => {
+      if (
+        filter.accountId &&
+        !this.db.get("SELECT 1 FROM accounts WHERE id=?", filter.accountId)
+      )
+        return;
+      this.history.capture(
+        new Date().toISOString(),
+        {
+          provider: filter.provider,
+          accountId: filter.accountId,
+          filtered: !!(
+            filter.query ||
+            filter.scope !== "all" ||
+            filter.state !== "all"
+          ),
+        },
+        (basis) => this.summarize(this.matching(filter), filter, basis),
+        baseline,
+      );
+    });
+  }
+  private summarize(
+    rows: ShareStatistic[],
+    filter: ShareStatsFilter,
+    basis = this.history.basis(),
+  ) {
+    return summarizeShareStats(
+      rows.map((row) => {
+        const revision = basis.get(row.accountId);
+        const comparable =
+          row.present && revision?.ownerUid === row.ownerUid
+            ? revision
+            : undefined;
+        const previous = comparable
+          ? row.syncedAt === comparable.syncedAt
+            ? row.metrics
+            : row.previousAt === comparable.syncedAt
+              ? (row.previousMetrics ?? undefined)
+              : undefined
+          : undefined;
+        return {
+          provider: row.provider,
+          metrics: row.metrics,
+          previous,
+          isNew: comparable
+            ? row.syncedAt !== comparable.syncedAt && row.previousAt == null
+            : null,
+        };
+      }),
+      filter.provider,
+    );
+  }
   list(filter: ShareStatsFilter): ShareStatsResult {
     const records = this.matching(filter);
-    const summary = Object.fromEntries(
-      metricNames.map((name) => {
-        const known = records.filter((r) => r.metrics[name].value != null);
-        const sum = known.reduce((n, r) => n + r.metrics[name].value!, 0);
-        const total: MetricTotal = {
-          value: known.length && Number.isSafeInteger(sum) ? sum : null,
-          atLeast: known.some((r) => r.metrics[name].precision === "at_least"),
-          known: known.length,
-          unknown: records.length - known.length,
-        };
-        return [name, total];
-      }),
-    ) as ShareStatsResult["summary"];
     const page = Math.min(
       filter.page,
       Math.max(1, Math.ceil(records.length / filter.pageSize)),
     );
     return {
+      ...this.summarize(records, filter),
       items: records.slice(
         (page - 1) * filter.pageSize,
         page * filter.pageSize,
       ),
-      total: records.length,
       page,
       pageSize: filter.pageSize,
-      summary,
       syncs: this.syncs(),
     };
   }
   export(filter: ShareStatsFilter): string {
+    const records = this.matching(filter);
+    const metrics = summaryMetricNames(filter.provider, records);
     return csv([
       [
         "网盘",
@@ -446,16 +638,16 @@ export class ShareStatisticsService {
         "状态",
         "关联资料",
         "资料路径",
-        ...metricNames.flatMap((n) => [
-          metricLabels[n],
-          `${metricLabels[n]}口径`,
-          `${metricLabels[n]}较上次同步新增`,
-        ]),
+        ...metrics.flatMap((n) => {
+          const label =
+            n === "trafficBytes" ? "下载流量（字节）" : metricLabels[n];
+          return [label, `${label}口径`, `${label}较上次同步新增`];
+        }),
         "分享时间UTC",
         "本次同步UTC",
         "上次同步UTC",
       ],
-      ...this.matching(filter).map((r) => [
+      ...records.map((r) => [
         providers[r.provider],
         r.accountAlias,
         r.shareId,
@@ -464,13 +656,17 @@ export class ShareStatisticsService {
         r.present ? shareStateLabels[r.state] : "已不在分享列表（历史值）",
         r.resourceTitle,
         r.targetPath,
-        ...metricNames.flatMap((n) => [
-          formatShareMetric(r.metrics[n]),
-          r.metrics[n].precision === "exact"
-            ? "精确返回值"
-            : r.metrics[n].precision === "at_least"
-              ? "已知下限"
-              : "未返回",
+        ...metrics.flatMap((n) => [
+          n === "trafficBytes"
+            ? (r.metrics[n]?.value ?? null)
+            : formatShareMetric(r.metrics[n]),
+          n === "trafficBytes" && r.provider !== "guangya"
+            ? "不适用"
+            : r.metrics[n]?.precision === "exact"
+              ? "精确返回值"
+              : r.metrics[n]?.precision === "at_least"
+                ? "已知下限"
+                : "未返回",
           shareMetricDelta(r.metrics[n], r.previousMetrics?.[n]),
         ]),
         r.createdAt,

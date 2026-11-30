@@ -8,6 +8,7 @@ import { assertManifest } from "../providers/provider";
 import { saveReturnedSharePassphrase } from "../share-passphrases";
 import { copySource, driveLinkCodeKey, readDriveSourceCode } from "../resource-drive-links";
 import { copyShareRequestKey } from "../resource-records";
+import { readSavedCopyShare } from "../saved-copy-share";
 import type { ShareCheck, ShareValidationResult } from "../../shared/types";
 
 import type { HandlerServices, HandlerMap, IpcHandler } from "./types";
@@ -326,13 +327,7 @@ export function createSharingHandlers(
         await services.ports.baiduShareReader.open(source);
         return true;
       }
-      const url = new URL(source.url);
-      if (source.code)
-        url.searchParams.set(
-          source.provider === "guangya" ? "code" : "pwd",
-          source.code,
-        );
-      await services.ports.openAccountPage(account, url.href);
+      await services.ports.openAccountPage(account, shareUrlWithCode(source.url, source.code));
       return true;
     },
     "share.inspect": async (object) => {
@@ -382,28 +377,8 @@ export function createSharingHandlers(
     "copy.link": async (object) => {
       const { copyId } = z.object({ copyId: z.string() }).parse(object);
       const copy = services.repo.getCopy(copyId);
-      if (!copy.shareUrl)
-        throw new AppError(
-          "SHARE_NOT_READY",
-          "尚未保存本人分享链接，请先创建或填写分享。",
-        );
       const resource = services.repo.getResource(copy.resourceId);
-      const origin = copySource(copy, resource);
-      if (copy.source && (copy.status !== "ready" || !copy.shareId ||
-        !copy.ownerUid || copy.shareOwnerUid !== copy.ownerUid ||
-        copy.ownerUid !== services.repo.getAccount(copy.accountId).uid))
-        throw new AppError("SHARE_NOT_READY", "补充副本尚未完成本人分享归档。");
-      const code = await services.secrets.get(`share:${copy.id}`);
-      if (copy.source && code === null)
-        throw new AppError("SHARE_NOT_READY", "本机缺少此分享的提取码记录，请先核对本人分享。");
-      const share = parseShare(copy.shareUrl, code ?? "");
-      if (share.provider !== origin.provider)
-        throw new AppError("INVALID_LINK", "本人分享与资源网盘不一致。");
-      if (share.url === origin.url && origin.kind !== "owned")
-        throw new AppError(
-          "FOREIGN_SHARE_BLOCKED",
-          "未保存本人分享，不能将来源链接当作本人分享复制。",
-        );
+      const share = await readSavedCopyShare(services.repo, services.secrets, resource, copy);
       // Copy only the saved address; checking health is a separate explicit action.
       return {
         text:

@@ -2,6 +2,7 @@ import { Loading } from "./DataState";
 import { QueryError } from "./QueryError";
 import { Combobox } from "@base-ui/react/combobox";
 import { Check, ChevronsUpDown } from "lucide-react";
+import type { ReactNode } from "react";
 
 export interface SelectOption {
   value: string;
@@ -16,6 +17,7 @@ export function SearchSelect({
   onChange,
   onQueryChange,
   onOpenChange,
+  renderLabel,
   placeholder = "输入标题搜索资源…",
   emptyMessage = "没有匹配资源，试试更短的关键词",
   loading = false,
@@ -29,6 +31,7 @@ export function SearchSelect({
   onChange(value: string): void;
   onQueryChange?(query: string): void;
   onOpenChange?(open: boolean): void;
+  renderLabel?(item: SelectOption): ReactNode;
   placeholder?: string;
   emptyMessage?: string;
   loading?: boolean;
@@ -95,7 +98,7 @@ export function SearchSelect({
                   value={item}
                   className="select-option"
                 >
-                  <span>{item.label}</span>
+                  {renderLabel ? renderLabel(item) : <span>{item.label}</span>}
                   <Combobox.ItemIndicator>
                     <Check size={14} />
                   </Combobox.ItemIndicator>

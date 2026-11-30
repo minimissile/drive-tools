@@ -20,21 +20,25 @@ export function PublishingKeywordPlan({
   const unknown = record.resource.keywords.filter(
     (keyword) => !accounted.has(keyword),
   );
+  const additionalCount = topics.filter((topic) => topic.suggested).length;
   return (
     <details className="publishing-keyword-plan">
       <summary>
-        关键词取舍明细 · {record.resource.keywords.length}个词 → {topics.length}
+        关键词覆盖 · {record.resource.keywords.length}个原词 · {topics.length}
         组问答
-        {excluded.length ? ` · 排除${excluded.length}个词` : ""}
+        {additionalCount ? ` · AI 补充 ${additionalCount} 个词` : ""}
+        {excluded.length ? ` · ${excluded.length} 个词未采用` : ""}
         {unknown.length ? ` · ${unknown.length}个词未记录原因` : ""}
       </summary>
       <p className="publishing-help">
-        每个独立需求生成一条问答，同义词合并；正文直接回答问题。资料不足的词列出所缺依据，最多20条。
+        同一需求的词合并回答。AI
+        补充词用于覆盖更多可回答的需求，原关键词照常保留。
       </p>
       <ol className="publishing-keyword-groups">
         {topics.map((topic) => (
           <li key={topic.id}>
             <strong>{topic.keyword}</strong>
+            {topic.suggested ? <span>AI 补充词</span> : null}
             {topic.kind === "knowledge" ? <span>内容解答</span> : null}
             {topic.intent ? <span>{topic.intent}</span> : null}
             {topic.relatedKeywords.length ? (

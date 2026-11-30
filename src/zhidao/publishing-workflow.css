@@ -111,6 +111,16 @@
   flex: 1;
   max-width: 640px;
 }
+.publishing-resource-option {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.publishing-resource-option .status {
+  flex: none;
+}
 .publishing-keyword-plan {
   margin-bottom: 12px;
   padding-bottom: 12px;
@@ -404,6 +414,13 @@
   gap: var(--space-2) var(--space-4);
   border-top: 1px solid var(--line);
   padding: var(--space-3) 0;
+}
+.publishing-review-suggestion {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 .publishing-review-meta {
   display: flex;

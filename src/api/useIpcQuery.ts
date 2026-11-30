@@ -6,6 +6,7 @@ import type {
   IpcValue,
 } from "../../shared/ipc";
 import { ipc } from "./client";
+import { dataChangeScope } from "../../shared/data-changes";
 
 interface QueryOptions {
   enabled?: boolean;
@@ -62,14 +63,13 @@ export function useIpcQuery<M extends IpcQueryMethod>(
     if (!enabled || method.startsWith("dev.")) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = window.panxu?.onChanged(() => {
-      // One shared backend broadcasts mutations from all windows. Coalesce task
-      // progress bursts and keep this hook's stale-response protection intact.
+      // Coalesce progress bursts within the query's change scope.
       if (timer) return;
       timer = setTimeout(() => {
         timer = undefined;
         reload();
       }, 120);
-    });
+    }, dataChangeScope(method));
     return () => {
       clearTimeout(timer);
       unsubscribe?.();

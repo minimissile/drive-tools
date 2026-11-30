@@ -17,6 +17,10 @@ import { migrateTiebaOldTraffic } from "./tieba-resource-discovery/old-traffic";
 import { migrateTiebaOldResources, migrateTiebaOldResourceAdmission } from "./tieba-resource-discovery/old-resource";
 import { migrateTiebaForumCache } from "./tieba/forum-cache";
 import {
+  migrateShareStatisticsHistory,
+  migrateShareStatisticsSummaries,
+} from "./share-statistics-history";
+import {
   migrateTrafficCurrentEntries,
   migrateTrafficKnowledge,
 } from "./traffic-knowledge-store";
@@ -24,7 +28,7 @@ import {
 export const now = () => new Date().toISOString();
 export const id = (prefix: string) => `${prefix}_${randomUUID()}`;
 export const json = (v: unknown) => JSON.stringify(v);
-export const databaseSchemaVersion = 53;
+export const databaseSchemaVersion = 55;
 export const parseJson = <T>(value: unknown, fallback: T): T => {
   try {
     return JSON.parse(String(value)) as T;
@@ -92,11 +96,35 @@ export class Database {
     if (version > databaseSchemaVersion)
       throw new Error("数据库来自更新版本，请升级盘序后打开。");
     if (version === databaseSchemaVersion) return;
+    if (version === 54) {
+      if (
+        this.path !== ":memory:" &&
+        this.get("SELECT 1 FROM share_statistics_snapshot_members LIMIT 1")
+      ) {
+        const backup = `${this.path}.before-v55-${randomUUID()}.bak`;
+        this.db.prepare("VACUUM INTO ?").run(backup);
+        chmodSync(backup, 0o600);
+      }
+      this.transaction(() => {
+        migrateShareStatisticsSummaries(this.db);
+        this.db.exec("PRAGMA user_version=55;");
+      });
+      return;
+    }
+    if (version === 53) {
+      this.transaction(() => {
+        migrateShareStatisticsHistory(this.db);
+        this.db.exec("PRAGMA user_version=54;");
+      });
+      this.migrate(false);
+      return;
+    }
     if (version === 52) {
       this.transaction(() => {
         migrateTelegramSizeLimit(this.db);
         this.db.exec("PRAGMA user_version=53;");
       });
+      this.migrate(false);
       return;
     }
     if (version === 51) {

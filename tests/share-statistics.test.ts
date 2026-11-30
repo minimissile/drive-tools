@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { gzipSync } from "node:zlib";
 import {
   fixture,
   TestProvider,
@@ -10,6 +11,10 @@ import {
   currentSchemaVersion,
 } from "./helpers";
 import { Database } from "../core/database";
+import {
+  migrateShareStatisticsHistory,
+  ShareStatisticsHistory,
+} from "../core/share-statistics-history";
 import { shareStatsFilterSchema } from "../core/share-statistics";
 import {
   normalizeShareStatistic,
@@ -20,6 +25,8 @@ import { QuarkProvider } from "../core/providers/quark";
 import { UcProvider } from "../core/providers/uc";
 import { BaiduProvider } from "../core/providers/baidu";
 import { XunleiProvider } from "../core/providers/xunlei";
+import { PikPakProvider } from "../core/providers/pikpak";
+import { GuangyaProvider } from "../core/providers/guangya";
 import type { ProviderTransport } from "../core/providers/provider";
 import type { Account, Provider } from "../shared/types";
 import {
@@ -27,6 +34,7 @@ import {
   type ProviderShareStatsPage,
   type ProviderShareStatistic,
   type ShareStatsResult,
+  type ShareStatsSnapshotPage,
   type ShareStatsRefreshResult,
 } from "../shared/share-statistics";
 import { AppError } from "../core/errors";
@@ -85,6 +93,8 @@ async function setup() {
     baidu: provider,
     uc: provider,
     xunlei: provider,
+    guangya: provider,
+    cmcc: provider,
   });
   const refresh = (accountIds = [f.account.id]) =>
     f.app.invoke("shareStats.refresh", { accountIds }) as Promise<
@@ -135,6 +145,14 @@ test("统计字段保留真实0、未知、受限值；不接受空串、布尔�
     { share_id: "x", view_count: "-1" },
     "xunlei",
   );
+  for (const provider of ["quark", "uc"] as const) {
+    const row = normalizeShareStatistic(
+      { share_id: "view-hidden", click_pv: -1, visit_user_count: 0 },
+      provider,
+    );
+    assert.equal(row.metrics.views.value, null);
+    assert.match(row.metrics.views.reason!, /-1/);
+  }
   assert.deepEqual(
     [x.metrics.views.value, x.metrics.views.precision, x.metrics.saves.value],
     [100, "at_least", null],
@@ -177,7 +195,7 @@ test("统计字段保留真实0、未知、受限值；不接受空串、布尔�
   assert.equal(shareMetricDelta(shareMetric("100+"), shareMetric(90)), null);
 });
 
-for (const kind of ["quark", "uc", "baidu", "xunlei"] as Provider[]) {
+for (const kind of ["quark", "uc", "baidu", "xunlei", "pikpak"] as const) {
   test(`${kind}：使用现有隔离账号只读接口，提取真实统计字段及分页信息`, async () => {
     const requests: { url: URL; method: string }[] = [];
     const transport: ProviderTransport = {
@@ -199,12 +217,16 @@ for (const kind of ["quark", "uc", "baidu", "xunlei"] as Provider[]) {
                 dCnt: 2,
                 status: 0,
               }
-            : kind === "xunlei"
+            : kind === "xunlei" || kind === "pikpak"
               ? {
                   share_id: "xl",
-                  share_url: "https://pan.xunlei.com/s/abc",
+                  share_url:
+                    kind === "pikpak"
+                      ? "https://mypikpak.com/s/abc"
+                      : "https://pan.xunlei.com/s/abc",
                   view_count: 20,
                   restore_count: 4,
+                  ...(kind === "pikpak" ? { download_count: 99 } : {}),
                   share_status: "OK",
                 }
               : {
@@ -217,7 +239,7 @@ for (const kind of ["quark", "uc", "baidu", "xunlei"] as Provider[]) {
                 };
         return kind === "baidu"
           ? { errno: 0, list: [row], total: 1 }
-          : kind === "xunlei"
+          : kind === "xunlei" || kind === "pikpak"
             ? { data: [row], next_page_token: "next" }
             : {
                 code: 0,
@@ -234,7 +256,10 @@ for (const kind of ["quark", "uc", "baidu", "xunlei"] as Provider[]) {
           ? new UcProvider(transport)
           : kind === "baidu"
             ? new BaiduProvider(transport)
-            : new XunleiProvider(transport);
+            : kind === "xunlei"
+              ? new XunleiProvider(transport)
+              : new PikPakProvider(transport);
+    const usesCursor = kind === "xunlei" || kind === "pikpak";
     const account = { id: "isolated-account", provider: kind } as Account;
     const page: ProviderShareStatsPage = await provider.shareStatistics(
       account,
@@ -244,15 +269,15 @@ for (const kind of ["quark", "uc", "baidu", "xunlei"] as Provider[]) {
     assert.equal(page.items.length, 1);
     assert.equal(
       page.items[0].metrics.views.value,
-      kind === "baidu" ? 19 : kind === "xunlei" ? 20 : 7,
+      kind === "baidu" ? 19 : usesCursor ? 20 : 7,
     );
     assert.equal(
       page.items[0].metrics.saves.value,
-      kind === "baidu" ? 0 : kind === "xunlei" ? 4 : 3,
+      kind === "baidu" ? 0 : usesCursor ? 4 : 3,
     );
     assert.equal(
       page.items[0].metrics.downloads.value,
-      kind === "xunlei" ? null : kind === "baidu" ? 2 : 0,
+      usesCursor ? null : kind === "baidu" ? 2 : 0,
     );
     assert.equal(page.items[0].state, "active");
     assert.ok(requests.every((r) => r.method === "GET"));
@@ -263,13 +288,14 @@ for (const kind of ["quark", "uc", "baidu", "xunlei"] as Provider[]) {
         uc: "pc-api.uc.cn",
         baidu: "pan.baidu.com",
         xunlei: "api-pan.xunlei.com",
-        guangya: "api.guangyapan.com",
         pikpak: "api-drive.mypikpak.com",
-        cmcc: "yun.139.com",
       }[kind],
     );
-    assert.equal(page.hasMore, kind === "xunlei");
-    if (kind === "xunlei") assert.equal(page.nextCursor, "next");
+    assert.equal(page.hasMore, usesCursor);
+    if (usesCursor) {
+      assert.equal(requests[0].url.searchParams.get("page_token"), "before");
+      assert.equal(page.nextCursor, "next");
+    }
   });
 }
 
@@ -354,6 +380,7 @@ test("分页中断、游标重复、身份变化均不覆盖成功快照；完�
     for (const mode of [
       "error",
       "repeated",
+      "overlap",
       "cursor",
       "identity",
       "incomplete",
@@ -368,6 +395,15 @@ test("分页中断、游标重复、身份变化均不覆盖成功快照；完�
           throw new AppError("REMOTE_ERROR", "网络失败");
         if (mode === "incomplete")
           return { items: [record("new")], hasMore: false, total: 2 };
+        if (mode === "overlap")
+          return {
+            items:
+              page === 1
+                ? [record("repeat")]
+                : [record("repeat"), record("new")],
+            hasMore: page === 1,
+            total: null,
+          };
         return {
           items: [record(mode === "repeated" ? "repeat" : `new-${page}`)],
           hasMore: true,
@@ -574,6 +610,473 @@ test("适配器不支持统计时明确失败，不保存虚假零值", async ()
       ((await f.app.invoke("shareStats.list", {})) as ShareStatsResult).total,
       0,
     );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("光鸭只读本人列表，下载流量按字节读取，保留真实 0 与未开启状态", async () => {
+  const requests: number[] = [];
+  const provider = new GuangyaProvider({
+    authHeaders: async () => ({ authorization: "Bearer fixture-only" }),
+    text: async () => {
+      throw new Error("不应打开公开分享页");
+    },
+    json: async (_id, address, init) => {
+      assert.equal(new URL(address).pathname, "/userres/v1/get_share_list");
+      assert.equal(init?.method, "POST");
+      const { page, pageSize } = JSON.parse(String(init?.body));
+      assert.equal(pageSize, 100);
+      requests.push(page);
+      return {
+        data: {
+          total: 103,
+          list: [
+            {
+              id: "zero",
+              title: "流量为零",
+              downloadType: 2,
+              usedTraffic: "0",
+              maxRestoreCount: 999,
+              shareStatus: 1,
+            },
+            {
+              id: "off",
+              title: "流量未开启",
+              downloadType: 1,
+              usedTraffic: 0,
+              shareStatus: 2,
+            },
+            {
+              id: "known",
+              title: "有下载流量",
+              downloadType: 2,
+              usedTraffic: 2048,
+              browseCount: 12,
+              restoreCount: 2,
+              shareStatus: 1,
+              shareUrl: "https://www.guangyapan.com/s/known?code=safe",
+            },
+          ],
+        },
+      };
+    },
+  });
+  const result = await provider.shareStatistics(
+    { id: "guangya" } as Account,
+    2,
+  );
+  assert.deepEqual(requests, [1]);
+  assert.equal(result.hasMore, false);
+  assert.equal(result.total, 103);
+  assert.equal(result.items[0].metrics.trafficBytes?.value, 0);
+  assert.equal(result.items[0].metrics.saves.value, null);
+  assert.equal(result.items[1].metrics.trafficBytes?.value, null);
+  assert.equal(result.items[1].state, "expired");
+  assert.equal(result.items[2].metrics.trafficBytes?.value, 2048);
+  assert.equal(result.items[2].metrics.views.value, 12);
+  assert.equal(result.items[2].metrics.saves.value, 2);
+  assert.equal(result.items[2].metrics.downloads.value, null);
+  assert.equal(result.items[2].url, "https://www.guangyapan.com/s/known");
+});
+
+test("光鸭与移动云盘可同步，流量汇总覆盖光鸭记录并按字节导出", async () => {
+  const f = await setup();
+  try {
+    const ids = [];
+    for (const provider of ["guangya", "cmcc"] as const) {
+      const account = (await f.app.invoke("account.add", {
+        provider,
+        alias: `${provider}本人`,
+      })) as Account;
+      await f.app.invoke("account.check", { id: account.id });
+      ids.push(account.id);
+    }
+    f.statsProvider.fetch = async (account) => {
+      const row = record(account.provider, undefined, null, null);
+      row.metrics.views = shareMetric(undefined);
+      if (account.provider === "guangya")
+        row.metrics.trafficBytes = shareMetric(2048);
+      return { items: [row], total: 1, hasMore: false };
+    };
+    assert.deepEqual(
+      (await f.refresh(ids)).map((r) => r.status),
+      ["success", "success"],
+    );
+    assert.equal(f.statsProvider.calls.length, 2);
+    const result = await f.list({ sort: "trafficBytes" });
+    assert.equal(result.total, 2);
+    assert.deepEqual(result.summary.trafficBytes, {
+      value: 2048,
+      atLeast: false,
+      known: 1,
+      unknown: 0,
+      added: null,
+      compared: 0,
+    });
+    assert.equal(result.items[0].provider, "guangya");
+    assert.equal(
+      (await f.list({ provider: "cmcc" })).summary.trafficBytes,
+      undefined,
+    );
+    const exported = f.app.shareStatistics.export(
+      shareStatsFilterSchema.parse({}),
+    );
+    assert.match(exported, /下载流量（字节）/);
+    assert.match(exported, /2048/);
+    assert.match(exported, /不适用/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("每轮只保存顶部汇总，增量覆盖全部筛选结果并跳过不可比链接", async () => {
+  const f = await setup();
+  try {
+    const snapshots = (args = {}) =>
+      f.app.invoke(
+        "shareStats.snapshots",
+        args,
+      ) as Promise<ShareStatsSnapshotPage>;
+    const p = f.statsProvider;
+    p.rows = [
+      record("unchanged", 12),
+      record("lower-bound", "100+"),
+      record("removed", 5),
+    ];
+    await f.refresh();
+    const first = (await snapshots()).items[0];
+    assert.equal(first.total, 3);
+    assert.equal(first.summary.views.value, 117);
+    assert.equal(first.summary.views.atLeast, true);
+    assert.equal(first.summary.views.added, null);
+    assert.equal((await f.list()).summary.views.added, null);
+    f.allowRefresh();
+    p.rows = [
+      record("unchanged", 21),
+      record("lower-bound", 140),
+      record("new", 7),
+    ];
+    await f.refresh();
+    const latest = await snapshots({ pageSize: 1 });
+    assert.equal(latest.total, 2);
+    assert.equal(latest.items.length, 1);
+    assert.notEqual(latest.items[0].id, first.id);
+    const current = await f.list({ pageSize: 1 });
+    assert.equal(current.summary.views.added, 9);
+    assert.equal(current.summary.views.compared, 1);
+    assert.equal(current.newShares, 1);
+    assert.equal(
+      (await f.list({ query: "lower-bound" })).summary.views.added,
+      null,
+    );
+    assert.deepEqual(latest.items[0].summary, current.summary);
+    assert.equal(latest.items[0].newShares, current.newShares);
+    assert.deepEqual((await snapshots({ page: 2, pageSize: 1 })).items, [
+      first,
+    ]);
+    const stored = f.app.db.all<{ summary: string }>(
+      "SELECT summary FROM share_statistics_summary_snapshots",
+    );
+    for (const row of stored) {
+      assert.deepEqual(Object.keys(JSON.parse(row.summary)).sort(), [
+        "newShares",
+        "summary",
+        "total",
+      ]);
+      assert.doesNotMatch(
+        row.summary,
+        /unchanged|lower-bound|removed|https:\/\//,
+      );
+    }
+    assert.equal(
+      (await f.list({ state: "missing" })).items[0].shareId,
+      "removed",
+    );
+    f.allowRefresh();
+    p.fetch = async () => {
+      throw new AppError("REMOTE_ERROR", "网络失败");
+    };
+    assert.equal((await f.refresh())[0].status, "failed");
+    assert.equal((await snapshots()).total, 2);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("同步将当时账号和明细筛选的顶部数值写入历史列表", async () => {
+  const f = await setup();
+  try {
+    f.statsProvider.rows = [record("focus", 21), record("other-share", 100)];
+    const filter = shareStatsFilterSchema.parse({
+      accountId: f.account.id,
+      provider: "quark",
+      query: "focus",
+      pageSize: 1,
+    });
+    await f.app.invoke("shareStats.refresh", {
+      accountIds: [f.account.id],
+      filter,
+    });
+    const { items } = (await f.app.invoke(
+      "shareStats.snapshots",
+      {},
+    )) as ShareStatsSnapshotPage;
+    assert.equal(items.length, 1);
+    assert.equal(items[0].total, 1);
+    assert.equal(items[0].summary.views.value, 21);
+    assert.equal(items[0].accountId, f.account.id);
+    assert.equal(items[0].provider, "quark");
+    assert.equal(items[0].filtered, true);
+    assert.doesNotMatch(JSON.stringify(items), /focus|other-share/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("v54 历史明细迁移为逐轮汇总，保留时间、可比增量和旧库备份", async () => {
+  const f = await setup();
+  try {
+    const path = join(f.dir, "v54.db");
+    new Database(path).close();
+    const old = new DatabaseSync(path);
+    old.exec(`
+      DROP TABLE share_statistics_summary_snapshots;
+      ALTER TABLE share_statistics_syncs DROP COLUMN disabled_uid;
+    `);
+    migrateShareStatisticsHistory(old);
+    old.exec("PRAGMA user_version=54;");
+    const { id: accountId } = f.account;
+    old
+      .prepare(
+        `
+      INSERT INTO accounts(id,provider,alias,uid,enabled,status,created_at,updated_at)
+      VALUES(?,'quark','迁移测试','migration-owner',1,'connected',?,?)
+    `,
+      )
+      .run(accountId, "2026-11-01T00:00:00Z", "2026-11-01T00:00:00Z");
+    const snapshots = [
+      ["2026-11-01T01:00:00Z", [record("private-share", 8)]],
+      [
+        "2026-11-02T01:00:00Z",
+        [record("private-share", 12), record("later-share", 1)],
+      ],
+    ] as const;
+    for (const [index, [time, rows]] of snapshots.entries()) {
+      const id = index + 1;
+      const payload = gzipSync(
+        JSON.stringify(
+          rows.map((row) => ({
+            account_id: accountId,
+            owner_uid: "migration-owner",
+            share_id: row.shareId,
+            data: JSON.stringify(row),
+            synced_at: time,
+            present: 1,
+            previous_at: null,
+            previous_metrics: null,
+          })),
+        ),
+      ).toString("base64");
+      old
+        .prepare(
+          "INSERT INTO share_statistics_account_versions VALUES(?,?,'migration-owner',?)",
+        )
+        .run(id, accountId, payload);
+      old
+        .prepare("INSERT INTO share_statistics_snapshots VALUES(?,?,?)")
+        .run(id, time, Number(index === 0));
+      old
+        .prepare("INSERT INTO share_statistics_snapshot_members VALUES(?,?)")
+        .run(id, id);
+    }
+    old.close();
+    const db = new Database(path);
+    try {
+      const page = new ShareStatisticsHistory(db).list({
+        page: 1,
+        pageSize: 10,
+      });
+      assert.deepEqual(
+        page.items.map((s) => [
+          s.capturedAt,
+          s.total,
+          s.summary.views.value,
+          s.summary.views.added,
+          s.newShares,
+          s.baseline,
+        ]),
+        [
+          [snapshots[1][0], 2, 13, 4, 1, false],
+          [snapshots[0][0], 1, 8, null, null, true],
+        ],
+      );
+      assert.doesNotMatch(
+        JSON.stringify(page),
+        /private-share|later-share|https:\/\//,
+      );
+      assert.equal(
+        db.get(
+          "SELECT name FROM sqlite_master WHERE name='share_statistics_account_versions'",
+        ),
+        undefined,
+      );
+    } finally {
+      db.close();
+    }
+    new Database(path).close();
+    const backups = (await readdir(f.dir)).filter((name) =>
+      name.startsWith("v54.db.before-v55-"),
+    );
+    assert.equal(backups.length, 1);
+    assert.equal((await stat(join(f.dir, backups[0]))).mode & 0o777, 0o600);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("单独同步账号时，顶部仅比较相邻快照，不重复累加未同步账号的旧增量", async () => {
+  const f = await setup();
+  try {
+    const other = (await f.app.invoke("account.add", {
+      provider: "baidu",
+      alias: "百度本人",
+    })) as Account;
+    await f.app.invoke("account.check", { id: other.id });
+    const views = new Map([
+      [f.account.id, 10],
+      [other.id, 20],
+    ]);
+    f.statsProvider.fetch = async (a) => ({
+      items: [record(a.id, views.get(a.id))],
+      total: 1,
+      hasMore: false,
+    });
+    await f.refresh([f.account.id, other.id]);
+    f.allowRefresh();
+    views.set(other.id, 25);
+    await f.refresh([other.id]);
+    assert.equal((await f.list()).summary.views.added, 5);
+    views.set(f.account.id, 12);
+    await f.refresh([f.account.id]);
+    assert.equal((await f.list()).summary.views.added, 2);
+    assert.equal((await f.list({ provider: "baidu" })).summary.views.added, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("夸克缺少可用浏览计数时禁用统计，后续批量同步跳过该账号", async () => {
+  const f = await setup();
+  try {
+    f.statsProvider.rows = [record("valid", 10)];
+    await f.refresh();
+    f.allowRefresh();
+    f.statsProvider.rows = [record("valid", -1, 0, 0)];
+    assert.equal((await f.refresh())[0].status, "skipped");
+    const disabled = await f.list();
+    assert.equal(disabled.syncs[0].status, "disabled");
+    assert.equal(disabled.total, 0);
+    assert.equal(disabled.summary.views.value, null);
+    const calls = f.statsProvider.calls.length;
+    await f.refresh();
+    assert.equal(f.statsProvider.calls.length, calls);
+    assert.equal(f.app.repo.getAccount(f.account.id).enabled, true);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("查看本人分享使用加密提取码，快照与导出不含提取码", async () => {
+  const f = await setup();
+  try {
+    const account = (await f.app.invoke("account.add", {
+      provider: "cmcc",
+      alias: "移动云盘",
+    })) as Account;
+    await f.app.invoke("account.check", { id: account.id });
+    f.statsProvider.fetch = async () => ({
+      items: [
+        {
+          ...record("mobile-link"),
+          url: "https://yun.139.com/shareweb/#/w/i/mobile-link",
+          accessCode: "Ab12",
+        },
+      ],
+      total: 1,
+      hasMore: false,
+    });
+    assert.equal((await f.refresh([account.id]))[0].status, "success");
+    let opened: string | null = null;
+    f.ports.openAccountPage = async (_account, url) => {
+      opened = url;
+    };
+    await f.app.invoke("shareStats.open", {
+      accountId: account.id,
+      shareId: "mobile-link",
+    });
+    assert.equal(
+      opened,
+      "https://yun.139.com/shareweb/#/w/i/mobile-link&pwd=Ab12",
+    );
+    assert.ok(!JSON.stringify(await f.list()).includes("Ab12"));
+    const snapshot = (
+      (await f.app.invoke("shareStats.snapshots", {})) as ShareStatsSnapshotPage
+    ).items[0];
+    assert.doesNotMatch(
+      JSON.stringify(snapshot),
+      /Ab12|mobile-link|https:\/\//,
+    );
+    assert.ok(
+      !f.app.shareStatistics
+        .export(shareStatsFilterSchema.parse({}))
+        .includes("Ab12"),
+    );
+    await assert.rejects(
+      f.app.invoke("shareStats.open", {
+        accountId: f.account.id,
+        shareId: "mobile-link",
+      }),
+      /没有可打开/,
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("已归档分享在官网列表未返回提取码时沿用本人副本的本机记录", async () => {
+  const f = await setup();
+  try {
+    const copy = await f.add(false);
+    const owner = f.app.repo.getAccount(f.account.id).uid!;
+    f.app.db.run(
+      "UPDATE copies SET share_id=?,share_url=?,share_owner_uid=? WHERE id=?",
+      "own-share",
+      "https://pan.quark.cn/s/own-share",
+      owner,
+      copy.copyId,
+    );
+    await f.app.secrets.set(`share:${copy.copyId}`, "Ef34");
+    f.statsProvider.rows = [
+      normalizeShareStatistic(
+        {
+          share_id: "own-share",
+          share_url: "https://pan.quark.cn/s/own-share",
+          click_pv: 12,
+        },
+        "quark",
+      ),
+    ];
+    await f.refresh();
+    let opened: string | null = null;
+    f.ports.openAccountPage = async (_account, url) => {
+      opened = url;
+    };
+    await f.app.invoke("shareStats.open", {
+      accountId: f.account.id,
+      shareId: "own-share",
+    });
+    assert.equal(opened, "https://pan.quark.cn/s/own-share?pwd=Ef34");
   } finally {
     await f.cleanup();
   }

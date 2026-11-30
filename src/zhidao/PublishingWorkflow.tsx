@@ -15,11 +15,13 @@ import {
 import {
   publishingSteps,
   publishingContentReviewed,
+  publishingCanKeepDrafts,
   publishingLinkIssue,
   publishingRowShare,
   publishingRowsWithLinks,
   type PublishingQuestion,
   type PublishingDestination,
+  type PublishingRecord,
 } from "../../shared/zhidao-workflow";
 import {
   parseResourceKeywordText,
@@ -85,6 +87,7 @@ export function PublishingWorkflow({
       >,
       keywordBatchId: "",
       keywordBatchApplied: [] as string[],
+      uploadResourceIds: [] as string[],
     },
     (raw) => publishingDraftSchema.parse(raw),
   );
@@ -112,6 +115,10 @@ export function PublishingWorkflow({
   const [previewGroups, setPreviewGroups] = useState<PublishingPreviewGroup[]>(
     [],
   );
+  const [removedResource, setRemovedResource] = useState<{
+    row: PublishingDraftRow;
+    index: number;
+  } | null>(null);
   const reviewDrafts = useRef(new Map<string, PublishingQuestion[]>());
   const preparation = usePublishingPreparation(
     draft.value,
@@ -125,8 +132,58 @@ export function PublishingWorkflow({
   );
   const busy =
     !!action.pending || searching || preparation.pending || generation.pending;
-  const readyRows = rows.filter((row) => findRecord(row)?.stage === "ready");
-  const openPreview = (destination?: PublishingDestination) => {
+  const uploadable: PublishingRecord[] = [];
+  const uploadableIds = new Set<string>();
+  const linkIssues = new Map<string, string>();
+  const orderedRecords = rows.flatMap((row) => findRecord(row) ?? []);
+  const canUpload = (record: PublishingRecord) =>
+    !record.publicationRunId &&
+    record.stage === "ready" &&
+    !record.transferBlocked &&
+    publishingContentReviewed(record) &&
+    !draft.value.pendingReviews.includes(record.id);
+  for (const record of orderedRecords.filter(canUpload)) {
+    const issue = publishingLinkIssue([...uploadable, record]);
+    if (issue) linkIssues.set(record.id, issue);
+    else {
+      uploadable.push(record);
+      uploadableIds.add(record.id);
+    }
+  }
+  const savedRunId = orderedRecords.find(
+    (record) => record.publicationRunId,
+  )?.publicationRunId;
+  const defaultUploadRecords =
+    uploadable.length || !savedRunId
+      ? uploadable
+      : orderedRecords.filter(
+          (record) => record.publicationRunId === savedRunId,
+        );
+  const uploadIds = draft.value.uploadResourceIds;
+  const uploadRecords = uploadIds.length
+    ? uploadIds.flatMap((id) => recordsById.get(id) ?? [])
+    : defaultUploadRecords;
+  const uploadReady =
+    uploadRecords.length > 0 &&
+    (!uploadIds.length || uploadIds.length === uploadRecords.length) &&
+    uploadRecords.every(canUpload) &&
+    !publishingLinkIssue(uploadRecords) &&
+    !records.error;
+  const uploadRecordIds = new Set(uploadRecords.map((record) => record.id));
+  const deferredCount = rows.filter(
+    (row) =>
+      !uploadRecordIds.has(row.key) && !findRecord(row)?.publicationRunId,
+  ).length;
+  const pendingUploadCount =
+    rows.length -
+    orderedRecords.filter(
+      (record) => record.publicationRunId || uploadableIds.has(record.id),
+    ).length;
+  const uploadableTotal = uploadable.reduce(
+    (count, record) => count + record.rows.length,
+    0,
+  );
+  const openPreview = () => {
     setPreviewGroups(
       rows.flatMap((row) => {
         const record = findRecord(row);
@@ -161,17 +218,13 @@ export function PublishingWorkflow({
           {
             id: record.id,
             title: row.title,
-            pendingLinks: step !== 4,
-            rows:
-              step === 4
-                ? publishingRowsWithLinks(record, previewRows, destination)
-                : previewRows,
+            pendingLinks: true,
+            rows: previewRows,
           },
         ];
       }),
     );
   };
-  const unpreparedCount = rows.length - readyRows.length;
   const navigableRows = rows;
   const active =
     navigableRows.find((row) => row.key === draft.value.activeKey) ??
@@ -204,6 +257,7 @@ export function PublishingWorkflow({
   const pendingPreparation = rows.filter((row) => {
     const record = findRecord(row);
     return (
+      !record?.publicationRunId &&
       record?.stage !== "ready" &&
       !record?.transferBlocked &&
       (!!row.resourceId || !!draft.value.accountId)
@@ -265,11 +319,28 @@ export function PublishingWorkflow({
           updated.some((row) => row.key === id),
         ),
       ),
+      uploadResourceIds: draft.value.uploadResourceIds.filter((id) =>
+        updated.some((row) => row.key === id),
+      ),
       activeKey:
         updated[rows.findIndex((r) => r.key === draft.value.activeKey)]?.key ??
         updated[0]?.key ??
         "",
     });
+  };
+  const removeFromBatch = (row: PublishingDraftRow) => {
+    const remaining = rows.filter((item) => item.key !== row.key);
+    setRemovedResource({ row, index: rows.indexOf(row) });
+    replaceRows(remaining);
+    if (!remaining.length) draft.update({ step: 0 });
+  };
+  const undoRemove = () => {
+    if (!removedResource) return;
+    const restored = [...rows];
+    restored.splice(removedResource.index, 0, removedResource.row);
+    replaceRows(restored);
+    setRemovedResource(null);
+    if (!rows.length) draft.update({ step: 3 });
   };
   const patch = (row: PublishingDraftRow, patch: Partial<PublishingDraftRow>) =>
     replaceRows(rows.map((r) => (r.key === row.key ? { ...r, ...patch } : r)));
@@ -282,6 +353,9 @@ export function PublishingWorkflow({
     }
     draft.update({
       step: target,
+      ...(target === 4
+        ? { uploadResourceIds: defaultUploadRecords.map((record) => record.id) }
+        : {}),
       ...(step === 0 && target === 1
         ? {
             rows: rows.map((row) =>
@@ -309,7 +383,7 @@ export function PublishingWorkflow({
     !entryIssue,
     !!checked && !keywordBatch.running,
     !!reviewed && !records.error,
-    !!reviewed && unpreparedCount === 0 && !publishingLinkIssue(currentRecords),
+    !!reviewed && !records.error && defaultUploadRecords.length > 0,
   ];
   const resourceNavigation = navigableRows.length ? (
     <div className="publishing-resource-navigation" aria-label="逐份资源检查">
@@ -346,7 +420,7 @@ export function PublishingWorkflow({
         <ol className="publishing-steps" aria-label="问答表格制作进度">
           {publishingSteps.map((label, index) => {
             const complete =
-              index < step && (index !== 3 || unpreparedCount === 0);
+              index < step && (index !== 3 || pendingUploadCount === 0);
             return (
               <li
                 key={label}
@@ -521,9 +595,10 @@ export function PublishingWorkflow({
               const login = recovery?.stage === "waiting_login";
               const viewTasks = record?.transferBlocked && !recovery;
               const error =
-                record?.stage === "ready" || record?.stage === "transferring"
+                linkIssues.get(row.key) ??
+                (record?.stage === "ready" || record?.stage === "transferring"
                   ? ""
-                  : preparation.errors[row.key];
+                  : preparation.errors[row.key]);
               let actionLabel = record?.copyId ? "创建分享" : "准备并创建分享";
               if (
                 record?.stage === "failed" &&
@@ -542,6 +617,7 @@ export function PublishingWorkflow({
                       ? "核对并恢复"
                       : "恢复转存";
               }
+              if (record?.publicationRunId) actionLabel = "已有上传任务";
               const questionCount = record?.rows.length ?? 0;
               const linkCount =
                 record?.rows.filter((question, index) =>
@@ -587,6 +663,7 @@ export function PublishingWorkflow({
                       disabled={
                         busy ||
                         !reviewed ||
+                        !!record?.publicationRunId ||
                         record?.stage === "transferring" ||
                         record?.stage === "ready" ||
                         (!record?.copyId &&
@@ -615,6 +692,20 @@ export function PublishingWorkflow({
                         onClick={() => edit(row.resourceId, row.copyId)}
                       >
                         查看资源
+                      </Button>
+                    ) : null}
+                    {!record?.publicationRunId &&
+                    (error ||
+                      record?.transferBlocked ||
+                      record?.stage === "failed" ||
+                      record?.stage === "uncertain") ? (
+                      <Button
+                        quiet
+                        disabled={busy}
+                        title="仅移出当前批次，保留资源和处理记录"
+                        onClick={() => removeFromBatch(row)}
+                      >
+                        移出本批
                       </Button>
                     ) : null}
                   </div>
@@ -687,10 +778,8 @@ export function PublishingWorkflow({
                   )
                 ) : (
                   <>
-                    AI 标题与回答 · 已完成{" "}
-                    {activeRecord.generation.drafts.length} /{" "}
-                    {activeRecord.generation.targets.length}{" "}
-                    条。已完成批次与原有问答保留。
+                    已写好 {activeRecord.generation.drafts.length} /{" "}
+                    {activeRecord.generation.targets.length} 条问答
                   </>
                 )}
               </p>
@@ -712,6 +801,16 @@ export function PublishingWorkflow({
                     <PublishingGenerationRecovery
                       record={activeRecord}
                       busy={busy}
+                      onKeep={
+                        publishingCanKeepDrafts(activeRecord.generation)
+                          ? () =>
+                              void action
+                                .run("zhidao.workflow.generate", {
+                                  id: active.key,
+                                })
+                                .finally(records.reload)
+                          : undefined
+                      }
                       onCorrect={() =>
                         void action
                           .run("zhidao.workflow.generate", {
@@ -886,15 +985,39 @@ export function PublishingWorkflow({
         />
       ) : null}
       {step === 4 ? (
-        !currentRecords.length ? (
-          !records.error ? (
+        !uploadRecords.length ? (
+          records.loading ? (
             <LoadingState compact label="正在读取本批问答与上传任务…" />
+          ) : !records.error ? (
+            <Panel title="上传问答表格">
+              <Empty title="暂无可上传的问答" compact>
+                返回第四步，准备独立链接后继续。
+              </Empty>
+            </Panel>
           ) : null
         ) : (
           <PublishingSubmit
-            records={currentRecords}
-            ready={!!available[4] && !records.error}
-            onPreview={openPreview}
+            key={
+              uploadIds.length
+                ? uploadIds.join(",")
+                : uploadRecords.map((record) => record.id).join(",")
+            }
+            records={uploadRecords}
+            ready={uploadReady}
+            deferredCount={deferredCount}
+            onPreview={(destination?: PublishingDestination) =>
+              setPreviewGroups(
+                uploadRecords.map((record) => ({
+                  id: record.id,
+                  title: record.resource.title,
+                  rows: publishingRowsWithLinks(
+                    record,
+                    record.rows,
+                    destination,
+                  ),
+                })),
+              )
+            }
             onChanged={records.reload}
             onShowRun={onShowRun}
           />
@@ -902,7 +1025,22 @@ export function PublishingWorkflow({
       ) : null}
       <div className="publishing-workflow-footer">
         <div>
-          {step === 0 && entryIssue ? (
+          {removedResource && (step === 3 || (step === 0 && !rows.length)) ? (
+            <span className="muted" role="status">
+              已移出 1 份资源。
+              <Button
+                quiet
+                size="compact"
+                disabled={
+                  busy ||
+                  rows.some((row) => row.link === removedResource.row.link)
+                }
+                onClick={undoRemove}
+              >
+                撤销移除
+              </Button>
+            </span>
+          ) : step === 0 && entryIssue ? (
             <span className="muted">{entryIssue}</span>
           ) : step === 1 ? (
             <span className="muted">
@@ -911,6 +1049,13 @@ export function PublishingWorkflow({
               {missingGenerationRows.length
                 ? " · 下一步使用文案模型生成问答，按现有预算计费"
                 : ""}
+            </span>
+          ) : step === 3 && pendingUploadCount > 0 ? (
+            <span className="muted" role="status">
+              {uploadable.length
+                ? `可先上传 ${uploadable.length} 份资源 · ${uploadableTotal} 条问答，`
+                : ""}
+              {pendingUploadCount} 份待处理。
             </span>
           ) : (
             <span className="muted">

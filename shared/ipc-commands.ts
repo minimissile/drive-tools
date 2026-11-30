@@ -401,8 +401,9 @@ export interface IpcCommands {
     void
   >;
   "shareStats.export": Contract<ShareStatsFilter, string | null>;
+  "shareStats.open": Contract<{ accountId: string; shareId: string }>;
   "shareStats.refresh": Contract<
-    { accountIds: string[] },
+    { accountIds: string[]; filter?: ShareStatsFilter },
     ShareStatsRefreshResult[]
   >;
   "split.cancel": Contract<Id>;

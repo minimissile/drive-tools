@@ -48,6 +48,10 @@ export const publishingDraftSchema = z
       .array(z.string())
       .max(publishingResourceLimit)
       .default([]),
+    uploadResourceIds: z
+      .array(z.string())
+      .max(publishingResourceLimit)
+      .default([]),
   })
   .transform((draft) => ({
     ...draft,

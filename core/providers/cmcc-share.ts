@@ -12,6 +12,13 @@ import { parseShare } from "../links";
 import { cmccAutofillUrl } from "../../shared/share-link-text";
 import { newShareRequest, validateShareOptions } from "./share-options";
 import type { ShareCreationOptions } from "../../shared/share-options";
+import type { ProviderShareStatsPage } from "../../shared/share-statistics";
+import {
+  numericCount,
+  shareMetric,
+  statisticAccessCode,
+  statisticsShareUrl,
+} from "./share-statistics";
 
 // Public wire codec used by yun.139.com's shareweb client (ff71 module).
 const wireKey = Buffer.from("PVGDwmcvfs1uV3d1");
@@ -66,19 +73,19 @@ function validText(value: unknown, label: string) {
     throw new AppError("REMOTE_SCHEMA_CHANGED", `移动云盘未返回有效${label}。`);
   return value;
 }
+function compactShareTime(raw: unknown) {
+  const m =
+    (typeof raw === "string" || typeof raw === "number") &&
+    /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(String(raw));
+  if (!m || Number(m[4]) > 23 || Number(m[5]) > 59 || Number(m[6]) > 59)
+    return null;
+  return membershipExpiry(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+08:00`);
+}
 function expiry(raw: unknown) {
   if (raw === undefined) return undefined;
   if (raw === null || raw === "") return null;
-  const m =
-    typeof raw === "string" &&
-    /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(raw);
-  const parsed = m
-    ? membershipExpiry(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+08:00`)
-    : null;
-  if (
-    !parsed ||
-    (m && (Number(m[4]) > 23 || Number(m[5]) > 59 || Number(m[6]) > 59))
-  )
+  const parsed = compactShareTime(raw);
+  if (!parsed)
     throw new AppError(
       "REMOTE_SCHEMA_CHANGED",
       "移动云盘分享到期时间格式变化。",
@@ -304,9 +311,10 @@ export class CmccShares {
     };
   }
   private returnedCode(row: JsonObject, id: string) {
-    if (typeof row.linkUrl === "string") {
+    const rawUrl = row.linkUrl ?? row.url;
+    if (typeof rawUrl === "string") {
       try {
-        const source = parseShare(row.linkUrl);
+        const source = parseShare(rawUrl);
         if (source.provider === "cmcc" && source.shareKey === id && source.code)
           return source.code;
       } catch {
@@ -395,8 +403,8 @@ export class CmccShares {
     options: ShareCreationOptions = { expiresInDays: 0 },
     onCreated?: ShareCreatedHandler,
   ): Promise<OwnShare> {
-    const settings = validateShareOptions("cmcc", options),
-      c = await this.context(account);
+    validateShareOptions("cmcc", options);
+    const c = await this.context(account);
     const data = await newShareRequest(() =>
       this.request(
         account,
@@ -416,12 +424,10 @@ export class CmccShares {
             },
             pubType: 1,
             dedicatedName: title.slice(0, 60),
+            // The official long-term option omits period from getOutLinkReq.
             periodUnit: 1,
             viewerLst: {},
             extInfo: { isWatermark: 0, shareChannel: "3001" },
-            ...(settings.expiresInDays
-              ? { period: settings.expiresInDays }
-              : {}),
             commonAccountInfo: { account: c.account, accountType: 1 },
           },
         },
@@ -443,6 +449,13 @@ export class CmccShares {
         "移动云盘已返回分享，但未返回可自动填充的提取码，请在官网核对本次建链结果。",
         true,
       );
+    const expiresAt = expiry(g.row.expireTime);
+    if (expiresAt)
+      throw new AppError(
+        "SHARE_OPTIONS_UNVERIFIED",
+        "移动云盘返回了限期分享，请核对原建链结果。",
+        true,
+      );
     if (String(g.row.ownerUserId) !== c.uid ||
         !(await this.matchesShareFiles(account, source, files)))
       throw new AppError(
@@ -453,41 +466,85 @@ export class CmccShares {
     return {
       ...share,
       code: source.code,
-      expiresAt: expiry(g.row.expireTime),
+      expiresAt,
       manifestVerified: true,
     };
   }
-  async find(account: Account, files: RemoteFile[]): Promise<OwnShare | null> {
+  private async ownSharePage(account: Account, page: number) {
     const c = await this.context(account);
-    for (let page = 0; page < 20; page++) {
-      const data = await this.history(account, "", {
-        getOutLinkLstReq: {
-          needSetAccount: true,
-          srt: 1,
-          srtDr: 0,
-          bNum: page * 100 + 1,
-          eNum: (page + 1) * 100,
-          qryType: 1,
-          commonAccountInfo: { account: c.account, accountType: 1 },
-        },
-      });
-      const list = data.getOutLinkLstRes;
-      if (
-        !list ||
-        list.count == null ||
-        !Number.isSafeInteger(Number(list.count)) ||
-        Number(list.count) < 0 ||
-        (list.outLinks != null && !Array.isArray(list.outLinks))
-      )
-        throw new AppError(
-          "REMOTE_SCHEMA_CHANGED",
-          "移动云盘本人分享历史未完整返回。",
-        );
-      if (list.outLinks == null && Number(list.count) === 0) return null;
-      if (!list.outLinks || (!list.outLinks.length && Number(list.count) > page * 100))
-        throw new AppError("INCOMPLETE_LIST", "移动云盘分享历史分页缺失。");
-      for (const row of list.outLinks) {
+    const data = await this.history(account, "", {
+      getOutLinkLstReq: {
+        needSetAccount: true,
+        srt: 1,
+        srtDr: 0,
+        bNum: (page - 1) * 100 + 1,
+        eNum: page * 100,
+        qryType: 1,
+        commonAccountInfo: { account: c.account, accountType: 1 },
+      },
+    });
+    const list = data.getOutLinkLstRes;
+    const total = numericCount(list?.count);
+    if (total == null || (list.outLinks != null && !Array.isArray(list.outLinks)))
+      throw new AppError(
+        "REMOTE_SCHEMA_CHANGED",
+        "移动云盘本人分享历史未完整返回。",
+      );
+    const rows = (list.outLinks ?? []) as JsonObject[];
+    const offset = (page - 1) * 100;
+    if (!rows.length && total > offset)
+      throw new AppError("INCOMPLETE_LIST", "移动云盘分享历史分页缺失。");
+    return { rows, total, c };
+  }
+  async shareStatistics(
+    account: Account,
+    page: number,
+  ): Promise<ProviderShareStatsPage> {
+    const { rows, total } = await this.ownSharePage(account, page);
+    return {
+      items: rows.map((row) => {
+        const shareId = validText(row.linkID, "分享ID");
+        const url = statisticsShareUrl(this.source(shareId).url, "cmcc");
+        if (!url || parseShare(url).shareKey !== shareId)
+          throw new AppError("REMOTE_SCHEMA_CHANGED", "移动云盘分享 ID 格式变化。");
+        const expiresAt = compactShareTime(row.expireTime);
+        const invalid = numericCount(row.isOutLinkInvalid);
+        const title = row.lkName ?? row.dedicatedName;
+        const accessCode = statisticAccessCode(url, this.returnedCode(row, shareId));
+        return {
+          shareId,
+          title:
+            typeof title === "string" && title ? title.slice(0, 500) : "未命名分享",
+          url,
+          ...(accessCode ? { accessCode } : {}),
+          state:
+            expiresAt && Date.parse(expiresAt) < Date.now()
+              ? "expired"
+              : invalid === 0
+                ? "active"
+                : invalid == null
+                  ? "unknown"
+                  : "unavailable",
+          createdAt: compactShareTime(row.ctTime) ?? membershipExpiry(row.ctTime),
+          expiresAt,
+          metrics: {
+            views: shareMetric(row.brwTimes),
+            saves: shareMetric(row.svTimes),
+            downloads: shareMetric(row.dlTimes),
+          },
+        };
+      }),
+      hasMore: page * 100 < total,
+      total,
+    };
+  }
+  async find(account: Account, files: RemoteFile[]): Promise<OwnShare | null> {
+    for (let page = 1; page <= 20; page++) {
+      const { rows, total, c } = await this.ownSharePage(account, page);
+      for (const row of rows) {
         if (Number(row.isOutLinkInvalid) !== 0) continue;
+        const expiresAt = expiry(row.expireTime);
+        if (expiresAt) continue;
         const id = validText(row.linkID, "分享ID"),
           code = this.returnedCode(row, id);
         if (await this.verify(account, id, files, code))
@@ -496,10 +553,10 @@ export class CmccShares {
             url: this.source(id).url,
             code,
             ownerUid: c.uid,
-            expiresAt: expiry(row.expireTime),
+            expiresAt,
           };
       }
-      if ((page + 1) * 100 >= Number(list.count)) return null;
+      if (page * 100 >= total) return null;
     }
     throw new AppError(
       "INCOMPLETE_LIST",

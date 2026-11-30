@@ -21,6 +21,7 @@ import {
   checkKeywordSources,
 } from "../resource-keywords";
 import { similarResources } from "../resource-duplicates";
+import { resourceShareSearchUrl } from "../resource-search";
 
 import type { HandlerServices, HandlerMap } from "./types";
 
@@ -184,18 +185,22 @@ export function createResourcesHandlers(
       return services.repo.getResource(id);
     },
     "resource.page": async (object) => {
-      return services.repo.resourcePage(
-        z
-          .object({
-            query: z.string().max(200).default(""),
-            category: z.string().max(60).default("all"),
-            provider: providerSchema.or(z.literal("all")).default("all"),
-            accountId: z.string().max(100).default("all"),
-            page: z.number().int().min(1).max(100000).default(1),
-            pageSize: z.number().int().min(1).max(100).default(25),
-          })
-          .parse(object),
-      );
+      const input = z
+        .object({
+          query: z.string().max(8000).default(""),
+          category: z.string().max(60).default("all"),
+          provider: providerSchema.or(z.literal("all")).default("all"),
+          accountId: z.string().max(100).default("all"),
+          page: z.number().int().min(1).max(100000).default(1),
+          pageSize: z.number().int().min(1).max(100).default(25),
+        })
+        .parse(object);
+      const shareUrl = resourceShareSearchUrl(input.query);
+      return services.repo.resourcePage({
+        ...input,
+        query: shareUrl ? "" : input.query.slice(0, 200),
+        shareUrl,
+      });
     },
     "resource.importPreview": async (object) => {
       const { text, targets } = z

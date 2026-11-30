@@ -57,6 +57,7 @@ import { CmccProvider } from "../core/providers/cmcc";
 import { providerRequestReferer } from "../core/providers/request-context";
 import { XunleiProvider } from "../core/providers/xunlei";
 import { WebTokenSession } from "../core/providers/web-token-session";
+import { refreshThunderPage } from "./thunder-session-refresh";
 import {
   providerSpecs,
   providerAuthAllowed,
@@ -66,6 +67,7 @@ import { BaiduProvider } from "../core/providers/baidu";
 import type { ProviderTransport } from "../core/providers/provider";
 import { documentDownloadAllowed } from "./resource-document-network";
 import type { Account, Result } from "../shared/types";
+import { dataChangeChannel, type DataChangeScope } from "../shared/data-changes";
 import { AppError, ProviderHttpError, safeMessage } from "../core/errors";
 import { readLimited, retryAfterMilliseconds } from "../core/http";
 import { ZodError } from "zod";
@@ -167,6 +169,8 @@ const appIconPath = app.isPackaged
       development ? "icon-dev.png" : "icon.png",
     );
 const loginWindows = new Map<string, BrowserWindow>();
+const backgroundAccountWindows = new Set<BrowserWindow>();
+const nativeSessionRefreshes = new Map<string, Promise<void>>();
 const clearingSessions = new Set<string>();
 const partition = (accountId: string) =>
   session.fromPartition(`persist:panxu-${accountId}`);
@@ -230,6 +234,7 @@ async function providerResponse(
 }
 const captureErrors = new Map<string, Error>();
 const transport: ProviderTransport = {
+  refreshSession: (accountId) => refreshNativeSession(accountId),
   async storageRequest(accountId, url, init) {
     if (service.driveBrowsers.isBound(accountId))
       return service.driveBrowsers.storageRequest(accountId, url, init);
@@ -386,13 +391,20 @@ async function captureTokenStorage(account: Account, auth: BrowserWindow) {
   })()`);
   await tokenSession(account.provider).captureRefresh(account.id, candidates);
 }
-async function openAccountWindow(account: Account, url?: string) {
+async function openAccountWindow(
+  account: Account,
+  url?: string,
+  background = false,
+): Promise<BrowserWindow> {
   const existing = loginWindows.get(account.id);
   if (existing && !existing.isDestroyed()) {
-    existing.show();
-    existing.focus();
-    if (url) await loadProviderPage(existing, account.provider, url);
-    return;
+    if (!background) {
+      backgroundAccountWindows.delete(existing);
+      existing.show();
+      existing.focus();
+      if (url) await loadProviderPage(existing, account.provider, url);
+    }
+    return existing;
   }
   const authSession = partition(account.id);
   authSession.setPermissionRequestHandler((_contents, _permission, callback) =>
@@ -400,6 +412,7 @@ async function openAccountWindow(account: Account, url?: string) {
   );
   authSession.setPermissionCheckHandler(() => false);
   const auth = new BrowserWindow({
+    show: !background,
     width: 1100,
     height: 790,
     title: `${account.alias} · 盘序隔离账号窗口`,
@@ -411,9 +424,11 @@ async function openAccountWindow(account: Account, url?: string) {
       nodeIntegration: false,
       webSecurity: true,
       spellcheck: false,
+      backgroundThrottling: !background,
     },
   });
   loginWindows.set(account.id, auth);
+  if (background) backgroundAccountWindows.add(auth);
   if (usesTokenSession(account.provider)) {
     const captureFailure = (error: unknown) => {
       if (auth.isDestroyed() || clearingSessions.has(account.id) || quitting)
@@ -430,9 +445,12 @@ async function openAccountWindow(account: Account, url?: string) {
     };
     authSession.webRequest.onBeforeSendHeaders(
       {
-        urls: account.provider === "cmcc" ? ["https://yun.139.com/*", "https://*.yun.139.com/*"] : providerSpecs[account.provider].apiHosts.map(
-          (host) => `https://${host}/*`,
-        ),
+        urls:
+          account.provider === "cmcc"
+            ? ["https://yun.139.com/*", "https://*.yun.139.com/*"]
+            : providerSpecs[account.provider].apiHosts.map(
+                (host) => `https://${host}/*`,
+              ),
       },
       (details, callback) => {
         callback({ requestHeaders: details.requestHeaders });
@@ -486,6 +504,7 @@ async function openAccountWindow(account: Account, url?: string) {
   });
   auth.on("closed", () => {
     loginWindows.delete(account.id);
+    if (backgroundAccountWindows.delete(auth)) return;
     if (clearingSessions.has(account.id) || quitting) return;
     void service.invoke("account.check", { id: account.id }).catch(() => {
       /* status remains unverified until user checks */
@@ -496,13 +515,68 @@ async function openAccountWindow(account: Account, url?: string) {
     account.provider,
     url ?? providerSpecs[account.provider].home,
   );
+  return auth;
 }
-let notifyTimer: ReturnType<typeof setTimeout> | null = null;
-function changed() {
-  if (notifyTimer) return;
-  notifyTimer = setTimeout(() => {
-    notifyTimer = null;
-    windows.broadcast("panxu:changed");
+async function refreshNativeSession(accountId: string): Promise<void> {
+  const pending = nativeSessionRefreshes.get(accountId);
+  if (pending) return pending;
+  const account = service.repo.getAccount(accountId);
+  if (account.provider !== "xunlei" || service.driveBrowsers.isBound(accountId))
+    throw new AppError(
+      "USER_ACTION_REQUIRED",
+      "请在该账号已关联的浏览器环境中完成安全验证。",
+    );
+  const previous = loginWindows.get(accountId);
+  const task = (async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        (async () => {
+          const window = await openAccountWindow(account, undefined, true);
+          await refreshThunderPage(window);
+          await captureTokenStorage(account, window);
+          await thunderSessions.headers(accountId);
+        })(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                new AppError(
+                  "USER_ACTION_REQUIRED",
+                  "迅雷官网会话恢复超时，请在原账号窗口核对登录或安全验证。",
+                ),
+              ),
+            25000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      const window = loginWindows.get(accountId);
+      if (
+        window &&
+        window !== previous &&
+        backgroundAccountWindows.has(window) &&
+        !window.isDestroyed() &&
+        !window.isVisible()
+      )
+        window.destroy();
+    }
+  })().finally(() => {
+    if (nativeSessionRefreshes.get(accountId) === task)
+      nativeSessionRefreshes.delete(accountId);
+  });
+  nativeSessionRefreshes.set(accountId, task);
+  return task;
+}
+const pendingChanges = new Set<string>();
+function changed(scope?: DataChangeScope) {
+  const channel = dataChangeChannel(scope);
+  if (pendingChanges.has(channel)) return;
+  pendingChanges.add(channel);
+  setTimeout(() => {
+    pendingChanges.delete(channel);
+    windows.broadcast(channel);
   }, 80);
 }
 const environmentSessions = createEnvironmentSessions((ref) => service.environments.forAccount(ref));
@@ -702,7 +776,10 @@ const ports: AppPorts = {
       rows,
     };
   },
-  login: (a) => service.driveBrowsers.isBound(a.id) ? service.driveBrowsers.open(a.id) : openAccountWindow(a),
+  login: async (a) => {
+    if (service.driveBrowsers.isBound(a.id)) await service.driveBrowsers.open(a.id);
+    else await openAccountWindow(a);
+  },
   async closeAccountWindow(accountId) {
     if (service.driveBrowsers.isBound(accountId)) return;
     clearingSessions.add(accountId);
@@ -813,7 +890,10 @@ const ports: AppPorts = {
         "无法打开本地路径，请检查文件是否仍存在。",
       );
   },
-  openAccountPage: (a, url) => service.driveBrowsers.isBound(a.id) ? service.driveBrowsers.open(a.id, url) : openAccountWindow(a, url),
+  openAccountPage: async (a, url) => {
+    if (service.driveBrowsers.isBound(a.id)) await service.driveBrowsers.open(a.id, url);
+    else await openAccountWindow(a, url);
+  },
   async openExternal(url) {
     await shell.openExternal(url);
   },
@@ -1083,6 +1163,9 @@ else {
         changed,
       );
       service.tiebaAutocare.scheduler(true);
+      void service.resourceMcp.start().catch((error) => {
+        console.error("启动资源库 MCP 失败:", safeMessage(error));
+      });
       service.tiebaAutomation.start(true);
       service.tiebaInsights.start(true);
       updater = createUpdater(
@@ -1342,6 +1425,7 @@ else {
     });
   app.on("before-quit", (event) => {
     quitting = true;
+    service?.resourceMcp.close();
     if (service?.video.isBusy) {
       event.preventDefault();
       if (!videoQuitPending) {

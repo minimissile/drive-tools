@@ -26,6 +26,7 @@ export function createTiebaResourceDiscoveryHandlers({
 }) {
   return {
     "tieba.discovery.snapshot": () => tiebaResourceDiscovery.snapshot(),
+    "tieba.discovery.tasks": () => tiebaResourceDiscovery.activeTasks(),
     "tieba.discovery.import": (input) =>
       tiebaResourceDiscovery.importPost(tiebaDiscoveryImportSchema.parse(input).id),
     "tieba.discovery.refresh": (input) =>

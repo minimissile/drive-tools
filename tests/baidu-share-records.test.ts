@@ -14,6 +14,7 @@ test("新分享在满100条的首页出现时停止翻页，仍核对提取码�
     shareId: 9988,
     fsIds: [12345],
     shortlink: "https://pan.baidu.com/s/1fresh",
+    pwd: "abcd",
     status: 0,
     expiredTime: 0,
     period: 0,
@@ -28,10 +29,13 @@ test("新分享在满100条的首页出现时停止翻页，仍核对提取码�
         return { errno: 0, result: { uk: 777, bdstoken: "token" } };
       if (url.pathname === "/share/set") {
         created++;
+        assert.equal(new URLSearchParams(String(init?.body)).get("period"), "0");
         return { errno: 0, shareid: 9988, link: record.shortlink };
       }
       if (url.pathname === "/share/record") {
         pages++;
+        if (record.period > 0 && url.searchParams.get("page") === "2")
+          return { errno: 0, list: [] };
         assert.equal(
           url.searchParams.get("page"),
           "1",
@@ -98,6 +102,13 @@ test("新分享在满100条的首页出现时停止翻页，仍核对提取码�
       ]),
       false,
     );
+    assert.equal((await provider.findOwnShare(f.account, [own]))?.id, "9988");
+    record.period = 7;
+    await assert.rejects(provider.createShare(f.account, [own], "资料"), {
+      code: "SHARE_OPTIONS_UNVERIFIED",
+      uncertain: true,
+    });
+    assert.equal(await provider.findOwnShare(f.account, [own]), null);
   } finally {
     await f.cleanup();
   }

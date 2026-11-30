@@ -203,6 +203,7 @@ function drive(kind: "uc" | "xunlei") {
     rejectShare: false,
     rejectHistory: false,
     hideCodes: false,
+    limitedShare: false,
     wrappedFolderResponse: false,
     folderCreates: 0,
   };
@@ -374,6 +375,8 @@ function drive(kind: "uc" | "xunlei") {
         if (state.rejectShare)
           throw new AppError("USER_ACTION_REQUIRED", "建链被明确拒绝");
         state.creates++;
+        if (kind === "uc") assert.equal(body.expired_type, 1);
+        else assert.equal(body.expiration_days, "-1");
         const ids = body.fid_list ?? body.file_ids;
         const shareId = `mine${state.creates}`,
           url = `https://${kind === "uc" ? "drive.uc.cn" : "pan.xunlei.com"}/s/${shareId}`;
@@ -385,6 +388,9 @@ function drive(kind: "uc" | "xunlei") {
           share_url: url,
           pass_code: "a123",
           files,
+          ...(state.limitedShare
+            ? kind === "uc" ? { expired_type: 3 } : { expiration_days: "7" }
+            : {}),
         };
         shares.unshift(row);
         if (state.lostShare) throw new Error("response lost");
@@ -671,7 +677,15 @@ for (const kind of ["uc", "xunlei"] as const) {
       if (kind === "xunlei") {
         d.state.badUid = true;
         assert.equal(await d.provider.verifyShare(a, "mine1", files), false);
+        d.state.badUid = false;
       }
+      d.state.lostShare = false;
+      d.state.limitedShare = true;
+      await assert.rejects(d.provider.createShare(a, files, "测试"), {
+        code: "SHARE_OPTIONS_UNVERIFIED",
+        uncertain: true,
+      });
+      assert.equal((await d.provider.findOwnShare(a, files))?.id, "mine1");
     } finally {
       await f.cleanup();
     }

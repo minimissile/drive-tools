@@ -60,6 +60,7 @@ export interface HandlerServices {
   baiduDiscoveryQuestions: import("../baidu-discovery-questions").BaiduDiscoveryQuestions;
   accountDeletion: import("../account-deletion").AccountDeletion;
   resourceLinks: import("../resource-links").ResourceLinks;
+  resourceMcp: import("../resource-mcp/service").ResourceMcp;
   resourceLanding: import("../resource-landing").ResourceLanding;
   resourceCatalogs: import("../resource-catalog").ResourceCatalogs;
   shareCreation: import("../share-creation").ShareCreation;

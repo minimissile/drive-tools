@@ -17,6 +17,8 @@
 光鸭原始官方文档：https://ossdata.guangyapan.com/doc/guangyapan_openapi_cn.md （v1.3，2026-09-20）。该文档未覆盖分享转存，因此本轮不以 OAuth 文件权限推断分享权限，也不混用 OpenAPI 应用 Token 与官网会话。
 PikPak 官方帮助：https://pikpak.me/zh-CN/help-center ，官网 JS 的分享列表字段及 API 调用为本轮技术依据。公开脚本只作接口调研资料，不引入其中的客户端密钥、设备标识或验证算法。
 
+2026-11-30 补充：光鸭使用官网本人分享列表读取逐分享的免登录下载流量，按字节导出。详见[分享统计](share-statistics.md)。
+
 ## 实施顺序及验收条件
 
 1. 提供统一网盘注册信息，扩展类型、链接解析、表单/批量/导出过滤、账号与白名单。分享只接受各自精确域名；光鸭 `code`、PikPak `pwd` 不得在规范化时丢失。

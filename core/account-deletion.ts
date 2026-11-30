@@ -222,12 +222,12 @@ export class AccountDeletion {
               prefix,
               prefix,
             );
-          const sharePrefix = `drive-share:${accountId}:`;
-          this.db.run(
-            "DELETE FROM secrets WHERE substr(key,1,length(?))=?",
-            sharePrefix,
-            sharePrefix,
-          );
+          for (const sharePrefix of [`drive-share:${accountId}:`, `share-stats-codes:${accountId}:`])
+            this.db.run(
+              "DELETE FROM secrets WHERE substr(key,1,length(?))=?",
+              sharePrefix,
+              sharePrefix,
+            );
           this.db.run(
             "DELETE FROM secrets WHERE key=?",
             `drive-auth:${provider}:${accountId}`,

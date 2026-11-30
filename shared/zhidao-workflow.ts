@@ -4,6 +4,7 @@ import { zhidaoAnswerIssue } from "./zhidao-content";
 import { zhidaoContentIssue } from "./zhidao-publishing";
 import { zhidaoTaskNameLimit } from "./zhidao-publishing";
 import type { PublishedResourceUrls } from "./resource-links";
+import type { Resource } from "./types";
 import {
   normalizeResourceKeywords,
   resourceKeywordsSchema,
@@ -18,6 +19,9 @@ export const publishingSteps = [
 ] as const;
 export const publishingResourceLimit = 50;
 export const publishingQuestionLimit = 20;
+export interface PublishingResourceCandidate extends Resource {
+  questionPublicationStatus?: "submitted" | "published";
+}
 export const publishingLinkTypeSchema = z.enum([
   "drive",
   "landing",
@@ -95,6 +99,14 @@ export interface PublishingResearch {
   gaps: string[];
 }
 export type PublishingTopicKind = "resource" | "knowledge";
+export interface PublishingCheckIssue {
+  index: number;
+  reason: string;
+  kind?: "intent" | "unsupported" | "duplicate";
+}
+export function publishingIsSuggestion(issue: PublishingCheckIssue) {
+  return issue.kind === "intent" || issue.kind === "duplicate";
+}
 export interface PublishingGeneration {
   id: string;
   status: "running" | "paused" | "failed" | "completed";
@@ -110,6 +122,7 @@ export interface PublishingGeneration {
     intent?: string;
     kind?: PublishingTopicKind;
     answerPoints?: string[];
+    suggested?: true;
   }[];
   planVersion?: 2 | 3;
   research?: PublishingResearch;
@@ -117,8 +130,23 @@ export interface PublishingGeneration {
   excludedKeywords?: { keyword: string; reason: string }[];
   validation?: {
     status: "passed" | "failed";
-    issues: { index: number; reason: string }[];
+    issues: PublishingCheckIssue[];
+    suggestions?: { rowId: string; reason: string }[];
   };
+}
+export function publishingCanKeepDrafts(generation: PublishingGeneration) {
+  const validation = generation.validation;
+  return (
+    generation.status === "failed" &&
+    generation.targets.length > 0 &&
+    !!generation.topics?.length &&
+    validation?.status === "failed" &&
+    validation.issues.length > 0 &&
+    validation.issues.every(publishingIsSuggestion) &&
+    generation.targets.every((index) =>
+      generation.drafts.some((row) => row.index === index),
+    )
+  );
 }
 export function publishingQuestionIssue(
   row: Pick<PublishingQuestion, "question" | "answer">,
@@ -292,7 +320,7 @@ export interface ZhidaoWorkflowContract {
   "zhidao.workflow.pause": { args: { id: string }; value: boolean };
   "zhidao.workflow.resources": {
     args: { query: string };
-    value: import("./types").Resource[];
+    value: PublishingResourceCandidate[];
   };
   "zhidao.workflow.prepare": {
     args: z.infer<typeof preparePublishingSchema>;

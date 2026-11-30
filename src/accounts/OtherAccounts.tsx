@@ -1,4 +1,5 @@
 import { useAccountBatch } from "./useAccountBatch";
+import { useBrowserAccountOrder } from "./useBrowserAccountOrder";
 import { AccountBatchToolbar } from "./AccountBatchToolbar";
 import { useEffect, useId, useRef, useState } from "react";
 import { ipc } from "../api/client";
@@ -146,13 +147,24 @@ export default function OtherAccounts({
     }
   };
   const needle = query.trim().normalize("NFKC").toLocaleLowerCase();
-  const filtered = accounts.data.filter(
-    (account) =>
-      (filter === "all" || account.provider === filter) &&
-      `${account.alias} ${account.nickname ?? ""} ${account.uid ?? ""} ${otherProviderName(account.provider)}`
-        .normalize("NFKC")
-        .toLocaleLowerCase()
-        .includes(needle),
+  const environmentMap = new Map(accounts.environments.map((env) => [env.id, env]));
+  const filtered = useBrowserAccountOrder(
+    accounts.data.filter(
+      (account) =>
+        (filter === "all" || account.provider === filter) &&
+        `${account.alias} ${account.nickname ?? ""} ${account.uid ?? ""} ${otherProviderName(account.provider)}`
+          .normalize("NFKC")
+          .toLocaleLowerCase()
+          .includes(needle),
+    ),
+    (account) => {
+      const environment = environmentMap.get(account.environmentId ?? "");
+      return {
+        engine: environment?.engine ?? "electron",
+        profileId: environment?.profileId,
+      };
+    },
+    data!.settings.bitUrl,
   );
   const batch=useAccountBatch({scope:"other",provider:filter==="all"?null:filter,accounts:accounts.data,visible:filtered,onFinished:accounts.reload});
   const changeProvider = (value: OtherProvider) => {
@@ -424,17 +436,13 @@ export default function OtherAccounts({
                   account={account}
                   selection={{checked:batch.selected.includes(account.id),disabled:filter==="all"||batch.active||batch.submitting||!!pending,onChange:checked=>batch.select(account.id,checked)}}
                   environment={
-                    accounts.environments.find(
-                      (env) => env.id === account.environmentId,
-                    )?.name ??
+                    environmentMap.get(account.environmentId ?? "")?.name ??
                     (accounts.environmentsReady
                       ? "未关联浏览器环境"
                       : "正在读取关联环境")
                   }
                   environmentEngine={
-                    accounts.environments.find(
-                      (env) => env.id === account.environmentId,
-                    )?.engine
+                    environmentMap.get(account.environmentId ?? "")?.engine
                   }
                   environmentsReady={accounts.environmentsReady}
                   pending={batch.active?"batch":pending}

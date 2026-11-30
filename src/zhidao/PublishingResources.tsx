@@ -1,11 +1,10 @@
 import { useState } from "react";
 import { Plus, Trash2, Table2 } from "lucide-react";
-import type { Resource } from "../../shared/types";
 import { publishingResourceLimit } from "../../shared/zhidao-workflow";
 import { useIpcQuery } from "../api/useIpcQuery";
 import { SearchSelect } from "../ui/SearchSelect";
 import { Select } from "../ui/Select";
-import { Button, Empty, Panel, Notice } from "../ui/primitives";
+import { Button, Empty, Panel, Notice, Status } from "../ui/primitives";
 import { parseClipboardTable } from "../lib/clipboard-table";
 import { QueryError } from "../ui/QueryError";
 import { Pagination } from "../ui/Pagination";
@@ -56,8 +55,11 @@ export function PublishingResources({
     { keepPrevious: true, delay: 180 },
   );
   const candidates = (resources.data ?? []).filter(
-    (r: Resource) =>
+    (r) =>
       r.provider === "baidu" && !rows.some((row) => row.resourceId === r.id),
+  );
+  const candidateById = new Map(
+    candidates.map((resource) => [resource.id, resource]),
   );
   const update = (key: string, patch: Partial<PublishingDraftRow>) =>
     onChange(rows.map((row) => (row.key === key ? { ...row, ...patch } : row)));
@@ -85,13 +87,28 @@ export function PublishingResources({
             value: r.id,
             label: `${r.title} · ${r.category}`,
           }))}
+          renderLabel={(item) => {
+            const status = candidateById.get(
+              item.value,
+            )?.questionPublicationStatus;
+            return (
+              <span className="publishing-resource-option">
+                <span>{item.label}</span>
+                {status ? (
+                  <Status kind={status === "published" ? "good" : "normal"}>
+                    {status === "published" ? "问答已发布" : "已提交问答"}
+                  </Status>
+                ) : null}
+              </span>
+            );
+          }}
           onQueryChange={setQuery}
           loading={resources.loading}
           error={resources.error}
           onRetry={resources.reload}
           placeholder="搜索并添加资源库中的百度资源…"
           onChange={(id) => {
-            const resource = candidates.find((r) => r.id === id);
+            const resource = candidateById.get(id);
             if (!resource || rows.length >= publishingResourceLimit) return;
             const copy =
               resource.copies.find(

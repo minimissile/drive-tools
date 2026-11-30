@@ -46,7 +46,10 @@ export function saveLibraryView(
   view: LibraryView,
 ) {
   try {
-    storage.setItem(key(workspace), JSON.stringify(view));
+    const preferences = /https?:\/\//i.test(view.query)
+      ? { ...view, query: "", page: 1 }
+      : view;
+    storage.setItem(key(workspace), JSON.stringify(preferences));
   } catch {
     /* A blocked local preference store must not interrupt resource work. */
   }

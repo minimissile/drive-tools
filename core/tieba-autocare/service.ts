@@ -1676,13 +1676,17 @@ export class TiebaAutocare {
     return true;
   }
   private expirePending() {
-    for (const task of this.store.tasks())
-      if (task.status === "pending" && this.expired(task))
+    let changed = false;
+    for (const task of this.store.tasks()) {
+      if (task.status === "pending" && this.expired(task)) {
         this.finish(
           task,
           "expired",
           "已超过原批次或业务日，保留任务记录，不补跑。",
         );
+        changed = true;
+      }
+    }
     const state = this.store.state();
     if (
       state.run?.status === "running" &&
@@ -1690,7 +1694,9 @@ export class TiebaAutocare {
     ) {
       state.run.status = "ended";
       this.store.saveState(state);
+      changed = true;
     }
+    return changed;
   }
   private assertAllowed(task: TaskRecord) {
     this.assertAlive();
@@ -1851,11 +1857,14 @@ export class TiebaAutocare {
     if (this.working || this.preparing || this.disposed) return;
     this.working = true;
     const started: Promise<void>[] = [];
+    let changed = false;
     try {
-      this.expirePending();
+      changed = this.expirePending();
       const state = this.store.state();
-      if (state.enabled && state.run?.day !== tiebaDay(this.time()))
+      if (state.enabled && state.run?.day !== tiebaDay(this.time())) {
         this.plan(state);
+        changed = true;
+      }
       if (!state.enabled) return;
       const allTasks = this.store.tasks();
       // An unresolved submission blocks writes, but must not silently strand an
@@ -1922,7 +1931,10 @@ export class TiebaAutocare {
           )
         )
           continue;
-        if (this.deferForSubmissionGap(task)) continue;
+        if (this.deferForSubmissionGap(task)) {
+          changed = true;
+          continue;
+        }
         task.status = "running";
         task.startedAt = this.now();
         task.updatedAt = this.now();
@@ -1950,15 +1962,17 @@ export class TiebaAutocare {
         );
       }
     } catch (error) {
-      if (!this.disposed)
+      if (!this.disposed) {
         this.logs.record({
           event: "scheduler.error",
           message: safeMessage(error),
           level: "error",
         });
+        changed = true;
+      }
     } finally {
       this.working = false;
-      if (!this.disposed) this.d.changed();
+      if (!this.disposed && (changed || started.length)) this.d.changed();
     }
     await Promise.all(started);
   }

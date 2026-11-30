@@ -6,6 +6,7 @@ const items = [
   ["settings-costs", "调用与费用"],
   ["settings-sources", "内容数据源"],
   ["settings-resource-links", "固定入口"],
+  ["settings-resource-mcp", "资源库 MCP"],
   ["settings-notes", "知识库"],
   ["settings-browser", "比特连接"],
   ["settings-bindings", "发布映射"],

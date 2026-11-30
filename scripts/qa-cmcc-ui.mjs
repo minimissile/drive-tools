@@ -200,7 +200,7 @@ export async function run({ page, windowId }) {
       );
       await page
         .getByText(
-          "移动云盘通过内置浏览器登录，支持个人盘目录同步和新版个人盘文件管理。分享、转存、会员信息和分享统计暂未接入，请在官网处理。",
+          "移动云盘通过内置浏览器登录。进入官网个人云盘后关闭窗口，盘序会核验账号。",
           { exact: true },
         )
         .waitFor();

@@ -84,10 +84,14 @@ export async function publishingMock(method, args) {
     current.calls.push({ method, args });
     if (!args.authorized || !publishers.some((a) => a.id === args.accountId))
       throw new Error("请选择并确认发布账号");
-    if (current.uploadRun) {
+    const previous = current.records[args.ids[0]].publicationRunId;
+    const previousRun = current.uploadRuns?.[previous];
+    if (previousRun?.config.workflowIds.join(",") === args.ids.join(",")) {
       save(current);
-      return current.uploadRun;
+      return previousRun;
     }
+    if (args.ids.some((id) => current.records[id].publicationRunId))
+      throw new Error("已有上传任务");
     const rows = args.ids.flatMap((id) => current.records[id].rows);
     if (rows.some((row) => !row.reviewed)) throw new Error("请先确认问答");
     const run = {
@@ -114,7 +118,7 @@ export async function publishingMock(method, args) {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    current.uploadRun = run;
+    (current.uploadRuns ??= {})[run.id] = run;
     args.ids.forEach((id) => (current.records[id].publicationRunId = run.id));
     save(current);
     return run;
@@ -138,29 +142,30 @@ export async function publishingMock(method, args) {
       revision: "qa-public-v1",
     };
   }
-  if (method === "zhidao.run" && current.uploadRun?.id === args.id)
+  if (method === "zhidao.run" && current.uploadRuns?.[args.id])
     return {
-      run: current.uploadRun,
+      run: current.uploadRuns[args.id],
       items: [],
-      total: current.uploadRun.total,
+      total: current.uploadRuns[args.id].total,
       page: 1,
       pageSize: 25,
     };
   if (method === "zhidao.publish.sync") {
     current.calls.push({ method, args });
-    current.uploadRun.config.platformTasks = [
+    const run = current.uploadRuns[args.id];
+    run.config.platformTasks = [
       {
         id: "qa-platform-task",
-        taskName: current.uploadRun.title,
+        taskName: run.title,
         status: "finished",
-        successCount: current.uploadRun.total,
+        successCount: run.total,
         failCount: 0,
-        usedQuota: current.uploadRun.total,
+        usedQuota: run.total,
         checkedAt: new Date().toISOString(),
       },
     ];
     save(current);
-    return current.uploadRun;
+    return run;
   }
   if (method === "zhidao.workflow.resources") return Promise.resolve([library]);
   if (method === "resource.intakeOptions")

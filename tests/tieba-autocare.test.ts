@@ -1073,6 +1073,28 @@ test("贴吧：跨午夜或超过半小时均停止新的签到提交，旧日�
   }
 });
 
+test("养号调度只在有实际变化时通知，任务到期仍刷新", async () => {
+  const f = await fixture();
+  try {
+    let updates = 0;
+    f.dependencies.changed = () => { updates++; };
+    await f.service.tick();
+    assert.equal(updates, 0);
+
+    await f.configure();
+    const configuredUpdates = updates;
+    f.time += 31 * 60000;
+    await f.service.tick();
+    assert.equal(f.service.snapshot().tasks[0].status, "expired");
+    assert.equal(updates, configuredUpdates + 1);
+
+    await f.service.tick();
+    assert.equal(updates, configuredUpdates + 1);
+  } finally {
+    await f.close();
+  }
+});
+
 test("贴吧：原子领取避免重复执行，数据库以UID/吧/业务日防重", async () => {
   const f = await fixture();
   try {

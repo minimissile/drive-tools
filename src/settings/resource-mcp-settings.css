@@ -1,0 +1,37 @@
+.resource-mcp-settings {
+  display: grid;
+  gap: var(--space-4);
+}
+.resource-mcp-setting {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-4);
+}
+.resource-mcp-setting + .resource-mcp-setting {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-4);
+}
+.resource-mcp-setting label {
+  font-size: 13px;
+  font-weight: 500;
+}
+.resource-mcp-settings p,
+.resource-mcp-token small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.resource-mcp-setting p {
+  margin-top: var(--space-1);
+}
+.resource-mcp-connection {
+  display: grid;
+  gap: var(--space-2);
+}
+.resource-mcp-token {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}

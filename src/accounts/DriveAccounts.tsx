@@ -19,6 +19,7 @@ import { AccountEditor } from "./AccountEditor";
 import { DriveBrowserDialog } from "./DriveBrowserDialog";
 import { AccountDeleteDialog } from "./AccountDeleteDialog";
 import { useAccountOperations } from "./useAccountOperations";
+import { useBrowserAccountOrder } from "./useBrowserAccountOrder";
 import "./accounts.css";
 
 export default function DriveAccounts() {
@@ -43,13 +44,21 @@ export default function DriveAccounts() {
     [query, setQuery] = useState(""),
     [editing, setEditing] = useState<Account | null>(null);
   const needle = query.trim().normalize("NFKC").toLocaleLowerCase();
-  const filtered = accounts.filter(
-    (a) =>
-      (filter === "all" || a.provider === filter) &&
-      `${a.alias} ${a.uid ?? ""} ${providerSpecs[a.provider].name}`
-        .normalize("NFKC")
-        .toLocaleLowerCase()
-        .includes(needle),
+  const filtered = useBrowserAccountOrder(
+    accounts.filter(
+      (a) =>
+        (filter === "all" || a.provider === filter) &&
+        `${a.alias} ${a.uid ?? ""} ${providerSpecs[a.provider].name}`
+          .normalize("NFKC")
+          .toLocaleLowerCase()
+          .includes(needle),
+    ),
+    (account) => ({
+      engine:
+        account.browserEngine ?? (account.browser ? "bitbrowser" : "electron"),
+      profileId: account.browser?.profileId,
+    }),
+    data!.settings.bitUrl,
   );
   const batch=useAccountBatch({scope:"drive",provider:filter==="all"?null:filter,accounts,visible:filtered,onFinished:()=>{}});
   const clearFilters = () => {

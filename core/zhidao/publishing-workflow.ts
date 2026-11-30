@@ -3,6 +3,7 @@ import type {
   PublishingQuestion,
   PublishingRecord,
   PublishingResource,
+  PublishingResourceCandidate,
   PublishingDestination,
   PublishingLinkType,
   PublishingPublicLinks,
@@ -15,6 +16,8 @@ import {
   publishingRowShare,
   publishingRowsWithLinks,
   publishingSelectionRevision,
+  publishingCanKeepDrafts,
+  publishingIsSuggestion,
 } from "../../shared/zhidao-workflow";
 import {
   defaultGenerationRules,
@@ -225,14 +228,53 @@ export class ZhidaoPublishingWorkflow {
     if (this.active.has(id)) this.pauses.add(id);
     return true;
   }
-  resources(query: string) {
+  resources(query: string): PublishingResourceCandidate[] {
     const term = `%${query.trim().replace(/[\\%_]/g, "\\$&")}%`;
-    return this.d.repo.db
-      .all<{ id: string }>(
-        "SELECT id FROM resources WHERE provider='baidu' AND title LIKE ? ESCAPE '\\' ORDER BY updated_at DESC LIMIT 50",
-        term,
-      )
-      .map((row) => this.d.repo.getResource(row.id));
+    const db = this.d.repo.db;
+    const candidates = db.all<{ id: string }>(
+      "SELECT id FROM resources WHERE provider='baidu' AND title LIKE ? ESCAPE '\\' ORDER BY updated_at DESC LIMIT 50",
+      term,
+    );
+    if (!candidates.length) return [];
+
+    // Audit counts apply to the entire platform task. Keep all submitted rows
+    // in its denominator, including rows whose resource is outside this search.
+    const history = db.all<{ resource_id: string; published: number }>(
+      `WITH submissions AS (
+         SELECT r.id AS run_id, json_extract(i.data, '$.taskId') AS task_id,
+                c.resource_id, count(*) AS resource_rows
+         FROM operation_runs r
+         JOIN operation_items i ON i.run_id = r.id AND i.status = 'submitted'
+         LEFT JOIN copies c ON c.id = json_extract(i.data, '$.copyId')
+         WHERE r.kind = 'publish' AND json_extract(i.data, '$.taskId') <> ''
+         GROUP BY r.id, task_id, c.resource_id
+       ), batches AS (
+         SELECT *, sum(resource_rows) OVER (PARTITION BY run_id, task_id) AS batch_rows
+         FROM submissions
+       )
+       SELECT b.resource_id, max(CASE
+         WHEN json_extract(audit.value, '$.status') = 'finished'
+          AND json_extract(audit.value, '$.successCount') + json_extract(audit.value, '$.failCount') = b.batch_rows
+          AND json_extract(audit.value, '$.successCount') > b.batch_rows - b.resource_rows
+         THEN 1 ELSE 0 END) AS published
+       FROM batches b
+       JOIN operation_runs r ON r.id = b.run_id
+       LEFT JOIN json_each(r.config, '$.platformTasks') audit
+         ON json_extract(audit.value, '$.id') = b.task_id
+       WHERE b.resource_id IN (${candidates.map(() => "?").join(", ")})
+       GROUP BY b.resource_id`,
+      ...candidates.map(({ id }) => id),
+    );
+    const statuses = new Map(
+      history.map((entry) => [
+        entry.resource_id,
+        entry.published ? ("published" as const) : ("submitted" as const),
+      ]),
+    );
+    return candidates.map(({ id }) => ({
+      ...this.d.repo.getResource(id),
+      questionPublicationStatus: statuses.get(id),
+    }));
   }
   private store(record: PublishingRecord) {
     record.updatedAt = now();
@@ -937,6 +979,9 @@ export class ZhidaoPublishingWorkflow {
                   answerPoints: previousGeneration?.topics?.find(
                     (topic) => topic.id === row.id,
                   )?.answerPoints,
+                  suggested: previousGeneration?.topics?.find(
+                    (topic) => topic.id === row.id,
+                  )?.suggested,
                 })),
                 ...(previousGeneration?.planVersion
                   ? {
@@ -948,8 +993,14 @@ export class ZhidaoPublishingWorkflow {
             : {}),
           ...(upgradeLegacy ? { upgradeLegacy: true as const } : {}),
         };
-      } else this.d.ai.assertTextConfigured("copy");
+      } else if (!publishingCanKeepDrafts(record.generation!)) {
+        this.d.ai.assertTextConfigured("copy");
+      }
       const generation = record.generation!;
+      const savedSuggestions =
+        resuming && publishingCanKeepDrafts(generation)
+          ? generation.validation!.issues
+          : undefined;
       generation.status = "running";
       delete generation.message;
       this.store(record);
@@ -972,7 +1023,7 @@ export class ZhidaoPublishingWorkflow {
         if (record.contentFirst && !generation.topics) {
           if (
             !generation.research &&
-            /剧情|结局|演员|男主|更新|推荐|最火|十部|教程|使用|怎么|如何|设置|故障|区别|对比|其他作品/u.test(
+            /简介|剧情|结局|主演|演员|男主|更新|推荐|最火|十部|教程|使用|怎么|如何|设置|故障|区别|对比|其他作品/u.test(
               record.resource.keywords.join(" "),
             )
           ) {
@@ -1011,7 +1062,7 @@ export class ZhidaoPublishingWorkflow {
         if (record.contentFirst && !generation.topics?.length)
           throw new AppError(
             "NO_PUBLISHING_TOPICS",
-            "目前没有资料充分且可直接回答的需求。请查看关键词取舍明细，补充资源说明或调整关键词后继续。",
+            "目前没有能回答的关键词。展开「关键词覆盖」查看原因，再补充资源说明或调整关键词。",
           );
         const remaining = generation.targets.filter(
           (index) => !generation.drafts.some((row) => row.index === index),
@@ -1034,22 +1085,34 @@ export class ZhidaoPublishingWorkflow {
           // rechecks these drafts instead of paying to rewrite them again.
           delete generation.validation;
           this.store(record);
-          const issues = await reviewPublishingDrafts(
-            this.d.ai,
-            record,
-            assertCurrent,
-            copy?.files ?? [],
-          );
+          const findings =
+            savedSuggestions ??
+            (await reviewPublishingDrafts(
+              this.d.ai,
+              record,
+              assertCurrent,
+              copy?.files ?? [],
+            ));
           assertCurrent();
+          const issues = findings.filter(
+            (issue) => !publishingIsSuggestion(issue),
+          );
+          const suggestions = findings.flatMap((issue) => {
+            const topic = generation.topics?.[issue.index];
+            return topic && publishingIsSuggestion(issue)
+              ? [{ rowId: topic.id, reason: issue.reason }]
+              : [];
+          });
           generation.validation = {
             status: issues.length ? "failed" : "passed",
             issues,
+            ...(suggestions.length ? { suggestions } : {}),
           };
           this.store(record);
           if (issues.length)
             throw new AppError(
               "QUESTION_INTENT_REVIEW",
-              `问答意图检查发现${issues.length}处问题。草稿已保留，未确认或建链；可修正问题稿后重新检查，也可调整关键词或资源说明。`,
+              `有 ${new Set(issues.map((issue) => issue.index)).size} 条问答中的信息需要核实。可让 AI 修正这些问答，或补充资源说明后再生成。`,
             );
         }
         const image = generationResource.shape.image.safeParse(

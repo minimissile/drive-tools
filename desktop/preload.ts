@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { AppApi, Result } from "../shared/types";
+import { dataChangeChannel } from "../shared/data-changes";
 const api: AppApi = {
   windowId: process.argv.find((arg) => arg.startsWith("--panxu-window-id="))?.slice("--panxu-window-id=".length),
   initialPage: process.argv.find((arg) => arg.startsWith("--panxu-initial-page="))?.slice("--panxu-initial-page=".length),
@@ -20,10 +21,11 @@ const api: AppApi = {
     }
     return result.value as T;
   },
-  onChanged(callback) {
+  onChanged(callback, scope) {
     const handler = () => callback();
-    ipcRenderer.on("panxu:changed", handler);
-    return () => ipcRenderer.removeListener("panxu:changed", handler);
+    const channel = dataChangeChannel(scope);
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.removeListener(channel, handler);
   },
   onUpdateChanged(callback) {
     const handler = (

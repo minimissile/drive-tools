@@ -26,12 +26,14 @@ import { PublishAudit } from "./PublishAudit";
 export function PublishingSubmit({
   records,
   ready,
+  deferredCount,
   onPreview,
   onChanged,
   onShowRun,
 }: {
   records: PublishingRecord[];
   ready: boolean;
+  deferredCount: number;
   onPreview(destination?: PublishingDestination): void;
   onChanged(): void;
   onShowRun(run: OperationRun): void;
@@ -170,7 +172,7 @@ export function PublishingSubmit({
   const issue =
     linkIssue ||
     (!ready
-      ? "请先确认全部问答并准备独立链接。"
+      ? "本次上传范围的问答或链接有变化，请返回第四步核对。"
       : total > zhidaoPublishLimit
         ? `单批最多上传${zhidaoPublishLimit}条问答，请减少本批资源后上传。`
         : !account
@@ -188,8 +190,11 @@ export function PublishingSubmit({
   return (
     <Panel title="上传问答表格">
       <p className="publishing-help">
-        {records.length}份资源 · {total}条已确认问答 ·
-        每条一个独立链接。上传后仍需等待百度审核。
+        本次 {records.length} 份资源 · {total} 条问答。
+        {deferredCount
+          ? `另有 ${deferredCount} 份待处理，可返回第四步继续。`
+          : ""}
+        上传后仍需等待百度审核。
       </p>
       <QueryError
         error={accounts.error}
@@ -409,7 +414,7 @@ export function PublishingSubmit({
         <>
           {mixedRuns ? (
             <Notice warning>
-              本批包含已有发布任务的资源。请先查看原发布记录，再返回录入步骤移除已上传资源，单独提交其余资源。
+              部分资源已有上传任务。可查看原发布记录，或返回第四步上传其余已就绪的资源。
             </Notice>
           ) : null}
           <QueryError

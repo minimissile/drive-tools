@@ -423,13 +423,14 @@ test("旧任务核对收到 HTTP 404/41010 后解除暂停卡点，只补录下�
               first_fid: id,
               file_num: 1,
               status: 1,
-              expired_type: 1,
+              expired_at: Date.parse("2099-12-31T16:00:00.000Z"),
             })),
           },
           metadata: { _total: writes.length },
         };
       if (path === "share") {
         const input = JSON.parse(String(init?.body));
+        assert.equal(input.expired_type, 1);
         const id = input.fid_list[0];
         code = input.passcode;
         writes.push(id);

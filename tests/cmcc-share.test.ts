@@ -37,6 +37,7 @@ function fixture() {
     receiptCode: "",
     receiptUrl: "",
     generalCode: "",
+    expiresAt: "",
     writes: 0,
     broken: false,
     hasMore: false,
@@ -70,7 +71,7 @@ function fixture() {
                 ownerUserId: state.owner,
                 encrypt: state.reportedEncryption,
                 passwd: state.generalCode,
-                expireTime: "",
+                expireTime: state.expiresAt,
               },
             ],
           },
@@ -256,6 +257,7 @@ test("CMCC own share validates account UID and exact files, then recovers from a
   assert.equal(submitted.getOutLinkReq.linkType, 0);
   assert.equal(submitted.getOutLinkReq.encrypt, 1);
   assert.equal(submitted.getOutLinkReq.passwdAutoFill, 1);
+  assert.equal("period" in submitted.getOutLinkReq, false);
   assert.equal(
     f.calls.find((call) => call.path.endsWith("getOutLinkInfoV6"))?.data
       .getOutLinkInfoReq.passwd,
@@ -282,6 +284,41 @@ test("CMCC own share validates account UID and exact files, then recovers from a
     ),
     false,
   );
+});
+test("CMCC leaves a reported finite share for review and skips it in recovery", async () => {
+  const f = fixture();
+  f.state.receiptCode = "abcd";
+  f.state.expiresAt = "20300101000000";
+  await assert.rejects(f.share.create(account, [local], "归档资料"), {
+    code: "SHARE_OPTIONS_UNVERIFIED",
+    uncertain: true,
+  });
+  f.state.history = [
+    { linkID: "own-link", passwd: "abcd", isOutLinkInvalid: 0, expireTime: f.state.expiresAt },
+  ];
+  assert.equal(await f.share.find(account, [local]), null);
+  assert.equal(f.state.writes, 1);
+});
+test("CMCC share statistics reads the official own-history counters and preserves missing values", async () => {
+  const f = fixture();
+  f.state.history = [
+    { linkID: "own-link", lkName: "个人分享", ctTime: "20261130140506", passwd: "Ab12", isOutLinkInvalid: 0, expireTime: "", brwTimes: "12", svTimes: 3, dlTimes: 0 },
+    { linkID: "old-link", dedicatedName: "旧分享", isOutLinkInvalid: 1, expireTime: "20200101000000" },
+  ];
+  const result = await f.share.shareStatistics(account, 1);
+  assert.equal(result.total, 2);
+  assert.equal(result.hasMore, false);
+  assert.equal(result.items[0].title, "个人分享");
+  assert.equal(result.items[0].url, "https://yun.139.com/shareweb/#/w/i/own-link");
+  assert.equal(result.items[0].state, "active");
+  assert.equal(result.items[0].createdAt, "2026-11-30T06:05:06.000Z");
+  assert.equal(result.items[0].metrics.views.value, 12);
+  assert.equal(result.items[0].metrics.saves.value, 3);
+  assert.equal(result.items[0].metrics.downloads.value, 0);
+  assert.equal(result.items[1].state, "expired");
+  assert.equal(result.items[1].metrics.views.value, null);
+  assert.equal(result.items[1].metrics.downloads.value, null);
+  assert.deepEqual(f.calls, [], "does not visit public links or write to the drive");
 });
 test("CMCC verifies the public share record even when the general envelope echoes isPasswd=1", async () => {
   const f = fixture();

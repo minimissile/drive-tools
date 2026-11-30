@@ -10,6 +10,7 @@ import { SecretField } from "../settings/SecretField";
 import { ApiPlanForm } from "../settings/ApiPlanForm";
 import { ContentSourcesSettings } from "../settings/ContentSources";
 import { ResourceLinksSettings } from "../settings/ResourceLinksSettings";
+import { ResourceMcpSettings } from "../settings/ResourceMcpSettings";
 import { ApiUsage } from "../settings/ApiUsage";
 
 import { useState } from "react";
@@ -245,6 +246,9 @@ export default function Settings() {
           </div>
           <div id="settings-resource-links" tabIndex={-1}>
             <ResourceLinksSettings />
+          </div>
+          <div id="settings-resource-mcp" tabIndex={-1}>
+            <ResourceMcpSettings />
           </div>
           <div id="settings-notes" tabIndex={-1}>
             <Panel title="Obsidian / 本地知识库" extra={<Database size={18} />}>

@@ -66,7 +66,7 @@ test("changed copies replace only their own branch, including removals and nulls
   );
 });
 
-test("read and export commands do not refresh unrelated snapshot state", () => {
+test("read, export and scoped Tieba commands do not refresh unrelated snapshot state", () => {
   for (const method of [
     "search.get",
     "resourceExport.get",
@@ -74,6 +74,9 @@ test("read and export commands do not refresh unrelated snapshot state", () => {
     "system.copyText",
     "shareStats.export",
     "updater.check",
+    "tieba.discovery.scanOldForum",
+    "tieba.discovery.setResourceRecorded",
+    "tieba.analysis.forumCacheControl",
   ]) {
     assert.equal(shouldRefreshSnapshot(method), false, method);
   }

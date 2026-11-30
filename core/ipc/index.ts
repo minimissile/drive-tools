@@ -18,6 +18,7 @@ import { createResourceDeletionHandlers } from "./resource-deletion";
 import { createShareCreationHandlers } from "./share-creation";
 import { createShareBackfillHandlers } from "./share-backfill";
 import { createResourceLinksHandlers } from "./resource-links";
+import { createResourceMcpHandlers } from "./resource-mcp";
 import { createResourceLandingHandlers } from "./resource-landing";
 import { createJianshuHandlers } from "./jianshu";
 import { createJianshuDeliveryHandlers } from "./jianshu-delivery";
@@ -91,6 +92,7 @@ export function createApplicationHandlers(services: HandlerServices) {
     createBaiduDiscoveryHandlers(services),
     createAccountDeletionHandlers(services),
     createResourceLinksHandlers(services),
+    createResourceMcpHandlers(services),
     createResourceLandingHandlers(services),
     createResourceCatalogHandlers(services),
     createResourceDeletionHandlers(services),

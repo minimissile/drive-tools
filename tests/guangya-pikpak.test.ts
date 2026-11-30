@@ -22,6 +22,7 @@ function drive(kind: "guangya" | "pikpak") {
     lostShare: false,
     foreign: false,
     lostRestore: false,
+    limitedShare: false,
     calls: [] as string[],
   };
   const folders = new Map<string, JsonObject[]>([["0", []]]),
@@ -159,7 +160,10 @@ function drive(kind: "guangya" | "pikpak") {
         const ids = body.fileIds ?? body.file_ids,
           id = `mine-${state.shares}`,
           url = `https://${host}/s/${id}`;
-        if (!guangya) {
+        if (guangya) {
+          assert.equal(body.validateDuration, 0);
+        } else {
+          assert.equal(body.expiration_days, "-1");
           assert.equal(body.share_to, "publiclink");
           assert.equal(body.pass_code_option, "NOT_REQUIRED");
         }
@@ -167,8 +171,8 @@ function drive(kind: "guangya" | "pikpak") {
           .flat()
           .filter((f) => ids.includes(f.fileId ?? f.id));
         const share = guangya
-          ? { shareId: id, shareUrl: url, code: "a123", files }
-          : { share_id: id, share_url: url, pass_code: "a123", files };
+          ? { shareId: id, shareUrl: url, code: "a123", files, validateDuration: state.limitedShare ? 7 : 0 }
+          : { share_id: id, share_url: url, pass_code: "a123", files, expiration_days: state.limitedShare ? "7" : "-1" };
         shares.push(share);
         if (state.lostShare)
           throw new ProviderHttpError(500, "", "response lost", true);
@@ -239,7 +243,7 @@ for (const kind of ["guangya", "pikpak"] as const) {
       const stats = (await f.app.invoke("shareStats.refresh", {
         accountIds: [account.id],
       })) as { status: string }[];
-      assert.equal(stats[0].status, kind === "guangya" ? "skipped" : "success");
+      assert.equal(stats[0].status, "success");
     } finally {
       await f.cleanup();
     }
@@ -267,6 +271,14 @@ for (const kind of ["guangya", "pikpak"] as const) {
       assert.equal(f.app.repo.getJob(saved.jobId).stage, "completed");
       assert.equal(d.state.transfers, 1);
       assert.equal(d.state.shares, 1);
+      const copy = f.app.repo.getCopy(saved.copyId);
+      const boundAccount = f.app.repo.getAccount(account.id);
+      d.state.limitedShare = true;
+      await assert.rejects(d.provider.createShare(boundAccount, copy.files, "资料"), {
+        code: "SHARE_OPTIONS_UNVERIFIED",
+        uncertain: true,
+      });
+      assert.equal((await d.provider.findOwnShare(boundAccount, copy.files))?.id, "mine-1");
       d.state.foreign = true;
       assert.equal(
         await d.provider.verifyShare(

@@ -124,14 +124,9 @@ export function providerDriveName(provider: Provider) {
   return /(?:网盘|云盘)$/.test(name) ? name : `${name}网盘`;
 }
 
-/** Unsupported remote metrics must never be replaced with local task counts. */
 export const providerStatisticsNotes: Partial<Record<Provider, string>> = {
-  guangya: "光鸭暂未确认提供逐分享转存统计；本地任务数不计作平台转存次数。",
+  guangya: "光鸭同步官网有值的浏览、转存和免登录下载流量。流量按字节记录。",
   pikpak:
     "PikPak 支持同步官网返回的浏览、转存次数；下载次数暂未提供。字段未返回时显示未知。",
-  cmcc: "移动云盘逐分享浏览、下载和转存统计尚未完成核验；本地同步数量不代替平台分享统计。",
+  cmcc: "移动云盘同步本人分享的浏览、转存和下载次数。",
 };
-export const unsupportedStatisticsProviders: readonly Provider[] = [
-  "guangya",
-  "cmcc",
-];

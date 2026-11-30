@@ -233,6 +233,7 @@ export default function LibraryPage() {
           <div className="library-filters">
             <SearchField
               value={query}
+              placeholder="搜索标题、标签、说明或分享链接…"
               onChange={(v) => {
                 setQuery(v);
                 setChecked([]);

@@ -35,6 +35,13 @@ type ShareData = {
   authorization: string;
 };
 
+function limitedBaiduShare(row: JsonObject) {
+  return (
+    Number(row.period) > 0 ||
+    !!actualShareExpiry(row.expiredTime ?? row.expired_time)
+  );
+}
+
 const transferItemErrors: Record<number, string> = {
   [-30]: "目标文件已存在",
   [-32]: "目标网盘空间不足",
@@ -733,6 +740,11 @@ export class BaiduProvider implements DriveProvider {
           "OWNERSHIP_UNVERIFIED",
           "百度本人分享记录未确认所选文件，禁止分发。",
         );
+      if (options.expiresInDays === 0 && limitedBaiduShare(row))
+        throw new AppError(
+          "SHARE_OPTIONS_UNVERIFIED",
+          "百度返回了限期分享，请核对原建链结果。",
+        );
       const expiresAt = verifyOptions
         ? await this.configuredShareExpiry(
             account,
@@ -886,9 +898,11 @@ export class BaiduProvider implements DriveProvider {
     };
   }
   async findOwnShare(account: Account, files: RemoteFile[]) {
-    const row = (await this.ownRows(account)).find(
-      (r) => this.matches(r, files) && Number(r.status ?? 0) === 0,
-    );
+    const matches = (row: JsonObject) =>
+      this.matches(row, files) &&
+      Number(row.status ?? 0) === 0 &&
+      !limitedBaiduShare(row);
+    const row = (await this.ownRows(account, matches)).find(matches);
     if (!row) return null;
     const link = row.shortlink ?? row.link;
     if (!link)

@@ -6,6 +6,7 @@ import { AppError } from "../core/errors";
 import { queryTiebaAnalysisForumPosts } from "../core/tieba/analysis";
 import { encodeTiebaFields as encode } from "../core/tieba/analysis-protobuf";
 import { defaultTiebaDiscoveryRules } from "../shared/tieba-resource-discovery";
+import { dataChangeChannel } from "../shared/data-changes";
 import {
   TiebaResourceDiscovery,
   type TiebaDiscoveryReaders,
@@ -120,12 +121,18 @@ test("筛查抽查只收开始后的不同帖子，保留前 100 条并跨服务
 });
 
 test("抽查 IPC 无需参数，满 100 条后可开始新一轮", async () => {
-  const { app, cleanup } = await fixture();
+  const notifications: string[] = [];
+  const { app, cleanup } = await fixture({}, {}, (scope) => {
+    notifications.push(dataChangeChannel(scope));
+  });
   const read = () => app.invoke("tieba.discovery.filterAudit", { page: 1 });
   const start = () => app.invoke("tieba.discovery.startFilterAudit");
   try {
+    notifications.length = 0;
+    assert.deepEqual(await app.invoke("tieba.discovery.tasks"), []);
     await start();
     assert.deepEqual(await read(), { batch: 1, page: 1, total: 0, items: [] });
+    assert.deepEqual(notifications, ["panxu:changed:tieba.discovery"]);
 
     const audit = new TiebaFilterAudit(app.db);
     audit.record(Array.from({ length: 100 }, (_, index) => ({

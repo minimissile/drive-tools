@@ -100,17 +100,22 @@ export class TokenDriveProvider implements DriveProvider {
     body?: unknown,
     refreshed = false,
     method?: "PATCH",
+    sessionRecovered = false,
   ): Promise<JsonObject> {
     const url = new URL(path.startsWith("https:") ? path : this.api + path);
     Object.entries(query).forEach(([key, value]) =>
       url.searchParams.set(key, String(value)),
     );
-    const headers = await this.transport.authHeaders?.(account.id, refreshed);
+    const headers = await this.transport.authHeaders?.(
+      account.id,
+      refreshed && !sessionRecovered,
+    );
     if (!headers?.authorization)
       throw new AppError(
         "AUTH_EXPIRED",
         `请先在该${this.name}账号的隔离窗口完成官方登录。`,
       );
+    let captchaRejected = false;
     try {
       const data = await this.transport.json(account.id, url.href, {
         method: method ?? (body === undefined ? "GET" : "POST"),
@@ -123,6 +128,9 @@ export class TokenDriveProvider implements DriveProvider {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       const error = this.error(data);
+      captchaRejected =
+        [3, 9].includes(Number(data.error_code)) &&
+        /captcha/i.test(String(data.error ?? ""));
       if (error) throw error;
       return data;
     } catch (error) {
@@ -134,6 +142,54 @@ export class TokenDriveProvider implements DriveProvider {
               error_description: error.message,
             })
           : error;
+      const officialSessionRejected =
+        captchaRejected ||
+        (error instanceof ProviderHttpError &&
+          error.status === 400 &&
+          (error.remoteCode === "9" ||
+            (error.remoteCode === "3" &&
+              (!new Headers(headers).has("x-captcha-token") ||
+                /captcha/i.test(error.message)))));
+      if (
+        this.id === "xunlei" &&
+        body === undefined &&
+        !method &&
+        !sessionRecovered &&
+        officialSessionRejected &&
+        this.transport.refreshSession
+      ) {
+        await this.transport.refreshSession(account.id);
+        // The official page may have been signed into a different account.
+        // Check the fresh identity before returning quota or writing an index.
+        if (account.uid && url.pathname !== "/v1/user/me") {
+          const identity = await this.request(
+            account,
+            `https://${providerSpecs[this.id].apiHosts[1]}/v1/user/me`,
+            {},
+            undefined,
+            false,
+            undefined,
+            true,
+          );
+          if (
+            String(identity.sub ?? identity.user_id ?? identity.id ?? "") !==
+            account.uid
+          )
+            throw new AppError(
+              "ACCOUNT_UID_MISMATCH",
+              "迅雷官网账号与绑定账号不一致，请在原账号窗口核对登录。",
+            );
+        }
+        return this.request(
+          account,
+          path,
+          query,
+          undefined,
+          false,
+          undefined,
+          true,
+        );
+      }
       if (
         error instanceof ProviderHttpError &&
         mapped instanceof AppError &&
@@ -148,6 +204,7 @@ export class TokenDriveProvider implements DriveProvider {
       if (
         body === undefined &&
         !refreshed &&
+        !sessionRecovered &&
         mapped instanceof AppError &&
         mapped.code === "AUTH_EXPIRED"
       )
@@ -184,7 +241,17 @@ export class TokenDriveProvider implements DriveProvider {
     };
   }
   async membership(account: Account) {
-    return this.id==="pikpak" ? pikpakMembership(await this.request(account,"privilege/vip"),account.uid) : xunleiMembership(await this.request(account,`https://${providerSpecs[this.id].apiHosts[1]}/v1/user/me`));
+    return this.id === "pikpak"
+      ? pikpakMembership(
+          await this.request(account, "privilege/vip"),
+          account.uid,
+        )
+      : xunleiMembership(
+          await this.request(
+            account,
+            `https://${providerSpecs[this.id].apiHosts[1]}/v1/user/me`,
+          ),
+        );
   }
   async capacity(account: Account) {
     const result = await this.request(
@@ -311,9 +378,23 @@ export class TokenDriveProvider implements DriveProvider {
     };
   }
   async listPage(account: Account, parentId: string, cursor = "") {
-    const data = await this.request(account, "files", { parent_id: root(parentId), page_token: cursor, limit: 100, space: "", filters: JSON.stringify({ trashed: { eq: false }, phase: { eq: "PHASE_TYPE_COMPLETE" } }) });
-    const files = this.rows(data, parentId), next = this.cursor(data) || null;
-    if (next && !files.length) throw new AppError("INCOMPLETE_LIST", "平台返回空分页但仍有下一页，请重试此目录。");
+    const data = await this.request(account, "files", {
+      parent_id: root(parentId),
+      page_token: cursor,
+      limit: 100,
+      space: "",
+      filters: JSON.stringify({
+        trashed: { eq: false },
+        phase: { eq: "PHASE_TYPE_COMPLETE" },
+      }),
+    });
+    const files = this.rows(data, parentId),
+      next = this.cursor(data) || null;
+    if (next && !files.length)
+      throw new AppError(
+        "INCOMPLETE_LIST",
+        "平台返回空分页但仍有下一页，请重试此目录。",
+      );
     return { files, next };
   }
   async list(account: Account, parentId: string) {
@@ -751,6 +832,14 @@ export class TokenDriveProvider implements DriveProvider {
         (r) => String(r.share_id) === share.id,
       );
       if (
+        !options?.expiresInDays &&
+        (this.limitedShare(data) || (row && this.limitedShare(row)))
+      )
+        throw new AppError(
+          "SHARE_OPTIONS_UNVERIFIED",
+          `${this.name}返回了限期分享，请核对原建链结果。`,
+        );
+      if (
         !row ||
         (options && !this.shareSettingsMatch({ ...row, ...data }, options)) ||
         !(await this.verified(
@@ -783,6 +872,14 @@ export class TokenDriveProvider implements DriveProvider {
       );
     }
   }
+  private limitedShare(row: JsonObject) {
+    const days = Number(row.expiration_days);
+    return (
+      days > 0 ||
+      (days !== -1 &&
+        !!actualShareExpiry(row.expiration_at ?? row.expiration_time))
+    );
+  }
   private shareSettingsMatch(row: JsonObject, options: ShareCreationOptions) {
     const days = row.expiration_days;
     if (
@@ -800,6 +897,7 @@ export class TokenDriveProvider implements DriveProvider {
     const expiry = actualShareExpiry(row.expiration_at ?? row.expiration_time);
     const created = actualShareExpiry(row.create_time ?? row.created_at);
     if (expiry && Date.parse(expiry) <= Date.now()) return false;
+    if (options.expiresInDays === 0 && this.limitedShare(row)) return false;
     if (
       expiry &&
       options.expiresInDays > 0 &&
@@ -865,6 +963,7 @@ export class TokenDriveProvider implements DriveProvider {
       .filter(
         (r) =>
           r.share_status === "OK" &&
+          !this.limitedShare(r) &&
           (r.file_num == null || Number(r.file_num) === files.length),
       )
       .slice(0, 30)) {

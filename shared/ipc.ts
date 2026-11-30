@@ -16,6 +16,7 @@ import type { ShareCreationContract } from "./share-creation";
 import type { ShareBackfillContract } from "./share-backfill";
 import type { SharePassphraseContract } from "./share-passphrase";
 import type { ResourceLinksContract } from "./resource-links";
+import type { ResourceMcpContract } from "./resource-mcp";
 import type { ResourceLandingContract } from "./resource-landing";
 import type { AccountDeletionContract } from "./account-deletion";
 import type { JianshuContract } from "./jianshu";
@@ -78,7 +79,7 @@ import type {
   SearchTargets,
   TopicStage,
 } from "./search";
-import type { ShareStatsFilter, ShareStatsResult } from "./share-statistics";
+import type { ShareStatsFilter, ShareStatsResult, ShareStatsSnapshotPage } from "./share-statistics";
 import type {
   CreativeTemplate,
   MediaModel,
@@ -162,6 +163,7 @@ export interface IpcContract
     ShareCreationContract,
     ShareBackfillContract,
     ResourceLinksContract,
+    ResourceMcpContract,
     ResourceLandingContract,
     AccountDeletionContract,
     IpcCommands,
@@ -250,6 +252,10 @@ export interface IpcContract
   "search.get": Contract<{ id: string }, SearchDetail>;
   "search.targets": Contract<{ copyId: string; page?: number }, SearchTargets>;
   "shareStats.list": Contract<ShareStatsFilter, ShareStatsResult>;
+  "shareStats.snapshots": Contract<{
+    page?: number;
+    pageSize?: number;
+  }, ShareStatsSnapshotPage>;
   "studio.templates": Contract<undefined, CreativeTemplate[]>;
   "studio.modelCatalog": Contract<undefined, MediaModel[]>;
   "studio.poll": Contract<{ id: string }, StudioJob>;
@@ -298,6 +304,7 @@ export const queryMethods = [
   "dev.sessions",
   "dev.updates",
   "resourceLinks.settings",
+  "resourceMcp.status",
   "resourceLinks.get",
   "resourceLanding.get",
   "resourceLanding.traffic",
@@ -345,6 +352,7 @@ export const queryMethods = [
   "tieba.publishing.repostResources",
   "tieba.postStats.snapshot",
   "tieba.discovery.snapshot",
+  "tieba.discovery.tasks",
   "tieba.analysis.forumCache",
   "tieba.discovery.potential",
   "tieba.discovery.pending",
@@ -433,6 +441,7 @@ export const queryMethods = [
   "search.get",
   "search.targets",
   "shareStats.list",
+  "shareStats.snapshots",
   "draft.get",
   "studio.templates",
   "studio.modelCatalog",

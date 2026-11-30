@@ -329,6 +329,7 @@ export interface TiebaDiscoverySnapshot {
 }
 
 export interface TiebaResourceDiscoveryContract {
+  "tieba.discovery.tasks": { args: undefined; value: TiebaDiscoveryTask[] };
   "tieba.discovery.import": {
     args: z.input<typeof tiebaDiscoveryImportSchema>;
     value: { kind: TiebaDiscoveryImportKind; already: boolean; measuredDailyGrowth?: number };

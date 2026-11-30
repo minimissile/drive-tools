@@ -14,6 +14,17 @@ import type {
 } from "../../shared/types";
 import { AppError, ProviderHttpError, safeMessage } from "../errors";
 import { parseShare } from "../links";
+import {
+  numericCount,
+  shareMetric,
+  shareTime,
+  statisticAccessCode,
+  statisticsShareUrl,
+} from "./share-statistics";
+import type {
+  ProviderShareStatsPage,
+  ShareState,
+} from "../../shared/share-statistics";
 import { normalizeCapacity } from "./capacity";
 import {
   normalizedDirectory,
@@ -93,7 +104,19 @@ export class GuangyaProvider implements DriveProvider {
         },
       );
       if (path.startsWith("https:") && result.sub) return result;
-      if (result.code !== 0 && !acceptedCodes.includes(Number(result.code))) {
+      // The official web client also accepts a successful HTTP response with
+      // no business code. Limit that compatibility to the verified list shape.
+      const ownSharesWithoutCode =
+        !write &&
+        path === "/userres/v1/get_share_list" &&
+        (result.code == null || result.code === "0") &&
+        result.error_code == null &&
+        !result.error &&
+        !result.error_description &&
+        result.success !== false &&
+        Array.isArray(result.data?.list) &&
+        numericCount(result.data.total) != null;
+      if (result.code !== 0 && !ownSharesWithoutCode && !acceptedCodes.includes(Number(result.code))) {
         const code = Number(result.code ?? result.error_code),
           message = [result.msg, result.error_description, result.error]
             .filter((value) => typeof value === "string")
@@ -503,29 +526,30 @@ export class GuangyaProvider implements DriveProvider {
       );
     return result.status === 2;
   }
+  private async ownSharePage(account: Account, page: number) {
+    const data = await this.request(account, "/userres/v1/get_share_list", {
+      page,
+      pageSize: 100,
+      orderType: 1,
+      sortType: 1,
+    });
+    if (!Array.isArray(data.list))
+      throw new AppError("REMOTE_SCHEMA_CHANGED", "光鸭本人分享记录结构变化。");
+    return { rows: data.list as JsonObject[], total: numericCount(data.total) };
+  }
   private async ownRows(account: Account) {
     const rows: JsonObject[] = [],
       seen = new Set<string>();
     for (let page = 0; page < 100; page++) {
-      const data = await this.request(account, "/userres/v1/get_share_list", {
-        page,
-        pageSize: 100,
-        orderType: 1,
-        sortType: 1,
-      });
-      if (!Array.isArray(data.list))
-        throw new AppError(
-          "REMOTE_SCHEMA_CHANGED",
-          "光鸭本人分享记录结构变化。",
-        );
-      for (const row of data.list) {
+      const { rows: part } = await this.ownSharePage(account, page);
+      for (const row of part) {
         const key = stringId(row.shareId ?? row.id);
         if (seen.has(key))
           throw new AppError("INCOMPLETE_LIST", "光鸭本人分享记录分页重复。");
         seen.add(key);
         rows.push(row);
       }
-      if (!data.list.length) return rows;
+      if (!part.length) return rows;
     }
     throw new AppError(
       "INCOMPLETE_LIST",
@@ -662,6 +686,11 @@ export class GuangyaProvider implements DriveProvider {
       const row = (await this.ownRows(account)).find(
         (r) => String(r.shareId ?? r.id) === share.id,
       );
+      if (Number(row?.validateDuration) > 0 || Number(result.validateDuration) > 0)
+        throw new AppError(
+          "SHARE_OPTIONS_UNVERIFIED",
+          "光鸭返回了限期分享，请核对原建链结果。",
+        );
       if (
         !row ||
         (options &&
@@ -722,7 +751,10 @@ export class GuangyaProvider implements DriveProvider {
     const uid = await this.owner(account),
       rows = await this.ownRows(account);
     for (const row of rows)
-      if (await this.verified(account, row, files, uid))
+      if (
+        !(Number(row.validateDuration) > 0) &&
+        (await this.verified(account, row, files, uid))
+      )
         return this.ownInfo(account, row, uid);
     return null;
   }
@@ -756,10 +788,54 @@ export class GuangyaProvider implements DriveProvider {
       );
     return !!row && this.verified(account, row, files, uid, code);
   }
-  async shareStatistics(): Promise<never> {
-    throw new AppError(
-      "STATISTICS_UNSUPPORTED",
-      "光鸭暂未确认提供逐分享浏览、转存或下载统计接口；盘序本地转存任务数不等于平台转存次数。",
-    );
+  async shareStatistics(
+    account: Account,
+    page: number,
+  ): Promise<ProviderShareStatsPage> {
+    const { rows, total } = await this.ownSharePage(account, page - 1);
+    const states: Partial<Record<number, ShareState>> = {
+      1: "active",
+      2: "expired",
+      3: "unavailable",
+      4: "unavailable",
+    };
+    return {
+      items: rows.map((row) => {
+        const shareId = stringId(row.shareId ?? row.id);
+        const url = statisticsShareUrl(row.shareUrl, this.id) ??
+          statisticsShareUrl(`https://www.guangyapan.com/s/${shareId}`, this.id);
+        const accessCode = url ? statisticAccessCode(row.shareUrl, row.code) : undefined;
+        return {
+          shareId,
+          title:
+            typeof row.title === "string" && row.title
+              ? row.title.slice(0, 500)
+              : "未命名分享",
+          url,
+          ...(accessCode ? { accessCode } : {}),
+          state: states[Number(row.shareStatus)] ?? "unknown",
+          createdAt: shareTime(row.createTime),
+          expiresAt: null,
+          metrics: {
+            views: shareMetric(row.browseCount),
+            saves: shareMetric(row.restoreCount),
+            downloads: shareMetric(undefined),
+            trafficBytes:
+              Number(row.downloadType) === 1
+                ? {
+                    value: null,
+                    precision: "unknown",
+                    reason: "此分享未开启免登录下载流量",
+                  }
+                : shareMetric(row.usedTraffic),
+          },
+        };
+      }),
+      hasMore:
+        total == null
+          ? rows.length > 0
+          : (page - 1) * 100 + rows.length < total,
+      total,
+    };
   }
 }

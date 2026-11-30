@@ -18,7 +18,7 @@ export async function run({ page, windowId }) {
   page.on("pageerror", (e) => errors.push(e.message));
   await page.setViewportSize({ width: 1440, height: 900 });
   await page
-    .getByRole("searchbox", { name: "搜索标题、标签或资源说明…", exact: true })
+    .getByRole("searchbox", { name: "搜索标题、标签、说明或分享链接…", exact: true })
     .fill(resource.title);
   const row = page
     .locator("button.resource-row")
@@ -63,7 +63,7 @@ export async function run({ page, windowId }) {
     "ready",
   );
   await page
-    .getByRole("searchbox", { name: "搜索标题、标签或资源说明…", exact: true })
+    .getByRole("searchbox", { name: "搜索标题、标签、说明或分享链接…", exact: true })
     .fill(thunder.resource.title);
   await page
     .locator("button.resource-row")

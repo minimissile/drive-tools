@@ -771,6 +771,9 @@ export class CmccProvider implements DriveProvider {
   findOwnShare(account: Account, files: RemoteFile[]) {
     return this.shares.find(account, files);
   }
+  shareStatistics(account: Account, page: number) {
+    return this.shares.shareStatistics(account, page);
+  }
   async recoverOwnShare(
     account: Account,
     source: ShareInput,

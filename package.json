@@ -38,7 +38,7 @@
     "verify:updates": "node scripts/verify-updates.mjs",
     "test:e2e:updates": "node scripts/e2e-updates.mjs",
     "test:e2e:search": "node scripts/e2e-search.mjs",
-    "test:e2e:share-statistics": "node scripts/e2e-share-statistics.mjs",
+    "test:e2e:share-statistics": "npm run test:session -- --module scripts/e2e-share-statistics.mjs --label 分享统计界面 --page share-statistics --close",
     "test:e2e:ideas": "node scripts/e2e-ideas.mjs",
     "test:e2e:resource-export": "node scripts/e2e-resource-export.mjs",
     "test:e2e:studio-media": "node scripts/e2e-studio-media.mjs",
@@ -68,6 +68,7 @@
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@remotion/bundler": "4.0.541",
     "@remotion/renderer": "4.0.541",
     "builder-util-runtime": "9.7.0",

@@ -12,6 +12,7 @@ import { websiteProviderSpecs } from "../shared/website-accounts";
 import { supportsDriveBrowser } from "../shared/drive-browser";
 import { TiebaPublishing } from "./tieba-publishing/service";
 import { TiebaResourceDiscovery } from "./tieba-resource-discovery/service";
+import type { DataChangeScope } from "../shared/data-changes";
 import { TiebaForumCache } from "./tieba/forum-cache";
 import { stopTiebaPublishingForBackup } from "./tieba-publishing/store";
 import { TiebaPostStats } from "./tieba-post-stats/service";
@@ -80,6 +81,7 @@ import { ZhihuParticipation } from "./zhihu-participation/service";
 import { ZhidaoOperations } from "./zhidao/service";
 import { ZhidaoPageDiscovery } from "./zhidao/page-discovery/service";
 import { createApplicationHandlers } from "./ipc";
+import { ResourceMcp } from "./resource-mcp/service";
 import type { AppPorts } from "./ports";
 export type { AppPorts } from "./ports";
 import { PublicationChecks } from "./publication-checks";
@@ -190,6 +192,7 @@ export class AppService {
   readonly zhidaoPages: ZhidaoPageDiscovery;
   readonly db: Database;
   readonly repo: Repository;
+  readonly resourceMcp: ResourceMcp;
   readonly secrets: SecretStore;
   readonly queue: TransferQueue;
   readonly notes: NoteExporter;
@@ -223,7 +226,7 @@ export class AppService {
     codec: SecretCodec,
     private providers: Record<Provider, DriveProvider>,
     private ports: AppPorts,
-    private changed: () => void,
+    private changed: (scope?: DataChangeScope) => void,
     dbPath = join(dataPath, "panxu.db"),
   ) {
     this.db = new Database(dbPath);
@@ -232,6 +235,7 @@ export class AppService {
     this.repo = new Repository(this.db);
     this.baiduDiscovery = new BaiduDiscovery(this.db, ports, changed);
     this.secrets = new SecretStore(this.db, codec);
+    this.resourceMcp = new ResourceMcp(this.repo, this.secrets, changed);
     this.distribution = new Distribution(this.db, ports, this.secrets, changed);
     this.environments = new BrowserEnvironments(
       this.db,
@@ -578,6 +582,7 @@ export class AppService {
       this.repo,
       (id, fn) => this.authenticated(id, fn),
       changed,
+      this.secrets,
     );
     for (const kind of [
       "batch_inspect",
@@ -913,8 +918,12 @@ export class AppService {
       ],
       changed,
     });
-    this.tiebaResourceDiscovery = new TiebaResourceDiscovery(this.db, changed);
-    this.tiebaForumCache = new TiebaForumCache(this.db, changed);
+    this.tiebaResourceDiscovery = new TiebaResourceDiscovery(this.db, () =>
+      changed("tieba.discovery"),
+    );
+    this.tiebaForumCache = new TiebaForumCache(this.db, () =>
+      changed("tieba.analysis.forumCache"),
+    );
     this.tiebaInsights = new TiebaInsights({
       db: this.db,
       accounts: this.websiteAccounts,
@@ -996,6 +1005,7 @@ export class AppService {
       baiduDiscoveryQuestions: this.baiduDiscoveryQuestions,
       accountDeletion: this.accountDeletion,
       resourceLinks: this.resourceLinks,
+      resourceMcp: this.resourceMcp,
       resourceLanding: this.resourceLanding,
       resourceCatalogs: this.resourceCatalogs,
       shareCreation: this.shareCreation,
@@ -2124,6 +2134,7 @@ export class AppService {
     return folder;
   }
   close() {
+    this.resourceMcp.close();
     this.bitManagement.dispose();
     this.video.close();
     this.music.close();

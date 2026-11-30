@@ -1511,6 +1511,98 @@ test("本地已提交URL不再次分配，导出前新增提交记录也会阻�
   }
 });
 
+test("问答资源搜索按本地回执标记，混合批次只标记可确认发布的资源，不写资源库", async () => {
+  const f = await setup();
+  try {
+    const a = f.resource;
+    const b = await f.add(false, {
+      title: "预算整理练习",
+      accountId: f.account.id,
+      sourceText: "https://pan.baidu.com/s/publishing-status-b",
+    });
+    const c = await f.add(false, {
+      title: "公文归档说明",
+      accountId: f.account.id,
+      sourceText: "https://pan.baidu.com/s/publishing-status-c",
+    });
+    const store = f.app.zhidao.store;
+    const run = store.create("publish", "历史问答", {}, 3);
+    store.put(run.id, "a-first", {
+      copyId: a.copyId,
+      taskId: "receipt-1",
+      status: "submitted",
+    });
+    store.put(run.id, "a-second", {
+      copyId: a.copyId,
+      taskId: "receipt-1",
+      status: "submitted",
+    });
+    store.put(run.id, "b", {
+      copyId: b.copyId,
+      taskId: "receipt-1",
+      status: "submitted",
+    });
+    for (const [key, status, taskId] of [
+      ["failed", "failed", ""],
+      ["unknown", "uncertain", ""],
+      ["no-receipt", "submitted", ""],
+    ] as const)
+      store.put(run.id, key, { copyId: c.copyId, taskId, status });
+    const ids = [a.resourceId, b.resourceId, c.resourceId];
+    const library = ids.map((id) => f.app.repo.getResource(id));
+    const candidates = async (query = "") => {
+      const resources = (await f.app.invoke("zhidao.workflow.resources", {
+        query,
+      })) as ReturnType<typeof f.flow.resources>;
+      return new Map(
+        resources.map((resource) => [
+          resource.id,
+          resource.questionPublicationStatus,
+        ]),
+      );
+    };
+    const receipt = {
+      id: "receipt-1",
+      status: "pending",
+      successCount: 0,
+      failCount: 0,
+    };
+    store.config(run.id, { platformTasks: [receipt] });
+    let statuses = await candidates();
+    assert.deepEqual(
+      ids.map((id) => statuses.get(id)),
+      ["submitted", "submitted", undefined],
+    );
+
+    // Two of three rows passed. At least one belongs to A, but B's outcome is unknown.
+    store.config(run.id, {
+      platformTasks: [
+        { ...receipt, status: "finished", successCount: 2, failCount: 1 },
+      ],
+    });
+    statuses = await candidates();
+    assert.deepEqual(
+      ids.map((id) => statuses.get(id)),
+      ["published", "submitted", undefined],
+    );
+    assert.equal(
+      (await candidates(library[0].title)).get(a.resourceId),
+      "published",
+    );
+
+    store.config(run.id, {
+      platformTasks: [{ ...receipt, status: "finished", successCount: 3 }],
+    });
+    assert.equal((await candidates()).get(b.resourceId), "published");
+    assert.deepEqual(
+      ids.map((id) => f.app.repo.getResource(id)),
+      library,
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("第三步逐词记录去向：漏词/重复排除阻断，缺资料的方法词说明原因，无有效词保留原因", async () => {
   const f = await setup();
   try {
@@ -1558,7 +1650,9 @@ test("第三步逐词记录去向：漏词/重复排除阻断，缺资料的方�
       groups: [],
       excluded: [{ index: 0, reason: "属于查看IP教程，不能生成资源获取题" }],
     });
-    await assert.rejects(() => f.flow.generate(empty.key), /没有资料充分/);
+    await assert.rejects(() => f.flow.generate(empty.key), {
+      code: "NO_PUBLISHING_TOPICS",
+    });
     assert.equal(f.flow.get(empty.key).generation?.excludedKeywords?.length, 1);
     assert.equal(f.flow.get(empty.key).rows.length, 0);
     assert.equal(f.aiCalls.length, 2);
@@ -1567,7 +1661,7 @@ test("第三步逐词记录去向：漏词/重复排除阻断，缺资料的方�
   }
 });
 
-test("第三步生成后检查意图、无依据属性及近似题：拦截并保留草稿，不确认、不建链、不自动重试", async () => {
+test("第三步检查拒绝无效序号，近似题保留成可编辑草稿并提示", async () => {
   const f = await setup();
   try {
     const resource = {
@@ -1575,28 +1669,6 @@ test("第三步生成后检查意图、无依据属性及近似题：拦截并�
       keywords: ["办公工具下载", "办公工具Win10"],
     };
     f.flow.planMany([resource]);
-    f.setReviewOutput({
-      issues: [
-        {
-          index: 1,
-          kind: "duplicate",
-          duplicateOf: 0,
-          reason: "此行没有保留Win10区别，与第1条相同获取意图，仅换了问法",
-        },
-      ],
-    });
-    await assert.rejects(
-      () => f.flow.generate(resource.key),
-      /问答意图检查发现1处问题/,
-    );
-    const failed = f.flow.get(resource.key);
-    assert.equal(failed.generation?.validation?.status, "failed");
-    assert.equal(failed.generation?.drafts.length, 2);
-    assert.equal(failed.rows.length, 0);
-    assert.equal(f.counts().creates, 0);
-    const calls = f.reviewCalls.length;
-    f.flow.get(resource.key);
-    assert.equal(f.reviewCalls.length, calls);
     f.setReviewOutput({
       issues: [
         {
@@ -1608,7 +1680,34 @@ test("第三步生成后检查意图、无依据属性及近似题：拦截并�
       ],
     });
     await assert.rejects(() => f.flow.generate(resource.key), /无效结果/);
-    assert.equal(f.flow.get(resource.key).rows.length, 0);
+    const failed = f.flow.get(resource.key);
+    assert.equal(failed.generation?.status, "failed");
+    assert.equal(failed.generation?.drafts.length, 2);
+    assert.equal(failed.rows.length, 0);
+    assert.equal(f.counts().creates, 0);
+    const calls = f.reviewCalls.length;
+    f.flow.get(resource.key);
+    assert.equal(f.reviewCalls.length, calls);
+    f.setReviewOutput({
+      issues: [
+        {
+          index: 1,
+          kind: "duplicate",
+          duplicateOf: 0,
+          reason: "与第1条相似，可补上Win10的适用条件。",
+        },
+      ],
+    });
+    const generated = await f.flow.generate(resource.key);
+    assert.equal(generated.rows.length, 2);
+    assert.ok(generated.rows.every((row) => !row.reviewed));
+    assert.equal(generated.generation?.validation?.status, "passed");
+    assert.deepEqual(generated.generation?.validation?.suggestions, [
+      {
+        rowId: generated.rows[1].id,
+        reason: "与第1条相似，可补上Win10的适用条件。",
+      },
+    ]);
   } finally {
     await f.cleanup();
   }
@@ -1691,7 +1790,9 @@ test("显式修正只重写问题行并传入检查意见，失败后能续跑�
     f.setReviewOutput({
       issues: [{ index: 1, kind: "unsupported", duplicateOf: null, reason }],
     });
-    await assert.rejects(() => f.flow.generate(f.resource.key), /发现1处问题/);
+    await assert.rejects(() => f.flow.generate(f.resource.key), {
+      code: "QUESTION_INTENT_REVIEW",
+    });
     const before = f.flow.get(f.resource.key);
     const goodDraft = before.generation!.drafts.find(
       (draft) => draft.index === 0,
@@ -1762,7 +1863,9 @@ test("修正已完成但检查连接中断时保留新旧草稿，继续仅重�
         },
       ],
     });
-    await assert.rejects(() => f.flow.generate(f.resource.key), /发现1处问题/);
+    await assert.rejects(() => f.flow.generate(f.resource.key), {
+      code: "QUESTION_INTENT_REVIEW",
+    });
     const before = f.flow.get(f.resource.key);
     f.setReviewOutput(() => {
       throw Error("检查请求连接中断");
@@ -1904,7 +2007,7 @@ test("14词旧稿扩展：不同需求可形成7题，先保留旧稿，失败�
     });
     await assert.rejects(
       () => f.flow.generate(resource.key, false, false, true),
-      /问答意图检查/,
+      /信息需要核实/,
     );
     let current = f.flow.get(resource.key);
     assert.deepEqual(current.rows, old.rows, "新稿失败不能覆盖原稿");
@@ -1964,6 +2067,152 @@ test("14词旧稿扩展：不同需求可形成7题，先保留旧稿，失败�
       /已确认/,
     );
     assert.deepEqual(f.flow.get(current.id).rows, confirmed.rows);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("梦中宝贝旧稿可直接编辑，扩展原词时保留观看需求并生成有区别的补充问答", async () => {
+  const f = await setup();
+  try {
+    const name = "法国电影《梦中宝贝》";
+    const resource = {
+      ...f.resource,
+      title: `${name}百度网盘资源`,
+      summary:
+        "提供法语正片及中文字幕文件，使用百度网盘分享。来源未提供在线点播页面。",
+      keywords: [
+        "观看",
+        "播放",
+        "完整版在线观看",
+        "电影在线观看",
+        "完整版免费观看",
+        "[2020]百度网盘",
+        "[2020]在线",
+        "简介",
+      ].map((word) => name + word),
+    };
+    const [record] = f.flow.planMany([resource]);
+    const oldTopics = [
+      {
+        id: randomUUID(),
+        keyword: resource.keywords[0],
+        relatedKeywords: [1, 2, 3, 4, 6].map(
+          (index) => resource.keywords[index],
+        ),
+      },
+      { id: randomUUID(), keyword: resource.keywords[5], relatedKeywords: [] },
+    ];
+    const drafts = [
+      {
+        index: 0,
+        question: `${name}的百度网盘资源在哪？`,
+        introduction:
+          "可以通过百度网盘进入资源页面。面向想找法语原片与中文字幕的读者，播放方式可根据文件格式选择。",
+      },
+      {
+        index: 1,
+        question: `${name}有没有网盘下载地址？`,
+        introduction:
+          "可从百度网盘资源页查看法语正片及中文字幕，先查看文件类型和说明，再选择要保留的文件。",
+      },
+    ];
+    f.app.db.setSetting(`zhidao-publishing-resource:${record.id}`, {
+      ...record,
+      generation: {
+        id: randomUUID(),
+        status: "failed",
+        planVersion: 3,
+        targets: [0, 1],
+        topics: oldTopics,
+        drafts,
+        validation: {
+          status: "failed",
+          issues: [
+            {
+              index: 0,
+              kind: "intent",
+              reason: "此前因观看需求被写作网盘获取题而拦截。",
+            },
+          ],
+        },
+        excludedKeywords: [
+          { keyword: resource.keywords[7], reason: "未提供剧情资料" },
+        ],
+      },
+    });
+    const restored = await f.flow.generate(resource.key);
+    assert.deepEqual(
+      restored.rows.map((row) => row.question),
+      drafts.map((row) => row.question),
+    );
+    assert.deepEqual(
+      restored.generation?.validation?.suggestions?.map((item) => item.rowId),
+      [oldTopics[0].id],
+    );
+    assert.deepEqual(
+      [f.planCalls.length, f.aiCalls.length, f.reviewCalls.length],
+      [0, 0, 0],
+    );
+
+    f.setPlanOutput({
+      groups: [
+        {
+          index: 0,
+          related: [1, 2, 3, 4, 6],
+          intent: "哪里能看，说明网盘分享和在线点播的区别",
+        },
+        { index: 5, related: [], intent: "取得并保存网盘里的正片与字幕" },
+      ],
+      excluded: [{ index: 7, reason: "缺少影片剧情简介的可靠资料" }],
+      additional: [
+        {
+          sourceIndex: 0,
+          keyword: `${name}字幕文件`,
+          intent: "片源语言和中文字幕",
+          answerPoints: ["录入说明含法语正片及中文字幕文件"],
+        },
+        {
+          sourceIndex: 0,
+          keyword: resource.keywords[0],
+          intent: "重复搜索词",
+          answerPoints: ["原词已经覆盖"],
+        },
+        {
+          sourceIndex: 7,
+          keyword: `${name}剧情解析`,
+          intent: "未核实剧情",
+          answerPoints: ["原词已排除"],
+        },
+      ],
+    });
+    f.setAiOutput(() => ({
+      rows: [
+        {
+          index: 0,
+          question: `${name}在哪里能看？`,
+          introduction:
+            "此处提供的是百度网盘分享。打开分享页可以查看文件清单，能否预览取决于网盘对文件格式的支持。",
+        },
+        drafts[1],
+        {
+          index: 2,
+          question: `《梦中宝贝》的网盘资料带中文字幕吗？`,
+          introduction:
+            "提供法语正片和中文字幕文件。如果播放器没有自动识别外挂字幕，可以从字幕菜单选择对应的中文字幕文件。",
+        },
+      ],
+    }));
+    const expanded = await f.flow.generate(resource.key, false, false, true);
+    assert.equal(expanded.rows.length, 3);
+    assert.equal(expanded.rows[0].question, `${name}在哪里能看？`);
+    assert.equal(
+      expanded.keywordPlan?.topics.filter((topic) => topic.suggested).length,
+      1,
+    );
+    assert.deepEqual(expanded.resource.keywords, resource.keywords);
+    assert.ok(expanded.rows.every((row) => !row.reviewed));
+    assert.equal(f.counts().creates, 0);
   } finally {
     await f.cleanup();
   }

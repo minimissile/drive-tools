@@ -85,7 +85,9 @@ export const removeV8 =
   removeV9 +
   "DROP TABLE traffic_items; DROP TABLE traffic_queries; DROP TABLE traffic_knowledge_meta;";
 export const removeV7 =
-  removeV8 + "DROP TABLE share_statistics; DROP TABLE share_statistics_syncs;";
+  removeV8 +
+  "DROP TABLE share_statistics_summary_snapshots;" +
+  "DROP TABLE share_statistics; DROP TABLE share_statistics_syncs;";
 export const removeV6 =
   removeV7 +
   "DROP TABLE effect_records; DROP INDEX drafts_topic; ALTER TABLE drafts DROP COLUMN topic_id; ALTER TABLE drafts DROP COLUMN split_item_id; ALTER TABLE drafts DROP COLUMN split_share_version; DROP TABLE search_topics;";
@@ -162,6 +164,7 @@ export async function fixture(
     Record<import("../shared/types").Provider, DriveProvider>
   > = {},
   portOverrides: Partial<AppPorts> = {},
+  changed: ConstructorParameters<typeof AppService>[4] = () => {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), "panxu-test-")),
     provider = new TestProvider(),
@@ -214,7 +217,7 @@ export async function fixture(
       ...overrides,
     },
     ports,
-    () => {},
+    changed,
   );
   // The real queue is exercised explicitly in tests, avoiding background races.
   app.queue.pump = async () => {};

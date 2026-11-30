@@ -1,10 +1,17 @@
 import { z } from "zod";
-import { shareStatsFilterSchema } from "../share-statistics";
+import {
+  shareStatsFilterSchema,
+  shareStatsSnapshotScopeSchema,
+} from "../share-statistics";
+import { shareUrlWithCode } from "../links";
 
 import type { HandlerServices, HandlerMap } from "./types";
 
 export function createShareStatisticsHandlers(
-  services: Pick<HandlerServices, "ports" | "shareStatistics">,
+  services: Pick<
+    HandlerServices,
+    "ports" | "shareStatistics" | "account" | "assertNoActiveJobs"
+  >,
 ) {
   return {
     "shareStats.list": async (object) => {
@@ -12,17 +19,43 @@ export function createShareStatisticsHandlers(
         shareStatsFilterSchema.parse(object),
       );
     },
+    "shareStats.snapshots": (object) =>
+      services.shareStatistics.snapshots(
+        shareStatsSnapshotScopeSchema.parse(object),
+      ),
+    "shareStats.open": async (object) => {
+      const { accountId, shareId } = z
+        .object({
+          accountId: z.string().min(1).max(100),
+          shareId: z.string().regex(/^[A-Za-z0-9_-]{1,256}$/),
+        })
+        .parse(object);
+      services.assertNoActiveJobs(accountId);
+      const source = await services.shareStatistics.openSource(
+        accountId,
+        shareId,
+      );
+      if (source.provider === "baidu" && services.ports.baiduShareReader)
+        await services.ports.baiduShareReader.open(source);
+      else
+        await services.ports.openAccountPage(
+          services.account(accountId),
+          shareUrlWithCode(source.url, source.code),
+        );
+      return true;
+    },
     "shareStats.refresh": async (object) => {
-      const { accountIds } = z
+      const { accountIds, filter } = z
         .object({
           accountIds: z
             .array(z.string().min(1).max(100))
             .min(1)
             .max(100)
             .optional(),
+          filter: shareStatsFilterSchema.optional(),
         })
         .parse(object);
-      return services.shareStatistics.refresh(accountIds);
+      return services.shareStatistics.refresh(accountIds, filter);
     },
     "shareStats.export": async (object) => {
       return services.ports.saveFile(

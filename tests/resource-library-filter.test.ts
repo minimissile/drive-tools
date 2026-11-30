@@ -115,6 +115,42 @@ test("网盘筛选作用于全库分页与计数，并可组合分类、账号�
   }
 });
 
+test("资源库按来源、本人分享及补充链接查找，沿用现有筛选", async () => {
+  const f = await fixture();
+  try {
+    const saved = await f.add(false, {
+      title: "听力练习材料",
+      category: "学习与考试",
+      sourceText: "https://pan.quark.cn/s/audio-guide",
+    });
+    f.app.db.run("UPDATE copies SET share_url=? WHERE id=?", "https://pan.quark.cn/s/audio-own", saved.copyId);
+    f.app.db.run(
+      "INSERT INTO resource_drive_links(id,resource_id,provider,url,needs_code) VALUES(?,?,'baidu',?,1)",
+      "audio-baidu", saved.resourceId, "https://pan.baidu.com/s/1audio-guide",
+    );
+    for (const query of [
+      "https://pan.quark.cn/s/audio-guide?pwd=Bb12",
+      `${"分享资料".repeat(60)}\n链接：https://pan.quark.cn/s/audio-own\n提取码：Ab12`,
+      "https://yun.baidu.com/share/init?surl=audio-guide&pwd=Xy12",
+      "听力练习",
+    ]) {
+      const result = await f.app.invoke("resource.page", { query, category: "学习与考试", accountId: f.account.id }) as ResourcePage;
+      assert.equal(result.total, 1);
+      assert.equal(result.items[0]?.id, saved.resourceId);
+    }
+    for (const args of [
+      { query: "https://pan.quark.cn/s/audio-guide-alt" },
+      { query: "https://pan.quark.cn/s/audio-own", category: "影视" },
+      { query: "https://pan.quark.cn/s/audio-own", provider: "cmcc" },
+    ]) {
+      assert.equal((await f.app.invoke("resource.page", args) as ResourcePage).total, 0);
+    }
+    assert.equal(f.provider.transfers + f.provider.shares, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("网盘筛选偏好兼容旧暂存、校验非法值并按工作空间保存", () => {
   const values = new Map<string, string>();
   const storage = {
@@ -136,6 +172,8 @@ test("网盘筛选偏好兼容旧暂存、校验非法值并按工作空间保�
     saveLibraryView(storage, "/workspace", { ...old, provider });
     assert.equal(readLibraryView(storage, "/workspace").provider, provider);
   }
+  saveLibraryView(storage, "/workspace", { ...old, query: "https://pan.quark.cn/s/owned?pwd=Ab12" });
+  assert.equal(readLibraryView(storage, "/workspace").query, "");
   assert.equal(readLibraryView(storage, "/other").provider, "all");
   storage.setItem(key, JSON.stringify({ provider: "unknown" }));
   assert.equal(readLibraryView(storage, "/workspace").provider, "all");

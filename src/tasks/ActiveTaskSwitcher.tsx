@@ -19,12 +19,17 @@ export function ActiveTaskSwitcher() {
     keepPrevious: true,
     refreshInterval: 2000,
   });
+  const tiebaTasks = useIpcQuery("tieba.discovery.tasks", undefined, {
+    enabled: !!data,
+    revision: data?.dataPath,
+    keepPrevious: true,
+  });
   const telegram = data?.telegramTasks ?? [];
   const options = activeTaskOptions(
     runs.data ?? [],
     data?.jobs ?? [],
     discovery.data ?? [],
-    data?.tiebaDiscoveryTasks,
+    tiebaTasks.data ?? data?.tiebaDiscoveryTasks,
     telegram,
   );
   const label = options.length

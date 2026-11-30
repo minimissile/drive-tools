@@ -1,5 +1,6 @@
 import type { FeedbackMessage } from "../lib/feedback";
 import { queryMethods } from "../../shared/ipc";
+import { dataChangeScope } from "../../shared/data-changes";
 import type {
   IpcArgs,
   IpcArguments,
@@ -48,6 +49,7 @@ const reads = new Set<string>([
   "system.backupPreview",
 ]);
 export const shouldRefreshSnapshot = (method: string) =>
+  !dataChangeScope(method) &&
   !method.startsWith("video.") &&
   !method.startsWith("music.") &&
   !method.startsWith("bilibili.") &&

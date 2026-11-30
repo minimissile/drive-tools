@@ -29,3 +29,17 @@
 诊断脚本：`scripts/qa-drive-official-read.mjs`，设置 `PANXU_OFFICIAL_PROVIDER=xunlei`，可用 `PANXU_THUNDER_COMPARE_CAPTCHA=1` 开启只读对照。只附加本轮新建的官方窗口，既有窗口不枚举、不接管，验证令牌仅在内存和对应官方请求中使用，不写入日志。日志：`/tmp/panxu-xunlei-header-compare.log`。工具最终验收入口：`scripts/qa-xunlei-capacity-live.mjs`。
 
 最终日志：`/tmp/panxu-xunlei-capacity-live.log`；范围与正常会话复核：`/tmp/panxu-xunlei-scope.log`；实际截图：`/private/tmp/panxu-xunlei-live/72912f05-0f4d-46ef-bdb2-b963e36fff80.png`。平台日后再次要求官网安全核验时仍走原账号窗口，不把本轮成功视为验证令牌永久有效。
+
+## 迅雷只读会话恢复 · 2026-11-30
+
+本轮在源码后端 #36 复现：身份、会员及根目录读取成功，容量连续两次失败，保留2026-11-29的旧快照。此前手动打开官网只能临时更新验证会话，工具没有在只读请求被拒绝后恢复官网会话。
+
+新增只读恢复端口：迅雷明确拒绝过期或缺失的官网验证会话时，复用原账号的内置隔离分区，通过官网自己的 `getAbout` 读取动作初始化会话。若已有账号窗口则复用，不导航或关闭用户页面；否则临时创建后台页面并按本次所有权销毁。验证仍未通过或超时则保留人工处理提示，不生成验证令牌，不绕过验证码。恢复后先核对UID，再重试原只读请求一次；限频、转存、建链、上传和文件修改不进入自动重试。比特账号不会回退到原生会话。
+
+46项相关回归通过，覆盖结构化及HTTP验证拒绝、只恢复一次、账号切换、写请求不重试、限频、官网SDK读取与页面导航，以及目录同步。源码官网初始化函数已在本轮准确记录的官方页面执行成功，页面已关闭；随后通过正式账号接口连续两次读取容量和目录成功，容量快照时间更新到2026-11-30。此时正式后台仍为 #36，仅说明正常官网初始化可恢复当前会话，不算新后台自动恢复流程已验收。完整类型检查当时被并行新增的 `tests/resource-mcp.test.ts` 类型错误阻塞，本轮相关源码未出现类型错误。
+
+自动恢复修复已编译暂存，待用户加载后继续核验容量、递归整盘扫描与数据库索引。诊断入口：`scripts/qa-thunder-session-read.mjs`，显式设置 `PANXU_THUNDER_VERIFY=1` 和 `PANXU_THUNDER_SCAN=1`；日志：`/private/tmp/panxu-thunder-session-baseline.log`、`/private/tmp/panxu-thunder-refresh-source.log`、`/private/tmp/panxu-thunder-session-after-official.log`。本轮不转存、建链、发布或重置登录态。
+
+用户手动加载 #47 后，真实验收完成：两次独立容量读取均返回最新快照且无错误，总额度10737418240字节（10 GB），已用26649692111字节（24.82 GB）；会员状态为已到期，到期值为北京时间2026-11-28 23:59:59。完整扫描得到10个文件、7个目录（含根目录）、0个失败与待处理；按本轮同步ID、账号与UID只读查询SQLite，16条有效索引及文件数与运行结果一致。1440×900账号页面确认旧容量错误提示已消失。
+
+最终46项相关回归、完整 TypeScript 检查及差异检查通过（并行新增测试的类型问题已不再阻塞最终检查）。验收日志：`/private/tmp/panxu-thunder-session-final-live.log`、`/private/tmp/panxu-thunder-final-ui.log`；截图：`/private/tmp/panxu-thunder-20261130/accounts.png`。本任务窗口已按ID关闭，主工作台保留。

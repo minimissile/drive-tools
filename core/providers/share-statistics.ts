@@ -61,7 +61,10 @@ export function shareTime(value: unknown): string | null {
     ? date.toISOString()
     : null;
 }
-function shareUrl(value: unknown, provider: Provider): string | null {
+export function statisticsShareUrl(
+  value: unknown,
+  provider: Provider,
+): string | null {
   if (typeof value !== "string" || value.length > 2000) return null;
   try {
     const parsed = parseShare(value);
@@ -70,10 +73,24 @@ function shareUrl(value: unknown, provider: Provider): string | null {
     return null;
   }
 }
+export function statisticAccessCode(
+  raw: unknown,
+  explicit?: unknown,
+): string | undefined {
+  const code = typeof explicit === "string" ? explicit.trim() : "";
+  if (/^[A-Za-z0-9]{4,8}$/.test(code)) return code;
+  if (typeof raw !== "string") return undefined;
+  try {
+    const parsed = parseShare(raw);
+    return /^[A-Za-z0-9]{4,8}$/.test(parsed.code) ? parsed.code : undefined;
+  } catch {
+    return undefined;
+  }
+}
 export function normalizeShareStatistic(
   row: JsonObject,
   provider: Provider,
-): ProviderShareStatistic {
+): ProviderShareStatistic & { accessCode?: string } {
   if (!row || typeof row !== "object" || Array.isArray(row))
     throw new AppError("REMOTE_SCHEMA_CHANGED", "网盘分享统计记录结构已变化。");
   const rawId =
@@ -118,20 +135,32 @@ export function normalizeShareStatistic(
     typeof row.pwd_id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(row.pwd_id)
       ? row.pwd_id
       : null;
-  const url = shareUrl(
-    cloud
-      ? (row.share_url ??
-          (pwdId
-            ? `https://${provider === "uc" ? "drive.uc.cn" : "pan.quark.cn"}/s/${pwdId}`
-            : null))
-      : provider === "baidu"
-        ? (row.shortlink ?? row.link)
-        : row.share_url,
-    provider,
-  );
+  const rawUrl = cloud
+    ? (row.share_url ??
+      (pwdId
+        ? `https://${provider === "uc" ? "drive.uc.cn" : "pan.quark.cn"}/s/${pwdId}`
+        : null))
+    : provider === "baidu"
+      ? (row.shortlink ?? row.link)
+      : row.share_url;
+  const url = statisticsShareUrl(rawUrl, provider);
+  const accessCode = url
+    ? statisticAccessCode(
+        rawUrl,
+        provider === "baidu"
+          ? (row.passwd ?? row.pwd)
+          : (row.passcode ?? row.pass_code),
+      )
+    : undefined;
   let views = shareMetric(
     cloud ? row.click_pv : provider === "baidu" ? row.vCnt : row.view_count,
   );
+  if (cloud && (row.click_pv === -1 || row.click_pv === "-1"))
+    views = {
+      value: null,
+      precision: "unknown",
+      reason: "网盘返回 -1，当前分享没有可用的浏览次数",
+    };
   // The official Thunder share list renders its -1 sentinel as “100+”.
   if (
     provider === "xunlei" &&
@@ -154,6 +183,7 @@ export function normalizeShareStatistic(
         "未命名分享",
     ).slice(0, 500),
     url,
+    ...(accessCode ? { accessCode } : {}),
     state,
     createdAt,
     expiresAt,
