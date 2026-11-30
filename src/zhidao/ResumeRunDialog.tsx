@@ -1,4 +1,5 @@
 import type { OperationRun } from "../../shared/zhidao";
+import { useState } from "react";
 import { operationLabels, zhidaoAccountLabel } from "../../shared/zhidao";
 import { templateUsesAi } from "../../shared/zhidao-generation";
 import {
@@ -23,6 +24,11 @@ export function ResumeRunDialog({
   onResumed(): void;
 }) {
   const action = useOperationAction();
+  const [haisouApiConfirmed, setHaisouApiConfirmed] = useState(false);
+  const apiCollection = run.kind === "collect" && run.config.haisouApi === true;
+  const collectionSettings = useIpcQuery("zhidao.settings", undefined, {
+    enabled: apiCollection,
+  });
   const { data } = useAppData();
   const { openSettings, navigate } = useAppNavigation();
   const accountId =
@@ -70,6 +76,10 @@ export function ResumeRunDialog({
               !!action.pending ||
               !!aiIssue ||
               missingAccount ||
+              (apiCollection &&
+                (!haisouApiConfirmed ||
+                  !collectionSettings.data?.haisouApiConfigured ||
+                  !!collectionSettings.error)) ||
               (!!accountId && (!accounts.data || !!accounts.error))
             }
             onClick={() =>
@@ -78,6 +88,7 @@ export function ResumeRunDialog({
                 {
                   id: run.id,
                   authorized: true,
+                  haisouApiConfirmed: apiCollection && haisouApiConfirmed,
                 },
                 () => {
                   onClose();
@@ -168,18 +179,47 @@ export function ResumeRunDialog({
         </Notice>
       ) : null}
       <Notice>
-        {webCollection
-          ? "将从保存的网页采集进度继续，复用已读取的搜索页。原站要求登录、安全验证或提示请求频繁时，请先在原站处理或稍后继续。"
-          : run.kind === "publish"
-            ? "将从已保存进度继续上传到绑定账号。已提交批次不会重传；结果未知的批次需先核对，本操作不会调用 AI 生成内容。"
-            : automatic
-              ? "将从已保存进度继续，可能产生新的 AI 费用并向绑定账号提交内容。已提交记录会保留，结果未知的条目需先人工核对。"
-              : run.kind === "template" && !templateUsesAi(run.config)
-                ? "将跳过已生成的问答，仅整理未完成的资料。不调用AI，也不会自动上传。"
-                : run.kind === "answer" || run.kind === "template"
-                  ? "将从已保存进度继续生成，可能产生新的 AI 费用。已生成的结果会保留。"
-                  : "将从已保存进度继续。已有结果会保留，已授权的 AI 操作可能产生新的费用。"}
+        {apiCollection
+          ? "继续海搜 API 采集可能消耗新的 iDataRiver 积分。已保存的成功页面会复用；上次未取得完整结果的请求可能已扣费，继续前请核对平台调用记录。"
+          : webCollection
+            ? "将从保存的网页采集进度继续，复用已读取的搜索页。原站要求登录、安全验证或提示请求频繁时，请先在原站处理或稍后继续。"
+            : run.kind === "publish"
+              ? "将从已保存进度继续上传到绑定账号。已提交批次不会重传；结果未知的批次需先核对，本操作不会调用 AI 生成内容。"
+              : automatic
+                ? "将从已保存进度继续，可能产生新的 AI 费用并向绑定账号提交内容。已提交记录会保留，结果未知的条目需先人工核对。"
+                : run.kind === "template" && !templateUsesAi(run.config)
+                  ? "将跳过已生成的问答，仅整理未完成的资料。不调用AI，也不会自动上传。"
+                  : run.kind === "answer" || run.kind === "template"
+                    ? "将从已保存进度继续生成，可能产生新的 AI 费用。已生成的结果会保留。"
+                    : "将从已保存进度继续。已有结果会保留，已授权的 AI 操作可能产生新的费用。"}
       </Notice>
+      {apiCollection ? (
+        <>
+          <QueryError
+            error={collectionSettings.error}
+            loading={collectionSettings.loading}
+            onRetry={collectionSettings.reload}
+          />
+          {collectionSettings.data &&
+          !collectionSettings.data.haisouApiConfigured ? (
+            <Notice warning>
+              请先返回资源采集页面保存海搜 API Key，再继续任务。
+            </Notice>
+          ) : null}
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={haisouApiConfirmed}
+              disabled={
+                !!action.pending ||
+                !collectionSettings.data?.haisouApiConfigured
+              }
+              onChange={(event) => setHaisouApiConfirmed(event.target.checked)}
+            />
+            我已核对调用记录，同意本次继续使用海搜 API
+          </label>
+        </>
+      ) : null}
     </Dialog>
   );
 }

@@ -1,8 +1,10 @@
 import { id } from "./database";
 import { AppError, safeMessage } from "./errors";
 import { parseShare } from "./links";
+import { assertResourceStudioAllowed, sharedTitleFromText } from "./resource-studio-policy";
 import { Repository } from "./repository";
 import { resourceInputSchema } from "../shared/schemas";
+import { normalizeResourceCategory } from "../shared/resource-categories";
 import {
   exactTitleResource,
   normalizedResourceTitle,
@@ -132,6 +134,7 @@ export class BulkImporter {
           );
         const source = parseShare(data["链接"], data["提取码"] ?? "");
         view.provider = source.provider;
+        assertResourceStudioAllowed([view.title, sharedTitleFromText(data["链接"])]);
         const available = this.repo
           .accounts()
           .filter((a) => a.enabled && a.provider === source.provider);
@@ -177,7 +180,10 @@ export class BulkImporter {
           title: resource?.title ?? data["标题"],
           sourceText: source.url,
           extractionCode: source.code,
-          category: resource?.category ?? data["分类"],
+          category: normalizeResourceCategory(
+            resource?.category ?? data["分类"],
+            resource?.title ?? view.title,
+          ),
           tags:
             resource?.tags ??
             (data["标签"] ?? "")

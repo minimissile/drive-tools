@@ -47,6 +47,9 @@ test("本地暂存按空间隔离，损坏数据与存储不足不会冒充已�
 test("任务异常、执行、完成与已停止分别归类，不把停止当成待处理", () => {
   for (const stage of ["failed", "needs_review", "waiting_login"])
     assert.equal(taskGroup(stage), "attention");
+  assert.equal(taskGroup("failed", "ARCHIVE_TRANSFER_BATCH_REQUIRED"), "needs_batch");
+  assert.equal(taskGroup("failed", "BATCH_FILE_LIMIT"), "needs_batch");
+  assert.equal(taskGroup("needs_review", "ARCHIVE_TRANSFER_BATCH_REQUIRED"), "attention");
   for (const stage of [
     "queued",
     "preflight",

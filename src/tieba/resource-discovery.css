@@ -216,7 +216,14 @@
 }
 
 .tieba-traffic-table .tieba-traffic-action {
-  width: 72px;
+  width: 112px;
+}
+
+.tieba-traffic-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
 }
 
 .tieba-traffic-table .tieba-traffic-mark {

@@ -15,6 +15,7 @@ import { useIpcQuery } from "../api/useIpcQuery";
 import { useCallback, useDeferredValue, useEffect, useRef, useState } from "react";
 import { ArrowRight, FolderOpen, Link2, Plus, Trash2 } from "lucide-react";
 import { ResourceDriveLinksDialog } from "../library/ResourceDriveLinksDialog";
+import { ShareBackfillDialog } from "../library/ShareBackfillDialog";
 import {
   useAppActions,
   useAppActivity,
@@ -30,13 +31,14 @@ import {
   Notice,
   SearchField,
 } from "../ui/primitives";
-import { ResourceKindIcon, resourceFiles } from "../resources/ResourceKindIcon";
+import { ResourceKindIcon } from "../resources/ResourceKindIcon";
 import { providerName } from "../resources/labels";
 import { providerIds, providerDriveName } from "../../shared/providers";
 import { updateSelection } from "../lib/selection";
 import { Pagination } from "../ui/Pagination";
 import type { Resource, ResourceCopy, ResourcePage } from "../../shared/types";
 import { readLibraryView, saveLibraryView } from "../library/view-state";
+import { resourceCategoryOptions } from "../../shared/resource-categories";
 const emptyPage: ResourcePage = { items: [], total: 0, page: 1, pageSize: 25 };
 export default function LibraryPage() {
   const { data } = useAppData(),
@@ -45,6 +47,7 @@ export default function LibraryPage() {
     { command } = useAppActions(),
     { busy } = useAppActivity();
   const listBody = useRef<HTMLDivElement>(null);
+  const categories = resourceCategoryOptions(data!.resourceTotals.categories);
   const [initial] = useState(() =>
     readLibraryView(windowStorage, data!.dataPath),
   );
@@ -53,7 +56,7 @@ export default function LibraryPage() {
     [page, setPage] = useState(initial.page),
     [checked, setChecked] = useState<string[]>([]),
     [category, setCategory] = useState(
-      data!.resourceTotals.categories.includes(initial.category)
+      categories.includes(initial.category)
         ? initial.category
         : "all",
     ),
@@ -164,6 +167,12 @@ export default function LibraryPage() {
   const [viewing, setViewing] = useState<DriveResourceTarget | null>(null);
   const [deleting, setDeleting] = useState<Resource | null>(null);
   const [editingLinks, setEditingLinks] = useState<Resource | null>(null);
+  const [backfillOpen, setBackfillOpen] = useState(false);
+  const [backfillAccount, setBackfillAccount] = useState("");
+  const quarkAccounts = data!.accounts.filter((account) => account.provider === "quark" && account.enabled && account.uid);
+  const backfillAccountId = quarkAccounts.some((account) => account.id === backfillAccount)
+    ? backfillAccount
+    : quarkAccounts.find((account) => account.id === accountId)?.id ?? quarkAccounts[0]?.id ?? "";
   const viewResource = (item: Resource, copyId?: string) => {
     const available = item.copies.filter((c) => matchesCopy(item, c));
     const chosen =
@@ -195,6 +204,9 @@ export default function LibraryPage() {
           </Button>
           <Button quiet onClick={() => navigate("bulk")}>
             批量录入
+          </Button>
+          <Button quiet onClick={() => setBackfillOpen(true)}>
+            批量补录分享
           </Button>
           <Button onClick={() => navigate("resource-export")}>
             AI 筛选导出
@@ -248,7 +260,7 @@ export default function LibraryPage() {
                 }}
                 items={[
                   { value: "all", label: "全部分类" },
-                  ...data!.resourceTotals.categories.map((c) => ({
+                  ...categories.map((c) => ({
                     value: c,
                     label: c,
                   })),
@@ -392,13 +404,12 @@ export default function LibraryPage() {
                   >
                     <ResourceKindIcon
                       title={r.title}
-                      files={resourceFiles(
-                        r.copies,
-                        accountId,
-                        r.id === resource?.id
-                          ? (selectedCopyId ?? undefined)
-                          : undefined,
-                      )}
+                      files={
+                        (r.id === resource?.id
+                          ? copy
+                          : (r.copies.find((c) => matchesCopy(r, c)) ?? r.copies[0]))
+                          ?.files ?? []
+                      }
                     />
                     <div className="resource-row-copy">
                       <strong>{r.title || "未命名资源"}</strong>
@@ -598,6 +609,11 @@ export default function LibraryPage() {
           onClose={() => setEditingLinks(null)}
           onUpdated={reload}
         />
+      ) : null}
+      {backfillOpen ? (
+        <ShareBackfillDialog accounts={quarkAccounts} accountId={backfillAccountId}
+          onAccountChange={setBackfillAccount} categories={categories}
+          category={category} onClose={() => setBackfillOpen(false)} />
       ) : null}
       {deleting ? (
         <ResourceDeleteDialog

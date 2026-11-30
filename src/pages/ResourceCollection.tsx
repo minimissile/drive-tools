@@ -4,7 +4,7 @@ import { z } from "zod";
 import { useAppData, useAppNavigation } from "../state";
 import { useLocalDraft } from "../hooks/useLocalDraft";
 import { useIpcQuery } from "../api/useIpcQuery";
-import { Button, Field, Notice, Panel } from "../ui/primitives";
+import { Button, Field, Notice, Panel, Status } from "../ui/primitives";
 import { Select } from "../ui/Select";
 import { QueryError } from "../ui/QueryError";
 import { updateSelection } from "../lib/selection";
@@ -13,7 +13,9 @@ import { useOperation, useOperationAction } from "../zhidao/hooks";
 import { RunPanel } from "../zhidao/RunPanel";
 import { CollectionResults } from "../resource-collection/CollectionResults";
 import { WebSourceAccess } from "../resource-collection/WebSourceAccess";
+import { HaisouApiAccess } from "../resource-collection/HaisouApiAccess";
 import "../resource-collection/collection.css";
+const defaultCollectionDirectory = "/盘序资源";
 const form = z.object({
   mode: z.enum(["precise", "fuzzy"]),
   keywords: z.string(),
@@ -22,6 +24,8 @@ const form = z.object({
   pansou: z.boolean(),
   pansoo: z.boolean().default(false),
   haisou: z.boolean().default(false),
+  melost: z.boolean().default(false),
+  haisouApi: z.boolean().default(false),
   accountIds: z.array(z.string()),
   directory: z.string(),
   targetAccount: z.string(),
@@ -32,6 +36,7 @@ export default function Collection() {
   const model = useOperation("collect"),
     action = useOperationAction();
   const [url, setUrl] = useState<string | null>(null);
+  const [haisouApiConfirmed, setHaisouApiConfirmed] = useState(false);
   const [handoff] = useState(() => {
     try {
       const key = `panxu-collect-handoff:${data!.dataPath}`,
@@ -54,17 +59,26 @@ export default function Collection() {
       pansou: true,
       pansoo: false,
       haisou: false,
+      melost: false,
+      haisouApi: false,
       accountIds: [] as string[],
-      directory: "/盘序采集",
+      directory: defaultCollectionDirectory,
       targetAccount: "",
     },
     (raw) => {
       const parsed = form.parse(raw);
-      return handoff ? { ...parsed, keywords: handoff } : parsed;
+      return {
+        ...parsed,
+        keywords: handoff || parsed.keywords,
+        directory: parsed.directory === "/盘序采集" ? defaultCollectionDirectory : parsed.directory,
+      };
     },
   );
   const accounts = useIpcQuery("zhidao.accounts", undefined, {}),
     settings = useIpcQuery("zhidao.settings", undefined, {});
+  useEffect(() => {
+    setHaisouApiConfirmed(false);
+  }, [draft.value.haisouApi, draft.value.keywords, draft.value.mode, draft.value.count]);
   const words = [
     ...new Set(
       draft.value.keywords
@@ -76,7 +90,7 @@ export default function Collection() {
   return (
     <OperationsWorkspace
       title="资源采集"
-      description="从百度知道、本地 PanSou、97盘搜和海搜采集资源，按网盘类型查看结果，再交给现有转存流程。"
+      description="从海搜 API、百度知道、本地 PanSou、97盘搜、海搜网页和影盘社采集资源，按网盘类型查看结果，再交给现有转存流程。"
     >
       <Panel title="新建采集任务">
         <div className="operations-form-grid">
@@ -155,6 +169,14 @@ export default function Collection() {
           <label className="check">
             <input
               type="checkbox"
+              checked={draft.value.haisouApi}
+              onChange={(event) => draft.update({ haisouApi: event.target.checked })}
+            />
+            海搜 API · iDataRiver <Status>推荐</Status>
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
               checked={draft.value.zhidao}
               onChange={(e) => draft.update({ zhidao: e.target.checked })}
             />
@@ -184,7 +206,15 @@ export default function Collection() {
                 draft.update({ haisou: event.target.checked })
               }
             />
-            海搜 · 多网盘搜索
+            海搜网页 · 多网盘搜索
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={draft.value.melost}
+              onChange={(event) => draft.update({ melost: event.target.checked })}
+            />
+            影盘社 · 多网盘搜索
           </label>
         </div>
         <QueryError
@@ -198,6 +228,18 @@ export default function Collection() {
             ...(draft.value.haisou ? ["haisou" as const] : []),
           ]}
         />
+        {draft.value.haisouApi ? (
+          <HaisouApiAccess
+            configured={settings.data?.haisouApiConfigured === true}
+            busy={model.running || !!action.pending}
+            confirmed={haisouApiConfirmed}
+            onConfirm={setHaisouApiConfirmed}
+            onSaved={() => { void settings.reload(); }}
+          />
+        ) : null}
+        {draft.value.melost ? (
+          <p className="muted">影盘社无需登录，支持夸克、百度、UC 和迅雷网盘。</p>
+        ) : null}
         {draft.value.zhidao ? (
           <>
             <QueryError
@@ -276,8 +318,12 @@ export default function Collection() {
                 draft.value.zhidao ||
                 draft.value.pansou ||
                 draft.value.pansoo ||
-                draft.value.haisou
+                draft.value.haisou ||
+                draft.value.melost ||
+                draft.value.haisouApi
               ) ||
+              (draft.value.haisouApi &&
+                (!haisouApiConfirmed || !settings.data?.haisouApiConfigured || !!settings.error)) ||
               (draft.value.zhidao && !draft.value.accountIds.length)
             }
             onClick={() =>
@@ -299,11 +345,15 @@ export default function Collection() {
                     pansou: draft.value.pansou,
                     pansoo: draft.value.pansoo,
                     haisou: draft.value.haisou,
+                    melost: draft.value.melost,
+                    haisouApi: draft.value.haisouApi,
                   },
                   authorized: true,
+                  haisouApiConfirmed: draft.value.haisouApi && haisouApiConfirmed,
                 },
                 (run) => {
                   model.pick(run);
+                  setHaisouApiConfirmed(false);
                 },
                 "采集任务已开始",
               )

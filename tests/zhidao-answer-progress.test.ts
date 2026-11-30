@@ -32,6 +32,27 @@ test("回答进度按北京时间午夜划分当天，边界不受主机时区�
   );
 });
 
+test("回答日志各页均按新到旧读取，新增记录进入第一页顶部", async () => {
+  const f = await fixture();
+  try {
+    const store = f.app.zhidao.store;
+    const run = store.create("answer", "日志排序", {}, 1);
+    for (let i = 1; i <= 205; i++) store.answerLog(run.id, "info", `日志${i}`);
+    const first = store.answerLogs(run.id, 1);
+    assert.equal(first.total, 205);
+    assert.equal(first.items.length, 100);
+    assert.equal(first.items[0].message, "日志205");
+    assert.equal(first.items.at(-1)!.message, "日志106");
+    const second = store.answerLogs(run.id, 2);
+    assert.equal(second.items[0].message, "日志105");
+    assert.equal(second.items.at(-1)!.message, "日志6");
+    assert.equal(store.answerLogs(run.id, 3).items[0].message, "日志5");
+    assert.equal(store.answerLogs(run.id, 3).items.at(-1)!.message, "日志1");
+    store.answerLog(run.id, "success", "最新日志206");
+    assert.equal(store.answerLogs(run.id, 1).items[0].message, "最新日志206");
+  } finally { await f.cleanup(); }
+});
+
 test("当日回答列表的数量和分页不包含昨日、明日或其他业务，跨日自动切换", async (t) => {
   t.mock.timers.enable({
     apis: ["Date"],

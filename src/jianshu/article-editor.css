@@ -199,6 +199,12 @@
   padding-inline-start: var(--space-6);
 }
 
+.jianshu-preview-body blockquote {
+  margin: var(--space-4) 0;
+  padding-inline-start: var(--space-3);
+  border-inline-start: 1px solid var(--control-line);
+}
+
 .jianshu-article-preview > .jianshu-image-frame {
   margin-top: var(--space-4);
 }

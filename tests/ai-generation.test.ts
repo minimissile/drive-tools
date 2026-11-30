@@ -5,6 +5,7 @@ import { Database } from "../core/database";
 import { Repository } from "../core/repository";
 import { SecretStore } from "../core/secrets";
 import { AiService } from "../core/ai";
+import { openRouterJsonRequest } from "../core/ai-network";
 import type { fetchJson } from "../core/http";
 import { ServiceHttpError } from "../core/errors";
 import { createAiHandlers } from "../core/ipc/ai";
@@ -299,6 +300,156 @@ test("显式生成诊断按原预算记费，三种输出模式独立调用，�
     assert.equal(f.requests(), 3);
   } finally {
     f.db.close();
+  }
+});
+
+test("生成请求超时后区分客户端截止时间与传输层的通用中断错误", async () => {
+  const f = await fixture({}, async (_url, init, timeoutMs) => {
+    const signal = init?.signal;
+    assert(signal);
+    assert.equal(timeoutMs, 10_000);
+    return new Promise((_resolve, reject) => {
+      const guard = setTimeout(
+        () => reject(new Error("测试传输未收到超时信号")),
+        timeoutMs + 1_000,
+      );
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(guard);
+          reject(new Error("The operation was aborted"));
+        },
+        { once: true },
+      );
+    });
+  });
+  try {
+    await assert.rejects(
+      f.ai.resourceExport("wechat_article_copy", article, "改写", {}, [], {
+        timeoutMs: 10_000,
+      }),
+      {
+        code: "AI_REQUEST_TIMEOUT",
+        message: /等待模型响应超时（10 秒）/,
+        uncertain: true,
+      },
+    );
+    assert.equal(f.requests(), 1);
+    const call = f.db.get<{ status: string; confirmed_micros: number | null }>(
+      "SELECT status,confirmed_micros FROM api_calls",
+    )!;
+    assert.equal(call.status, "uncertain");
+    assert.equal(call.confirmed_micros, null);
+    const row = f.db.get<{ value: string }>(
+      "SELECT value FROM api_cache WHERE key LIKE 'ai-diagnostic:%'",
+    )!;
+    const diagnostic = JSON.parse(row.value);
+    assert.equal(diagnostic.failureKind, "timeout");
+    assert.equal(diagnostic.timeoutMs, 10_000);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("截止时间之前的中断有独立提示", async () => {
+  const f = await fixture({}, async (_url, init) => {
+    assert.equal(init?.signal?.aborted, false);
+    throw new DOMException("The operation was aborted", "AbortError");
+  });
+  try {
+    await assert.rejects(f.run(), {
+      code: "AI_REQUEST_INTERRUPTED",
+      message: /模型请求提前中断/,
+      uncertain: true,
+    });
+    assert.equal(f.requests(), 1);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("桌面网络关闭连接时记录原错误码且不重发", async () => {
+  const f = await fixture({}, async () => {
+    throw new Error("net::ERR_CONNECTION_CLOSED");
+  });
+  try {
+    await assert.rejects(f.run(), {
+      code: "AI_REQUEST_INTERRUPTED",
+      uncertain: true,
+    });
+    const row = f.db.get<{ value: string }>(
+      "SELECT value FROM api_cache WHERE key LIKE 'ai-diagnostic:%'",
+    )!;
+    assert.equal(JSON.parse(row.value).transportCode, "ERR_CONNECTION_CLOSED");
+    assert.equal(f.requests(), 1);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("公众号流式改写接收分段 JSON，确认结束后才使用结果和费用", async (t) => {
+  const generated = JSON.stringify(value);
+  const prefix = [
+    ": OPENROUTER PROCESSING",
+    `data: ${JSON.stringify({ id: "fixture-stream", choices: [{ delta: { content: generated.slice(0, 30) } }] })}`,
+    `data: ${JSON.stringify({ choices: [{ delta: { content: generated.slice(30) }, finish_reason: "stop" }] })}`,
+    'data: {"choices":[],"usage":{"cost":0.002}}',
+  ];
+  for (const complete of [true, false]) {
+    await t.test(complete ? "完整响应" : "连接提前关闭", async () => {
+      let closedAfterCompletion = false;
+      const f = await fixture(
+        {},
+        openRouterJsonRequest(async (_url, init) => {
+          assert.equal(
+            new Headers(init.headers).get("Accept"),
+            "text/event-stream",
+          );
+          assert.deepEqual(JSON.parse(String(init.body)).stream_options, {
+            include_usage: true,
+          });
+          const frames = complete ? [...prefix, "data: [DONE]"] : prefix;
+          const bytes = new TextEncoder().encode(
+            frames.join("\r\n\r\n") + "\r\n\r\n",
+          );
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let i = 0; i < bytes.length; i += 23)
+                controller.enqueue(bytes.subarray(i, i + 23));
+              if (!complete) controller.close();
+            },
+            cancel() {
+              closedAfterCompletion = true;
+            },
+          });
+          return new Response(stream, {
+            headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+          });
+        }),
+      );
+      try {
+        const result = f.ai.resourceExport(
+          "wechat_article_copy",
+          article,
+          "改写",
+          {},
+          [],
+          { stream: true },
+        );
+        if (complete) {
+          assert.deepEqual(await result, value);
+          assert.equal(closedAfterCompletion, true);
+        } else await assert.rejects(result, { code: "AI_REQUEST_INTERRUPTED" });
+        const call = f.db.get<{ status: string; confirmed_micros: number | null }>(
+          "SELECT status,confirmed_micros FROM api_calls",
+        )!;
+        assert.equal(call.status, complete ? "success" : "uncertain");
+        assert.equal(call.confirmed_micros, complete ? 2_000 : null);
+        assert.equal(f.requests(), 1);
+      } finally {
+        f.db.close();
+      }
+    });
   }
 });
 

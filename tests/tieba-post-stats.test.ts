@@ -167,6 +167,21 @@ test("网盘链接按现有分享解析白名单，域名提及/假host/外部�
     ["https://drive.uc.cn/s/abc"],
   );
 });
+
+test("贴吧官方 checkurl 可从正文和 href 识别网盘分享，外站包装不作线索", () => {
+  const direct = "https://pan.quark.cn/s/fixture";
+  const wrap = (destination: string, origin = "https://tieba.baidu.com", path = "/mo/q/checkurl") =>
+    `${origin}${path}?url=${encodeURIComponent(destination)}&urlrefer=fixture`;
+  assert.deepEqual(tiebaBodyDriveLinks("网页链接", [wrap(direct), direct]), [direct]);
+  assert.deepEqual(tiebaBodyDriveLinks(`分享 ${wrap(direct)}`), [direct]);
+  assert.deepEqual(tiebaBodyDriveLinks("网页链接", [
+    wrap(direct, "https://tieba.baidu.com.example.test"),
+    wrap(direct, "https://tieba.baidu.com", "/other"),
+    wrap("https://example.test/s/fixture"),
+    wrap("https://person@pan.quark.cn/s/fixture"),
+    wrap("javascript:alert(1)"),
+  ]), []);
+});
 test("本地快照不访问官网；首次建立基线保持未知，第二次真实差值，下降不编负增长", async () => {
   const f = await fixture();
   try {

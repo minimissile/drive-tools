@@ -40,6 +40,14 @@ export async function runPublish(
   );
   if (!pendingIds.length) return;
   const identity = await ctx.identity(input.accountId);
+  if (
+    typeof run.config.publisherUid === "string" &&
+    identity.uid !== run.config.publisherUid
+  )
+    throw new AppError(
+      "ACCOUNT_UID_MISMATCH",
+      "当前登录身份与原发布账号不一致，请登录原账号后继续。",
+    );
   signal.throwIfAborted();
   const rights = await ctx.client.publishingRights(input.accountId);
   if (rights.uid && rights.uid !== identity.uid)
@@ -70,6 +78,7 @@ export async function runPublish(
     const sources = ids.map((sourceId) => ctx.store.item(sourceId));
     // Build before marking anything as sent; local workbook errors cannot be uncertain submissions.
     const bytes = publicationWorkbook(sources);
+    ctx.assertPublicationIdentity?.();
     const batchId = id("upload");
     let items: OperationItem[] = [];
     ctx.repo.db.transaction(() => {

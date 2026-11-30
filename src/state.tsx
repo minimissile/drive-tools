@@ -44,6 +44,7 @@ export type Page =
   | "distribution"
   | "workbench"
   | "baidu-discovery"
+  | "telegram-resources"
   | "zhidao-mine"
   | "zhidao-collect"
   | "zhidao-qa"
@@ -187,6 +188,7 @@ const pages: Page[] = [
   "distribution",
   "workbench",
   "baidu-discovery",
+  "telegram-resources",
   "zhidao-mine",
   "zhidao-collect",
   "zhidao-qa",

@@ -8,6 +8,8 @@ import type {
 import type { JsonObject, OwnShare, ShareCreatedHandler } from "./provider";
 import { membershipExpiry } from "./membership";
 import { AppError } from "../errors";
+import { parseShare } from "../links";
+import { cmccAutofillUrl } from "../../shared/share-link-text";
 import { newShareRequest, validateShareOptions } from "./share-options";
 import type { ShareCreationOptions } from "../../shared/share-options";
 
@@ -45,6 +47,15 @@ type Request = (
   data: JsonObject,
   write?: boolean,
 ) => Promise<JsonObject>;
+const archiveTransferNodeLimit = 1000;
+
+function shareNodeCount(data: JsonObject) {
+  const count = Number(data.nodNum);
+  if (data.nodNum == null || !Number.isSafeInteger(count) || count < 0)
+    throw new AppError("INCOMPLETE_LIST", "移动云盘分享未返回有效的项目数。");
+  return count;
+}
+
 function validText(value: unknown, label: string) {
   if (
     typeof value !== "string" ||
@@ -97,18 +108,24 @@ export class CmccShares {
         "SHARE_EXPIRED",
         "移动云盘分享不存在、已失效或未返回完整信息。",
       );
-    return { row: rows[0], needPassword: Number(data.isPasswd) === 1 };
+    const row = rows[0];
+    const hasPassword = row.passwd != null && String(row.passwd).trim() !== "";
+    const encryption = String(row.encrypt);
+    // The general response can echo isPasswd=1 even for a public, unencrypted share.
+    const explicitlyPublic = encryption === "0" && !hasPassword;
+    const needPassword =
+      !explicitlyPublic &&
+      (hasPassword || encryption === "1" || Number(data.isPasswd) === 1);
+    return { row, needPassword };
   }
-  async inspect(
+  private async readPage(
     account: Account,
     source: ShareInput,
-    parentId = "0",
-    page = 1,
-  ): Promise<ShareInspection> {
-    if (!Number.isInteger(page) || page < 1 || page > 100)
-      throw new AppError("INVALID_PAGE", "分享页码无效。");
+    parentId: string,
+    page: number,
+  ) {
     const c = await this.context(account);
-    const data = await this.request(account, "/IOutLink/getOutLinkInfoV6", {
+    return this.request(account, "/IOutLink/getOutLinkInfoV6", {
       getOutLinkInfoReq: {
         account: c.account,
         linkID: source.shareKey,
@@ -122,6 +139,16 @@ export class CmccShares {
       },
       commonAccountInfo: { account: c.account, accountType: 1 },
     });
+  }
+  async inspect(
+    account: Account,
+    source: ShareInput,
+    parentId = "0",
+    page = 1,
+  ): Promise<ShareInspection> {
+    if (!Number.isInteger(page) || page < 1 || page > 100)
+      throw new AppError("INVALID_PAGE", "分享页码无效。");
+    const data = await this.readPage(account, source, parentId, page);
     const rows: RemoteFile[] = [];
     for (const [field, isDirectory] of [
       ["caLst", true],
@@ -147,11 +174,8 @@ export class CmccShares {
         rows.push({ id, path: id, name, isDirectory, size, parentId });
       }
     }
-    const total = Number(data.nodNum);
+    const total = shareNodeCount(data);
     if (
-      data.nodNum == null ||
-      !Number.isSafeInteger(total) ||
-      total < 0 ||
       (total < (page - 1) * 200 + rows.length && rows.length > 0) ||
       new Set(rows.map((f) => f.id)).size !== rows.length ||
       (!rows.length && (page - 1) * 200 < total)
@@ -168,6 +192,26 @@ export class CmccShares {
       parentId,
       page,
     };
+  }
+  async assertArchiveTransferSize(
+    account: Account,
+    source: ShareInput,
+    selected: RemoteFile[],
+  ) {
+    // Telegram submits the entire share root. A folder itself also consumes a
+    // transfer entry, and a folder page may report its descendants in nodNum.
+    let nodes = selected.length;
+    for (const file of selected) {
+      if (nodes > archiveTransferNodeLimit) break;
+      if (!file.isDirectory) continue;
+      const data = await this.readPage(account, source, file.id, 1);
+      nodes += shareNodeCount(data);
+    }
+    if (nodes > archiveTransferNodeLimit)
+      throw new AppError(
+        "ARCHIVE_TRANSFER_BATCH_REQUIRED",
+        `原分享至少有 ${nodes} 项，超过自动转存单次 ${archiveTransferNodeLimit} 项的范围。已保留采集记录，等待分批处理。`,
+      );
   }
   async transfer(
     account: Account,
@@ -259,6 +303,52 @@ export class CmccShares {
       code,
     };
   }
+  private returnedCode(row: JsonObject, id: string) {
+    if (typeof row.linkUrl === "string") {
+      try {
+        const source = parseShare(row.linkUrl);
+        if (source.provider === "cmcc" && source.shareKey === id && source.code)
+          return source.code;
+      } catch {
+        // Older responses can provide the code separately from the link.
+      }
+    }
+    return String(row.passwd ?? "").trim();
+  }
+  async readCreated(
+    account: Account,
+    id: string,
+    code = "",
+  ): Promise<OwnShare | null> {
+    const { uid } = await this.context(account);
+    const source = this.source(id, code);
+    const { row, needPassword } = await this.general(account, source);
+    if (String(row.ownerUserId) !== uid) return null;
+    const resolvedCode = code || this.returnedCode(row, id);
+    if (needPassword && !cmccAutofillUrl(source.url, resolvedCode)) return null;
+    return {
+      id,
+      url: source.url,
+      code: resolvedCode,
+      ownerUid: uid,
+      expiresAt: expiry(row.expireTime),
+    };
+  }
+  async verifyCreated(
+    account: Account,
+    id: string,
+    files: RemoteFile[],
+    options: ShareCreationOptions,
+    code = "",
+  ) {
+    validateShareOptions("cmcc", options);
+    const share = await this.readCreated(account, id, code);
+    return (
+      !!share &&
+      share.expiresAt === null &&
+      this.matchesShareFiles(account, this.source(id, share.code), files)
+    );
+  }
   async verify(
     account: Account,
     shareId: string,
@@ -268,7 +358,15 @@ export class CmccShares {
     const c = await this.context(account),
       source = this.source(shareId, code),
       g = await this.general(account, source);
-    if (String(g.row.ownerUserId) !== c.uid) return false;
+    if (String(g.row.ownerUserId) !== c.uid || (g.needPassword && !code))
+      return false;
+    return this.matchesShareFiles(account, source, files);
+  }
+  private async matchesShareFiles(
+    account: Account,
+    source: ShareInput,
+    files: RemoteFile[],
+  ) {
     const actual: RemoteFile[] = [];
     for (let page = 1; page <= 100; page++) {
       const part = await this.inspect(account, source, "0", page);
@@ -309,6 +407,7 @@ export class CmccShares {
             userDomainId: c.uid,
             subLinkType: 0,
             encrypt: 1,
+            passwdAutoFill: 1,
             coIDLst: {
               item: files.filter((f) => !f.isDirectory).map((f) => f.id),
             },
@@ -331,22 +430,31 @@ export class CmccShares {
     );
     const row = (data.getOutLinkResSet ??
       data.getOutLinkRes?.getOutLinkResSet)?.[0];
-    const id = validText(row?.linkID, "本人分享ID"),
-      code = String(row.passwd ?? "");
-    await onCreated?.({ id, url: this.source(id).url, code, ownerUid: c.uid });
-    if (!(await this.verify(account, id, files, code)))
+    const id = validText(row?.linkID, "本人分享ID");
+    const source = this.source(id, this.returnedCode(row, id));
+    if (!cmccAutofillUrl(source.url, source.code)) source.code = "";
+    const share = { id, url: source.url, code: source.code, ownerUid: c.uid };
+    await onCreated?.(share);
+    const g = await this.general(account, source);
+    source.code ||= this.returnedCode(g.row, id);
+    if (!cmccAutofillUrl(source.url, source.code))
+      throw new AppError(
+        "SHARE_UNVERIFIED",
+        "移动云盘已返回分享，但未返回可自动填充的提取码，请在官网核对本次建链结果。",
+        true,
+      );
+    if (String(g.row.ownerUserId) !== c.uid ||
+        !(await this.matchesShareFiles(account, source, files)))
       throw new AppError(
         "OWNERSHIP_UNCONFIRMED",
         "移动云盘已响应分享，归属与文件未核验通过，未重复创建。",
         true,
       );
-    const g = await this.general(account, this.source(id, code));
     return {
-      id,
-      url: this.source(id).url,
-      code,
-      ownerUid: c.uid,
+      ...share,
+      code: source.code,
       expiresAt: expiry(g.row.expireTime),
+      manifestVerified: true,
     };
   }
   async find(account: Account, files: RemoteFile[]): Promise<OwnShare | null> {
@@ -376,12 +484,12 @@ export class CmccShares {
           "移动云盘本人分享历史未完整返回。",
         );
       if (list.outLinks == null && Number(list.count) === 0) return null;
-      if (!list.outLinks?.length && Number(list.count) > page * 100)
+      if (!list.outLinks || (!list.outLinks.length && Number(list.count) > page * 100))
         throw new AppError("INCOMPLETE_LIST", "移动云盘分享历史分页缺失。");
       for (const row of list.outLinks) {
         if (Number(row.isOutLinkInvalid) !== 0) continue;
         const id = validText(row.linkID, "分享ID"),
-          code = String(row.passwd ?? "");
+          code = this.returnedCode(row, id);
         if (await this.verify(account, id, files, code))
           return {
             id,

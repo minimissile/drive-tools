@@ -1,20 +1,15 @@
 import { parseShare } from "../links";
+import { tiebaOutboundUrl } from "../tieba/outbound-link";
 
 /** Parse the body's actual text/href values; a hostname mention alone is not a share. */
 export function tiebaBodyDriveLinks(body: string, hrefs: string[] = []) {
-  const urls: string[] = body.match(/https?:\/\/[^\s<>"'，。；）)]+/giu) ?? [];
-  for (const href of hrefs) {
-    try {
-      const parsed = new URL(href);
-      if (["http:", "https:"].includes(parsed.protocol)) urls.push(parsed.href);
-    } catch {
-      /* Relative and script links are not direct cloud shares. */
-    }
-  }
+  const urls = [...(body.match(/https?:\/\/[^\s<>"'，。；）)]+/giu) ?? []), ...hrefs];
   const result = new Set<string>();
   for (const url of urls) {
+    const target = tiebaOutboundUrl(url);
+    if (!target) continue;
     try {
-      result.add(parseShare(url).url);
+      result.add(parseShare(target).url);
     } catch {
       // A foreign or malformed link is never evidence of an eligible resource post.
     }

@@ -2,9 +2,9 @@ import { Select } from "../ui/Select";
 import { Tabs, TabList } from "../ui/Tabs";
 import { TaskSection } from "../tasks/TaskSection";
 import { taskGroup, type TaskFilter } from "../tasks/task-state";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useTaskFocus } from "../tasks/TaskFocus";
-import { FileText, LogIn, RefreshCw, Square } from "lucide-react";
+import { ChevronDown, FileText, LogIn, Pencil, RefreshCw, Square } from "lucide-react";
 import {
   useAppActions,
   useAppActivity,
@@ -16,76 +16,92 @@ import { CreateShare } from "../resources/CreateShareDialog";
 import { accountLabel, stageName } from "../resources/labels";
 import { formatTime } from "../lib/format";
 import type { Job } from "../../shared/types";
+import { abandonedTransferCheckpoint, canDiscardTransfer, telegramSkippedCheckpoint } from "../../shared/transfer-recovery";
+import { Dialog } from "../ui/Dialog";
+import { Pagination } from "../ui/Pagination";
+
+const pageSize = 20;
+const taskTabs = [
+  ["active", "进行中"],
+  ["attention", "需要处理"],
+  ["needs_batch", "待分批"],
+  ["completed", "已完成"],
+  ["all", "全部任务"],
+] as const;
+const taskOrder = { active: 0, attention: 1, needs_batch: 2, completed: 3, cancelled: 4 };
+const groupOf = (job: Job) => taskGroup(job.stage, job.errorCode);
+
 export default function Tasks() {
   const { data } = useAppData(),
-    { navigate } = useAppNavigation(),
+    { navigate, edit } = useAppNavigation(),
     { command } = useAppActions(),
     { busy } = useAppActivity(),
     [logs, setLogs] = useState<string | null>(null),
+    [abandoning, setAbandoning] = useState<Job | null>(null),
     [accountFilter, setAccountFilter] = useState("all");
+  const [page, setPage] = useState(1);
   const [filter, setFilter] = useState<TaskFilter>(() =>
-    data!.jobs.some((j) => taskGroup(j.stage) === "attention")
-      ? "attention"
-      : "all",
+    taskTabs.find(([group]) => data!.jobs.some((job) => groupOf(job) === group))?.[0] ?? "all",
+  );
+  const sortedJobs = useMemo(
+    () => data!.jobs.filter((job) => job.checkpoint !== telegramSkippedCheckpoint)
+      .sort((a, b) => taskOrder[groupOf(a)] - taskOrder[groupOf(b)]),
+    [data!.jobs],
   );
   const { focus } = useTaskFocus();
+  const accountJobs = useMemo(
+    () => sortedJobs.filter((j) => accountFilter === "all" || j.accountId === accountFilter),
+    [accountFilter, sortedJobs],
+  );
+  const filtered = useMemo(
+    () => accountJobs.filter((job) => filter === "all" || groupOf(job) === filter),
+    [accountJobs, filter],
+    );
   useEffect(() => {
     if (focus?.kind !== "job") return;
-    setFilter("all");
-    setAccountFilter("all");
+    let index = filtered.findIndex((job) => job.id === focus.id);
+    if (index < 0) {
+      index = sortedJobs.findIndex((job) => job.id === focus.id);
+      if (index < 0) return;
+      setFilter("all");
+      setAccountFilter("all");
+    }
+    setPage(Math.floor(index / pageSize) + 1);
     setLogs(focus.id);
-  }, [focus]);
-  const accountJobs = data!.jobs.filter(
-    (j) => accountFilter === "all" || j.accountId === accountFilter,
-  );
-  const jobs = accountJobs
-    .filter((j) => filter === "all" || taskGroup(j.stage) === filter)
-    .sort(
-      (a, b) =>
-        (taskGroup(a.stage) === "attention"
-          ? 0
-          : taskGroup(a.stage) === "active"
-            ? 1
-            : 2) -
-        (taskGroup(b.stage) === "attention"
-          ? 0
-          : taskGroup(b.stage) === "active"
-            ? 1
-            : 2),
-    );
+  }, [focus, filtered, sortedJobs]);
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(filtered.length / pageSize)));
+  const jobs = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   return (
     <>
-      <Header
-        title="转存有进度，失败有去向。"
-        description="转存、核验、本人分享与本地归档分步记录；恢复任务先核对远端结果。"
-      />
+      <Header title="转存任务" />
       <div className="toolbar">
         <Select
           aria-label="任务账号筛选"
           value={accountFilter}
-          onValueChange={(nextValue) => setAccountFilter(nextValue)}
+          onValueChange={(nextValue) => {
+            setAccountFilter(nextValue);
+            setPage(1);
+          }}
           items={[
             { value: "all", label: "全部账号任务" },
             ...data!.accounts.map((a) => ({ value: a.id, label: a.alias })),
           ]}
         />
-        <small>按账号串行执行，切换工作账号不会改变这里的任务归属。</small>
+        <Button size="compact" quiet onClick={() => navigate("telegram-resources")}>
+          查看电报采集队列
+        </Button>
       </div>
-      <Tabs<TaskFilter> value={filter} onChange={setFilter}>
+      <Tabs<TaskFilter> value={filter} onChange={(next) => {
+        setFilter(next);
+        setPage(1);
+      }}>
         <TabList
           label="任务状态"
-          items={(
-            [
-              ["attention", "需要处理"],
-              ["active", "进行中"],
-              ["completed", "已完成"],
-              ["all", "全部任务"],
-            ] as const
-          ).map(
+          items={taskTabs.map(
             ([id, label]) =>
               [
                 id,
-                `${label} ${accountJobs.filter((j) => id === "all" || taskGroup(j.stage) === id).length}`,
+                `${label} ${accountJobs.filter((job) => id === "all" || groupOf(job) === id).length}`,
               ] as const,
           )}
         />
@@ -94,10 +110,19 @@ export default function Tasks() {
         jobs.map((job) => {
           if (job.kind !== "transfer")
             return <OperationTask key={job.id} job={job} />;
-          const copy = data!.resources
-            .flatMap((r) => r.copies)
-            .find((c) => c.id === job.copyId);
+          const resource = data!.resources.find((r) => r.id === job.resourceId);
+          const copy = resource?.copies.find((c) => c.id === job.copyId);
+          const abandoned = job.checkpoint === abandonedTransferCheckpoint;
+          const canAbandon = !!copy && !copy.source &&
+            resource?.sourceKind === "share" && resource.copies.length === 1 &&
+            data!.jobs.find((j) => j.copyId === job.copyId && j.kind === "transfer")?.id === job.id &&
+            canDiscardTransfer(job, copy);
           const finished = job.stage === "completed";
+          const batchRequired = groupOf(job) === "needs_batch";
+          const collapsed = job.stage === "failed" || job.stage === "needs_review";
+          const statusText = abandoned
+            ? "已放弃转存"
+            : batchRequired ? "待分批" : stageName(job.stage);
           const paused = [
             "failed",
             "needs_review",
@@ -130,24 +155,37 @@ export default function Tasks() {
               )[job.checkpoint] ??
               0);
           return (
-            <TaskSection key={job.id} job={job}>
+            <TaskSection
+              key={job.id}
+              job={job}
+              summary={collapsed ? (
+                <summary>
+                  <div className="task-summary-content">
+                    <strong>{job.title}</strong>
+                    {job.error ? <small>{job.error}</small> : null}
+                  </div>
+                  <Status kind="warning">{statusText}</Status>
+                  <ChevronDown size={15} aria-hidden="true" />
+                </summary>
+              ) : undefined}
+            >
               <Panel className="task-panel">
                 <div className="task-header">
                   <div>
-                    <h3>{job.title}</h3>
+                    {!collapsed ? <h3>{job.title}</h3> : null}
                     <p>
                       {accountLabel(data!.accounts, job.accountId)}
-                      <span className="tag">目标账号已锁定</span>
+                      <span className="tag">{abandoned ? "原转存账号" : "目标账号已锁定"}</span>
                     </p>
-                    <small>{copy?.directory}</small>
+                    {!abandoned ? <small>{copy?.directory}</small> : null}
                   </div>
-                  <Status
+                  {!collapsed && <Status
                     kind={finished ? "good" : paused ? "warning" : "normal"}
                   >
-                    {stageName(job.stage)}
-                  </Status>
+                    {statusText}
+                  </Status>}
                 </div>
-                <div className="task-stages">
+                {!abandoned ? <div className="task-stages">
                   {["预检", "转存", "核验文件", "本人分享", "本地归档"].map(
                     (x, i) => (
                       <span
@@ -165,8 +203,8 @@ export default function Tasks() {
                       </span>
                     ),
                   )}
-                </div>
-                {job.error ? <Notice warning>{job.error}</Notice> : null}
+                </div> : null}
+                {job.error && !collapsed ? <Notice warning>{job.error}</Notice> : null}
                 <div className="row task-actions">
                   {job.stage === "waiting_login" ? (
                     <>
@@ -193,7 +231,7 @@ export default function Tasks() {
                         核验并恢复
                       </Button>
                     </>
-                  ) : paused ? (
+                  ) : paused && !abandoned && !batchRequired ? (
                     <Button
                       primary
                       disabled={busy > 0}
@@ -209,7 +247,7 @@ export default function Tasks() {
                       核对并恢复
                     </Button>
                   ) : null}
-                  {!finished && job.stage !== "cancelled" ? (
+                  {!finished && job.stage !== "cancelled" && !batchRequired ? (
                     <Button
                       disabled={busy > 0}
                       onClick={() =>
@@ -231,7 +269,17 @@ export default function Tasks() {
                     <FileText size={14} />
                     {logs === job.id ? "收起日志" : "查看日志"}
                   </Button>
-                  {paused && copy ? <CreateShare copy={copy} /> : null}
+                  {paused && !abandoned && !batchRequired && copy ? <CreateShare copy={copy} /> : null}
+                  {canAbandon ? (
+                    <Button disabled={busy > 0} onClick={() => setAbandoning(job)}>
+                      <Pencil size={14} />
+                      放弃转存并修改
+                    </Button>
+                  ) : paused && copy ? (
+                    <Button quiet onClick={() => edit(job.resourceId, job.copyId)}>
+                      修改资源资料
+                    </Button>
+                  ) : null}
                   <Button quiet onClick={() => navigate("library")}>
                     资源库
                   </Button>
@@ -266,6 +314,7 @@ export default function Tasks() {
                 onClick={() => {
                   setAccountFilter("all");
                   setFilter("all");
+                  setPage(1);
                 }}
               >
                 查看全部任务
@@ -277,9 +326,36 @@ export default function Tasks() {
             )
           }
         >
-          开始转存后，账号、阶段与处理日志都会保存在本地。
+          {filter === "active" && data!.jobs.length
+            ? "电报采集中的待转存条目会按账号依次进入此处。"
+            : "开始转存后，这里会显示任务阶段与处理日志。"}
         </Empty>
       )}
+      {filtered.length > pageSize && (
+        <Pagination label="转存任务分页" page={currentPage} pageSize={pageSize}
+          total={filtered.length} onPageChange={setPage} />
+      )}
+      {abandoning ? (
+        <Dialog
+          title="放弃这次转存？"
+          busy={busy > 0}
+          onClose={() => setAbandoning(null)}
+          footer={
+            <>
+              <Button disabled={busy > 0} onClick={() => setAbandoning(null)}>取消</Button>
+              <Button primary disabled={busy > 0} onClick={async () => {
+                const result = await command("job.abandonTransfer", { id: abandoning.id, confirmed: true });
+                if (result) {
+                  setAbandoning(null);
+                  edit(result.resourceId, result.copyId);
+                }
+              }}>放弃并修改</Button>
+            </>
+          }
+        >
+          <p>盘序会结束这次转存任务，已发出的网盘请求仍可能完成。资源资料会保留，返回录入后可重新选择目标账号和目录。</p>
+        </Dialog>
+      ) : null}
     </>
   );
 }

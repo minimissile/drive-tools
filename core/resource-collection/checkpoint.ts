@@ -15,11 +15,19 @@ const pageSchema = z.object({
     )
     .max(100),
   hasMore: z.boolean(),
+  receipt: z
+    .object({
+      credits: z.number().nonnegative().optional(),
+      requestId: z.string().optional(),
+    })
+    .optional(),
 });
 const checkpointSchema = z.object({
   index: z.number().int().nonnegative(),
   pansoo: pageSchema.optional(),
   haisou: pageSchema.optional(),
+  melost: pageSchema.optional(),
+  haisouApi: pageSchema.optional(),
 });
 
 export interface CollectionSearchClient {
@@ -27,7 +35,11 @@ export interface CollectionSearchClient {
     keyword: string,
     page: number,
     signal: AbortSignal,
-  ): Promise<{ rows: CollectionCandidate[]; hasMore: boolean }>;
+  ): Promise<{
+    rows: CollectionCandidate[];
+    hasMore: boolean;
+    receipt?: { credits?: number; requestId?: string };
+  }>;
 }
 export type CollectionPageCheckpoint = z.infer<typeof checkpointSchema>;
 export function collectionPageCheckpoint(

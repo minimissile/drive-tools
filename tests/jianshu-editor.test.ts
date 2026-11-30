@@ -11,6 +11,10 @@ import {
   type JianshuEditorDriver,
 } from "../core/jianshu/editor";
 import type { JianshuFillCheckpoint, JianshuPayload } from "../shared/jianshu";
+import {
+  jianshuArticleHtml,
+  jianshuRichFormat,
+} from "../shared/jianshu-markup";
 
 const noteUrl =
   "https://www.jianshu.com/writer#/notebooks/57443510/notes/146614893";
@@ -21,6 +25,8 @@ const normalize = (value: string) =>
   value.normalize("NFKC").replace(/[\s\u200b-\u200d\ufeff]+/g, "");
 const hash = (value: string) =>
   createHash("sha256").update(normalize(value)).digest("hex");
+const hashFormat = (value: string) =>
+  createHash("sha256").update(value).digest("hex");
 const image = {
   sha256: "a".repeat(64),
   file: "a".repeat(64) + ".png",
@@ -45,6 +51,8 @@ type Observation = {
   title: string;
   text: string;
   expectedText: string;
+  formatSignature?: string;
+  expectedFormatSignature?: string;
   images: { url: string; name: string; loaded: boolean }[];
   saved: boolean;
   uploadOpen: boolean;
@@ -53,8 +61,11 @@ type Command = {
   action: string;
   title?: string;
   html?: string;
+  plainText?: string;
+  checkFormat?: boolean;
   name?: string;
   expectedText?: string;
+  expectedFormatSignature?: string;
   expectedRemoteImages?: string[];
 };
 
@@ -69,9 +80,11 @@ function editorDriver(
     lostUpload: false,
     ambiguousUpload: false,
     ignoreSave: false,
+    ignoreSaveFormat: false,
     server: {
       title: checkpoint ? article.title : "2026-11-24",
       text: checkpoint ? normalize(article.text) : "",
+      formatSignature: undefined as string | undefined,
       images: [] as string[],
     },
     observation: {
@@ -114,11 +127,15 @@ function editorDriver(
         return (normalize(state.server.title) ===
           normalize(input.title ?? "") &&
           state.server.text === input.expectedText &&
+          (input.expectedFormatSignature === undefined ||
+            state.server.formatSignature === input.expectedFormatSignature) &&
           JSON.stringify(state.server.images) ===
             JSON.stringify(input.expectedRemoteImages ?? [])) as T;
       } else if (input.action === "write") {
         state.observation.title = input.title!;
-        state.observation.text = normalize(article.text);
+        state.observation.text = state.observation.expectedText;
+        state.observation.formatSignature =
+          state.observation.expectedFormatSignature;
         state.observation.saved = false;
       } else if (input.action === "image") {
         state.observation.uploadOpen = true;
@@ -141,6 +158,8 @@ function editorDriver(
         if (!state.ignoreSave) {
           state.server.title = state.observation.title;
           state.server.text = state.observation.text;
+          if (!state.ignoreSaveFormat)
+            state.server.formatSignature = state.observation.formatSignature;
           state.server.images = state.observation.images.map(
             (item) => item.url,
           );
@@ -645,6 +664,131 @@ test("官网手动改过正文时拒绝自动覆盖，连图片上传和保存�
   assert.deepEqual(f.state.events, []);
 });
 
+test("已核对排版的草稿发现同文字格式变更时拒绝覆盖", async () => {
+  const article = { ...payload(), format: jianshuRichFormat };
+  const checkpoint = {
+    editorUrl: noteUrl,
+    titleHash: hash(article.title),
+    textHash: hash(article.text),
+    formatHash: hashFormat('[["p",0,20]]'),
+  };
+  Object.assign(article, { editorUrl: noteUrl, fillCheckpoint: checkpoint });
+  const f = editorDriver(article, checkpoint);
+  f.state.observation.expectedFormatSignature = '[["bold",0,4],["p",0,20]]';
+  f.state.observation.formatSignature = '[["p",0,20],["italic",5,10]]';
+  await assert.rejects(fillJianshuEditor(f.driver, article), /手动修改/);
+  assert.deepEqual(f.state.events, []);
+});
+
+test("旧草稿可按原文字检查点重新排版，保留原配图并核对新版格式", async () => {
+  const resourceUrl = "https://pan.baidu.com/s/1example";
+  const redirectUrl = "https://example.com/go/guide";
+  const text = `## 练习指南\n按顺序练习。\n\n## 资料获取\n直达链接：${redirectUrl}\n网盘链接：${resourceUrl}`;
+  const richText =
+    "练习指南\n按顺序练习。\n\n资料获取\n直达链接：打开资源页面\n网盘链接：打开百度网盘";
+  const article = {
+    ...payload(),
+    text,
+    html: jianshuArticleHtml(text),
+    format: jianshuRichFormat,
+    images: [image],
+    resourceUrl,
+    redirectUrl,
+  };
+  const legacyBody = article.title + text;
+  const legacyFormat = '[["heading",0,6],["p",6,30]]';
+  const richFormat = '[["p",0,4],["bold",0,4],["p",4,10],["blockquote",10,18]]';
+  const checkpoint: JianshuFillCheckpoint = {
+    editorUrl: noteUrl,
+    titleHash: hash(article.title),
+    textHash: hash(legacyBody),
+    uploadedImages: 1,
+    totalImages: 1,
+    uploadedImageRefs: [{ sha256: image.sha256, url: remoteImage }],
+  };
+  Object.assign(article, { editorUrl: noteUrl, fillCheckpoint: checkpoint });
+  const f = editorDriver(article, checkpoint);
+  f.state.observation.text = f.state.server.text = normalize(legacyBody);
+  f.state.observation.expectedText = normalize(richText);
+  f.state.observation.formatSignature = f.state.server.formatSignature =
+    legacyFormat;
+  f.state.observation.expectedFormatSignature = richFormat;
+  f.state.observation.images = [{ url: remoteImage, name: "", loaded: true }];
+  f.state.server.images = [remoteImage];
+  const checkpoints: JianshuFillCheckpoint[] = [];
+  const result = await fillJianshuEditor(
+    f.driver,
+    article,
+    async (value) => {
+      checkpoints.push(value);
+    },
+    async () => Buffer.from("local image"),
+  );
+  assert.equal(result.filled, true);
+  assert.equal(result.editorUrl, noteUrl);
+  assert.ok(
+    !f.state.events.some((event) =>
+      ["create", "image", "upload"].includes(event),
+    ),
+  );
+  const writes = f.state.commands.filter(({ action }) => action === "write");
+  assert.equal(writes.length, 1);
+  const expected = f.state.commands.find(
+    ({ action }) => action === "read",
+  )!.html;
+  assert.match(expected ?? "", /直达链接：<a[^>]*>打开资源页面<\/a>/);
+  assert.match(expected ?? "", /网盘链接：<a[^>]*>打开百度网盘<\/a>/);
+  assert.doesNotMatch(expected ?? "", /<blockquote>/);
+  assert.ok(writes[0].html?.startsWith(expected ?? ""));
+  assert.equal(
+    f.state.commands.findLast(({ action }) => action === "verify")?.html,
+    expected,
+  );
+  assert.match(writes[0].plainText ?? "", /练习指南\n+按顺序练习。/);
+  assert.doesNotMatch(writes[0].plainText ?? "", /\*\*|##|https:/);
+  assert.equal(checkpoints[0].formatHash, hashFormat(legacyFormat));
+  assert.equal(checkpoints.at(-1)?.formatHash, hashFormat(richFormat));
+  assert.deepEqual(
+    checkpoints.at(-1)?.uploadedImageRefs,
+    checkpoint.uploadedImageRefs,
+  );
+
+  Object.assign(article, { fillCheckpoint: checkpoints.at(-1) });
+  f.state.events.length = 0;
+  await fillJianshuEditor(f.driver, article, undefined, async () =>
+    Buffer.from("local image"),
+  );
+  assert.deepEqual(f.state.events, ["verify", "verify"]);
+});
+
+test("同文字的新格式需要写入，服务器丢失格式时不标为已填妥", async () => {
+  const article = { ...payload(), format: jianshuRichFormat };
+  const legacyFormat = '[["p",0,20]]';
+  const checkpoint = {
+    editorUrl: noteUrl,
+    titleHash: hash(article.title),
+    textHash: hash(article.text),
+  };
+  Object.assign(article, { editorUrl: noteUrl, fillCheckpoint: checkpoint });
+  const f = editorDriver(article, checkpoint);
+  f.state.observation.formatSignature = f.state.server.formatSignature =
+    legacyFormat;
+  f.state.observation.expectedFormatSignature = '[["bold",0,4],["p",0,20]]';
+  f.state.ignoreSaveFormat = true;
+  const checkpoints: JianshuFillCheckpoint[] = [];
+  await assert.rejects(
+    fillJianshuEditor(f.driver, article, async (value) => {
+      checkpoints.push(value);
+    }),
+    /保存结果尚未核实/,
+  );
+  assert.equal(f.state.events.filter((event) => event === "write").length, 1);
+  assert.ok(
+    checkpoints.length && checkpoints.every((item) => item.filled === false),
+  );
+  assert.equal(checkpoints.at(-1)?.formatHash, hashFormat(legacyFormat));
+});
+
 test("官网手动清空曾保存的正文，也不能被自动填回旧稿", async () => {
   const article = payload();
   const checkpoint = {
@@ -953,7 +1097,59 @@ test("页面保存但后台仍是旧正文时不记完成，保留原hash以便�
   assert.equal(f.state.events.filter((event) => event === "create").length, 0);
 });
 
-/** A tiny DOM for the observed plain paragraphs/images, not a replacement browser. */
+/** A tiny DOM for the generated HTML fixtures, not a replacement browser. */
+type TestElement = {
+  nodeType: 1;
+  tagName: string;
+  childNodes: (TestElement | { nodeType: 3; textContent: string })[];
+  matches(selector: string): boolean;
+  hasAttribute(name: string): boolean;
+  getAttribute(name: string): string | null;
+};
+function testChildNodes(html: string) {
+  const element = (
+    tagName: string,
+    attributes: Map<string, string>,
+  ): TestElement => ({
+    nodeType: 1,
+    tagName,
+    childNodes: [],
+    matches: (selector) =>
+      selector
+        .split(",")
+        .some((part) =>
+          part[0] === "."
+            ? attributes.get("class")?.split(" ").includes(part.slice(1))
+            : part === tagName,
+        ),
+    hasAttribute: (name) => attributes.has(name),
+    getAttribute: (name) => attributes.get(name) ?? null,
+  });
+  const root = element("div", new Map());
+  const open = [root];
+  for (const [token] of html.matchAll(/<[^>]+>|[^<]+/g)) {
+    if (token.startsWith("</")) {
+      open.pop();
+      continue;
+    }
+    const parent = open.at(-1)!;
+    const tag = /^<([a-z0-9-]+)/.exec(token)?.[1];
+    if (!tag) {
+      parent.childNodes.push({ nodeType: 3, textContent: token });
+      continue;
+    }
+    const attributes = new Map(
+      [...token.matchAll(/([\w-]+)="([^"]*)"/g)].map((match) => [
+        match[1],
+        match[2],
+      ]),
+    );
+    const child = element(tag, attributes);
+    parent.childNodes.push(child);
+    if (!["br", "img", "hr"].includes(tag)) open.push(child);
+  }
+  return root.childNodes;
+}
 function htmlNode(initial: string) {
   let html = initial;
   return {
@@ -965,6 +1161,9 @@ function htmlNode(initial: string) {
     },
     get textContent() {
       return html.replace(/<[^>]*>/g, "");
+    },
+    get childNodes() {
+      return testChildNodes(html);
     },
     cloneNode() {
       return htmlNode(html);
@@ -998,6 +1197,110 @@ function htmlNode(initial: string) {
     getClientRects: () => [{}],
   };
 }
+
+test("富文本官网核对接受等价标签及简书转跳，拒绝正确文字配上错误排版", async () => {
+  const target = "https://example.com/article";
+  const wrappedTarget = `https://links.jianshu.com/go?to=${encodeURIComponent(target)}`;
+  const text =
+    "## 说明\n普通段落\n\n正文段落\n\n2. 阅读\n3. 练习\n\n- 记录\n\n---\n\n> 相关资源\n> [查看原文](https://example.com/article)";
+  const desired = jianshuArticleHtml(text);
+  const equivalent = desired
+    .replace(/<(\/?)strong>/g, "<$1b>")
+    .replace("<p>普通段落</p>", "<div>普通段落</div>")
+    .replace("<li>阅读</li>", "<li><p>阅读</p></li>")
+    .replace(target, wrappedTarget);
+  const body = htmlNode(equivalent);
+  const variants = [
+    ["站点原生标签、链接转跳和段落包装等价", equivalent, true],
+    [
+      "加粗位置改变",
+      equivalent
+        .replace("<b>说明</b>", "说明")
+        .replace("普通段落", "<b>普通段落</b>"),
+      false,
+    ],
+    ["引用区丢失", equivalent.replace(/<\/?blockquote>/g, ""), false],
+    ["列表起始编号改变", equivalent.replace('start="2"', 'start="1"'), false],
+    ["分隔线丢失", equivalent.replace("<hr>", ""), false],
+    [
+      "同名链接的目标改变",
+      equivalent.replace(wrappedTarget, "https://example.net/article"),
+      false,
+    ],
+    [
+      "两个正文段落被合并",
+      equivalent.replace(
+        "<div>普通段落</div>\n\n<p>正文段落</p>",
+        "<p>普通段落正文段落</p>",
+      ),
+      false,
+    ],
+  ] as const;
+  assert.ok(variants.every(([, markup, ok]) => ok || markup !== equivalent));
+  let saved = equivalent;
+  const environment = {
+    document: {
+      querySelector(selector: string) {
+        if (selector === "input._24i7u") return { value: "练习资料" };
+        if (selector.startsWith("#editor ")) return body;
+        if (selector.includes('data-action="publicize"'))
+          return { textContent: "发布文章" };
+        return null;
+      },
+      querySelectorAll: () => [],
+      createElement: () => htmlNode(""),
+    },
+    URL,
+    AbortSignal,
+    location: {
+      origin: "https://www.jianshu.com",
+      pathname: "/writer",
+      href: noteUrl,
+      hash: "#/notebooks/57443510/notes/146614893",
+    },
+    async fetch(path: string) {
+      return {
+        ok: true,
+        json: async () =>
+          path.endsWith("/content")
+            ? { content: saved }
+            : [
+                {
+                  id: 146614893,
+                  title: "练习资料",
+                  shared: false,
+                  schedule_publish_at: null,
+                  last_compiled_at: 0,
+                },
+              ],
+      };
+    },
+  };
+  const observed = runInNewContext(
+    jianshuEditorScript({ action: "read", html: desired, checkFormat: true }),
+    environment,
+  ) as Observation;
+  assert.equal(observed.text, observed.expectedText);
+  assert.equal(observed.formatSignature, observed.expectedFormatSignature);
+  const script = jianshuEditorScript({
+    action: "verify",
+    title: "练习资料",
+    html: desired,
+    checkFormat: true,
+    expectedText: observed.text,
+    expectedTitle: observed.title,
+    expectedFormatSignature: observed.formatSignature,
+    expectedEditorUrl: noteUrl,
+    expectedImages: [],
+    expectedRemoteImages: [],
+  });
+  for (const [name, markup, ok] of variants) {
+    saved = markup;
+    assert.equal(await runInNewContext(script, environment), ok, name);
+  }
+  body.innerHTML = variants[1][1];
+  assert.throws(() => runInNewContext(script, environment), /填写期间有修改/);
+});
 
 test("官网verify只读核实后台全文与配图，并拒绝标题错、少图、已发布和定时稿", async () => {
   const article = payload();

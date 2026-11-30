@@ -4,11 +4,9 @@ import { Repository } from "./repository";
 import { AppError } from "./errors";
 import { normalizedDirectory } from "./providers/provider";
 import { resourceImageLimit } from "../shared/resource-images";
-import {
-  defaultResourceCategories,
-  type IntakeOptions,
-} from "../shared/intake";
-const categoryKey = "intake:categories";
+import type { IntakeOptions } from "../shared/intake";
+import { defaultResourceCategories, normalizeResourceCategory } from "../shared/resource-categories";
+import { intakeCategoryKey } from "./resource-category-migration";
 const directoriesKey = (accountId: string) => `intake:directories:${accountId}`;
 export function intakeOptions(
   db: Database,
@@ -18,17 +16,7 @@ export function intakeOptions(
   const account = accountId ? repo.getAccount(accountId) : undefined;
   return {
     imageLimit: resourceImageLimit,
-    categories: [
-      ...new Set([
-        ...defaultResourceCategories,
-        ...db.setting<string[]>(categoryKey, []),
-        ...db
-          .all<{ category: string }>(
-            "SELECT DISTINCT category FROM resources WHERE category<>'' ORDER BY category",
-          )
-          .map((r) => r.category),
-      ]),
-    ],
+    categories: repo.resourceCategories(),
     directories: [
       ...new Set([
         account?.defaultDirectory || "/盘序资源",
@@ -53,14 +41,16 @@ export const intakeOptionInput = z.object({
 export function addIntakeOption(db: Database, repo: Repository, raw: unknown) {
   const input = intakeOptionInput.parse(raw);
   let value = input.value,
-    key = categoryKey;
-  if (input.kind === "category")
+    key = intakeCategoryKey;
+  if (input.kind === "category") {
     value = z
       .string()
       .max(60)
       .refine((v) => !/[\x00-\x1f\x7f]/.test(v), "分类不能包含控制字符")
       .parse(value);
-  else {
+    value = normalizeResourceCategory(value);
+    if (defaultResourceCategories.includes(value)) return { value };
+  } else {
     if (!input.accountId)
       throw new AppError("ACCOUNT_REQUIRED", "请先选择目标账号，再新增目录。");
     repo.getAccount(input.accountId);

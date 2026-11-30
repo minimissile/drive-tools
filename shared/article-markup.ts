@@ -66,7 +66,13 @@ function inline(text: string, allowImage?: (url: URL) => boolean) {
   );
 }
 /** Only app-generated markup reaches the publishing editor; source HTML is never executed. */
-export function articleHtml(body: string, allowImage?: (url: URL) => boolean) {
+export function articleHtml(
+  body: string,
+  allowImage?: (url: URL) => boolean,
+  verbatimInline?: (text: string) => boolean,
+) {
+  const renderInline = (text: string) =>
+    verbatimInline?.(text) ? escape(text) : inline(text, allowImage);
   let code = false;
   let list: "ul" | "ol" | null = null;
   const closeList = () => {
@@ -101,17 +107,17 @@ export function articleHtml(body: string, allowImage?: (url: URL) => boolean) {
                 : `<${type}>`;
             list = type;
           }
-          return `${opening}<li>${inline(ordered ? ordered[2] : unordered![1], allowImage)}</li>`;
+          return `${opening}<li>${renderInline(ordered ? ordered[2] : unordered![1])}</li>`;
         }
         const closing = closeList();
         const heading = line.match(/^(#{1,6})\s+(.+)$/);
         if (heading) {
           const level = Math.min(heading[1].length + 1, 6);
-          return `${closing}<h${level}>${inline(heading[2], allowImage)}</h${level}>`;
+          return `${closing}<h${level}>${renderInline(heading[2])}</h${level}>`;
         }
         if (/^>\s?/.test(line))
-          return `${closing}<blockquote>${inline(line.replace(/^>\s?/, ""), allowImage)}</blockquote>`;
-        return `${closing}<p>${inline(line, allowImage)}</p>`;
+          return `${closing}<blockquote>${renderInline(line.replace(/^>\s?/, ""))}</blockquote>`;
+        return `${closing}<p>${renderInline(line)}</p>`;
       })
       .join("\n") +
     closeList() +

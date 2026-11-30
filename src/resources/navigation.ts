@@ -1,4 +1,4 @@
-import { Flame, FolderSearch, FolderOpen, Search } from "lucide-react";
+import { Flame, FolderSearch, FolderOpen, Search, Send } from "lucide-react";
 
 export const discoveryEntries = [
   {
@@ -18,6 +18,12 @@ export const discoveryEntries = [
     title: "资源采集",
     description: "按关键词搜索链接，接续转存分享",
     Icon: FolderSearch,
+  },
+  {
+    page: "telegram-resources",
+    title: "电报资源采集",
+    description: "采集公开频道，自动转存到移动云盘并入库",
+    Icon: Send,
   },
 ] as const;
 export const driveFilesEntry = {

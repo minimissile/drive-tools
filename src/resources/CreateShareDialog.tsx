@@ -3,6 +3,10 @@ import { Copy, Link2 } from "lucide-react";
 import type { ResourceCopy } from "../../shared/types";
 import type { ShareCreationReceipt } from "../../shared/share-creation";
 import { shareCreationOptionsError } from "../../shared/share-options";
+import {
+  cmccAutofillUrl,
+  formatShareCopyText,
+} from "../../shared/share-link-text";
 import { copyShareStatus } from "../../shared/share-status";
 import { ipc } from "../api/client";
 import { useIpcQuery } from "../api/useIpcQuery";
@@ -40,6 +44,8 @@ export function CreateShareDialog({
   const lock = useRef(false);
   const context = options.data;
   const receipt = result ?? (!fresh ? context?.latest : null);
+  const autofillUrl =
+    receipt?.url && cmccAutofillUrl(receipt.url, receipt.code ?? "");
   const expiresInDays =
     days ?? context?.capabilities.expiryOptions[0]?.days ?? 0;
   const validation = context
@@ -178,7 +184,7 @@ export function CreateShareDialog({
               disabled={!receipt.url}
               onClick={() =>
                 void ipc("system.copyText", {
-                  text: `${receipt.url}${receipt.code ? `\n提取码：${receipt.code}` : ""}`,
+                  text: formatShareCopyText(receipt.url ?? "", receipt.code),
                 })
                   .then(() => notify("新分享链接已复制。", "success"))
                   .catch((cause: unknown) =>
@@ -278,8 +284,8 @@ export function CreateShareDialog({
               </p>
               {receipt.state === "success" && receipt.url ? (
                 <>
-                  <div className="link-box">{receipt.url}</div>
-                  {receipt.code ? (
+                  <div className="link-box">{autofillUrl || receipt.url}</div>
+                  {receipt.code && !autofillUrl ? (
                     <p>
                       提取码：<strong>{receipt.code}</strong>
                     </p>

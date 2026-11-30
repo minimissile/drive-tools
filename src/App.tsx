@@ -43,6 +43,7 @@ const Distribution = lazy(() => import("./pages/Distribution"));
 const CsdnWorkflow = lazy(() => import("./csdn/Workflow"));
 const WeiboWorkflow = lazy(() => import("./weibo/Workspace"));
 const BilibiliWorkspace = lazy(() => import("./bilibili/Workspace"));
+const TelegramResources = lazy(() => import("./pages/TelegramResources"));
 const PipixWorkflow = lazy(() => import("./pipix/Workflow"));
 const ZhihuWorkflow = lazy(() => import("./zhihu/Workflow"));
 const TiebaWorkflow = lazy(() => import("./tieba/Workflow"));
@@ -74,6 +75,7 @@ const surfaces = {
   distribution: Distribution,
   workbench: Workbench,
   "baidu-discovery": BaiduDiscovery,
+  "telegram-resources": TelegramResources,
   "zhidao-mine": KeywordMining,
   "zhidao-collect": ResourceCollection,
   "zhidao-qa": ZhidaoAnswers,

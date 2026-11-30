@@ -4,6 +4,7 @@ import type { Repository } from "./repository";
 import type { SecretStore } from "./secrets";
 import { AppError, safeMessage } from "./errors";
 import { parseShare } from "./links";
+import { assertResourceStudioAllowed } from "./resource-studio-policy";
 import { saveReturnedSharePassphrase } from "./share-passphrases";
 import {
   normalizedDirectory,
@@ -11,6 +12,8 @@ import {
   type OwnShare,
 } from "./providers/provider";
 import type { Account, RemoteFile, Resource } from "../shared/types";
+import { pendingResourceCategory } from "../shared/resource-categories";
+import { cmccAutofillUrl } from "../shared/share-link-text";
 import type { DriveShareResult } from "../shared/zhidao";
 import { DriveManagement } from "./drive-management";
 import { locateResourceParent } from "./drive-resource-location";
@@ -224,6 +227,7 @@ export class DriveFiles {
           let intent = this.intent(accountId, file.id);
           let sent = false;
           try {
+            assertResourceStudioAllowed(path.split("/"), [file]);
             if (
               intent &&
               (intent.file.name !== file.name ||
@@ -234,14 +238,14 @@ export class DriveFiles {
                 "FILES_CHANGED",
                 "文件清单已变化，请在网盘核对原分享。",
               );
-            let share: OwnShare | null = await provider.findOwnShare(account, [
-              file,
-            ]);
-            if (!share && intent?.share) {
+            let share: OwnShare | null = null;
+            if (intent?.share) {
               const code = await this.d.secrets.get(
                 `drive-share:${accountId}:${file.id}`,
               );
               share = { ...intent.share, code: code ?? "" };
+            } else if (intent) {
+              share = await provider.findOwnShare(account, [file]);
             }
             if (!share && intent)
               throw new AppError(
@@ -305,7 +309,7 @@ export class DriveFiles {
               share: { id: share.id, url: share.url, ownerUid: share.ownerUid },
               message: copyId,
             });
-            result.urls.push(share.url);
+            result.urls.push(cmccAutofillUrl(share.url, share.code) ?? share.url);
           } catch (error) {
             const current = this.intent(accountId, file.id);
             const uncertain =
@@ -381,6 +385,7 @@ export class DriveFiles {
     share: OwnShare,
     metadata?: Pick<Resource, "category" | "tags" | "coverId" | "summary">,
   ) {
+    assertResourceStudioAllowed(parent.split("/"), [file]);
     if (
       !account.uid ||
       share.ownerUid !== account.uid ||
@@ -447,7 +452,7 @@ export class DriveFiles {
           share.url,
           parseShare(share.url, share.code).shareKey,
           account.provider,
-          metadata?.category ?? "本人网盘",
+          metadata?.category || pendingResourceCategory,
           JSON.stringify(metadata?.tags ?? []),
           metadata?.summary ?? "本人网盘已有文件",
           metadata?.coverId ?? null,

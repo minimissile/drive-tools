@@ -1,5 +1,8 @@
 import { ExternalLink, Pause, Play, RefreshCw } from "lucide-react";
-import type { DistributionPlatformSummary } from "../../shared/distribution";
+import {
+  distributionRequiresManualSubmission,
+  type DistributionPlatformSummary,
+} from "../../shared/distribution";
 import { ipc } from "../api/client";
 import { Button, Notice, Panel, Status } from "../ui/primitives";
 import type { DistributionModel } from "./useDistribution";
@@ -10,6 +13,7 @@ const runNames = {
   ready: "准备就绪",
   running: "分发中",
   waiting_verification: "等待打码",
+  waiting_next_batch: "待下一批",
   pausing: "正在暂停",
   paused: "已暂停",
   blocked: "需要处理",
@@ -25,7 +29,12 @@ export function PlatformProgress({
   onReview(): void;
 }) {
   const waiting = item.run.state === "waiting_verification";
-  const websiteVerification = item.platform.manualVerification !== true;
+  const assisted = item.platform.submission === "assisted";
+  const manual = item.platform.submission === "manual";
+  const manualSubmitLabel = item.platform.manualSubmitLabel ?? "开始提交";
+  const officialForm = item.platform.submission === "official_form";
+  const websiteVerification = !distributionRequiresManualSubmission(item.platform);
+  const nextBatch = item.run.state === "waiting_next_batch";
   const running = [
     "scanning",
     "running",
@@ -35,7 +44,9 @@ export function PlatformProgress({
   const unverified = item.platform.format === "unverified";
   const needsPreparation = item.readiness?.status !== "ready";
   const canStart =
-    !needsPreparation && item.pending > 0 && !item.uncertain && !running;
+    !unverified && !needsPreparation && item.pending > 0 && !running;
+  const canResume =
+    canStart && item.run.state === "blocked" && item.uncertain > 0;
   const needsAttention =
     item.uncertain > 0 ||
     item.failed > 0 ||
@@ -43,18 +54,26 @@ export function PlatformProgress({
     unverified ||
     item.run.state === "blocked" ||
     (item.readiness && needsPreparation);
-  const message = waiting
-    ? websiteVerification
-      ? "请在官网窗口完成安全验证，官网随后会继续提交。"
-      : "请在验证码窗口输入验证码，再点击“提交本批”。"
-    : item.uncertain
-      ? `有 ${item.uncertain} 条提交结果待核对，核对后才能继续分发。`
-      : unverified
-        ? "该平台投稿要求待登录确认，暂时无法自动分发。"
-        : needsPreparation && item.readiness
-          ? item.readiness.message
-          : running || item.run.state === "blocked"
-            ? item.run.message
+  const message = manual && !running && item.pending > 0
+    ? `准备本批后，在官网点击「${manualSubmitLabel}」，盘序会自动保存回执。`
+    : waiting
+    ? officialForm
+      ? item.run.message
+      : websiteVerification
+        ? "请在官网窗口完成安全验证，官网随后会继续提交。"
+        : "请在官网输入验证码并点击“立即提交”。"
+    : unverified
+      ? "该平台投稿要求待登录确认，暂时无法自动分发。"
+      : needsPreparation && item.readiness
+        ? item.readiness.message
+        : running ||
+            nextBatch ||
+            (item.run.state === "blocked" && !canResume && !item.uncertain) ||
+            (!websiteVerification &&
+              ["paused", "completed"].includes(item.run.state))
+          ? item.run.message
+          : item.uncertain
+            ? `有 ${item.uncertain} 条提交结果待核对。${canStart ? "可以继续分发其他链接。" : ""}`
             : item.readiness && !item.pending
               ? item.failed
                 ? "部分链接分发失败，可重试失败项。"
@@ -64,7 +83,7 @@ export function PlatformProgress({
                     ? "当前没有待分发的链接，新增分享后可更新链接。"
                     : "还没有可分发的本人分享，请先在资源库添加分享链接。"
               : item.run.state === "paused"
-                ? "已暂停，继续后从上次进度开始。"
+                ? item.run.message || "已暂停，继续后从上次进度开始。"
                 : item.run.state === "completed"
                   ? "本轮分发已结束，收录结果以平台为准。"
                   : item.readiness
@@ -87,9 +106,13 @@ export function PlatformProgress({
                   : "normal"
             }
           >
-            {waiting && websiteVerification
-              ? "等待验证"
-              : runNames[item.run.state]}
+            {waiting && officialForm && !websiteVerification
+              ? "等待官网提交"
+              : waiting && websiteVerification
+                ? "等待验证"
+                : canResume
+                  ? "可继续分发"
+                  : runNames[item.run.state]}
           </Status>
         </div>
         <div className="row">
@@ -166,27 +189,13 @@ export function PlatformProgress({
         {running ? (
           <>
             {waiting ? (
-              <>
-                {!websiteVerification ? (
-                  <Button
-                    primary
-                    disabled={model.busy}
-                    onClick={() =>
-                      void model.run(() =>
-                        ipc("distribution.continue", {
-                          platformId: item.platform.id,
-                        }),
-                      )
-                    }
-                  >
-                    <Play size={14} />
-                    提交本批
-                  </Button>
-                ) : null}
-                <Button disabled={model.busy} onClick={() => void model.open()}>
-                  打开验证码窗口
-                </Button>
-              </>
+              <Button
+                primary
+                disabled={model.busy}
+                onClick={() => void model.open()}
+              >
+                {officialForm ? "打开官网窗口" : "打开验证码窗口"}
+              </Button>
             ) : null}
             <Button
               disabled={model.busy || item.run.state === "pausing"}
@@ -197,13 +206,13 @@ export function PlatformProgress({
               }
             >
               <Pause size={14} />
-              暂停分发
+              {manual ? "暂停准备" : "暂停分发"}
             </Button>
           </>
         ) : (
           <>
             <Button
-              primary={!!needsPreparation && !unverified && !item.uncertain}
+              primary={needsPreparation && !unverified}
               disabled={model.busy}
               onClick={() =>
                 void model.run(
@@ -218,20 +227,70 @@ export function PlatformProgress({
               <RefreshCw size={14} />
               {item.readiness ? "更新链接" : "准备链接"}
             </Button>
-            <Button
+            {manual ? (
+              <>
+                <Button
+                  primary={!needsPreparation}
+                  disabled={model.busy || item.pending === 0}
+                  onClick={() => void model.run(
+                    () => ipc("distribution.fillManualDraft", { platformId: item.platform.id }),
+                    (count) => `已准备 ${count} 条，请在官网点击「${manualSubmitLabel}」。`,
+                  )}
+                >
+                  <Play size={14} />
+                  准备本批
+                </Button>
+                <Button
+                  disabled={model.busy}
+                  onClick={() => void model.run(
+                    () => ipc("distribution.syncManualResults", { platformId: item.platform.id }),
+                    ({ complete, updated, unresolved }) => {
+                      if (!complete) return { text: "官网还没有本批的提交回执。", kind: "info" };
+                      if (unresolved)
+                        return { text: `已登记 ${updated} 条，还有 ${unresolved} 条请在官网核对。`, kind: "warning" };
+                      return updated
+                        ? `已登记 ${updated} 条提交结果。`
+                        : { text: "本批的提交结果已同步。", kind: "info" };
+                    },
+                  )}
+                >
+                  同步官网结果
+                </Button>
+              </>
+            ) : <Button
               primary={!needsPreparation}
               disabled={model.busy || !canStart}
               onClick={() =>
                 void model.run(
                   () =>
                     ipc("distribution.start", { platformId: item.platform.id }),
-                  "已开始分发。",
+                  assisted || item.platform.manualSubmission ? undefined : "已开始分发。",
                 )
               }
             >
               <Play size={14} />
-              {item.run.state === "paused" ? "继续分发" : "自动分发"}
-            </Button>
+              {nextBatch
+                ? "下一批"
+                : assisted
+                  ? "准备投稿"
+                  : item.platform.manualSubmission
+                    ? "准备本批"
+                  : item.run.state === "paused" || canResume
+                    ? "继续分发"
+                    : "自动分发"}
+            </Button>}
+            {!manual && !assisted && !unverified && item.pending > 0 ? (
+              <Button
+                disabled={model.busy}
+                onClick={() =>
+                  void model.run(() =>
+                    ipc("distribution.trial", { platformId: item.platform.id }),
+                  )
+                }
+              >
+                试分发 1 条
+              </Button>
+            ) : null}
             {item.failed > 0 ? (
               <Button
                 quiet

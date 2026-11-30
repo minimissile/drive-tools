@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { newDistributionPlatforms } from "./distribution-channels";
+import { providerIds } from "./providers";
 
 export const distributionPlatformId = z.enum([
   "esoua",
@@ -6,6 +8,23 @@ export const distributionPlatformId = z.enum([
   "repanso",
   "yiso",
   "pikasoo",
+  "pansoo97",
+  "iwangpan",
+  "hunhepan",
+  "qqq",
+  "cuppaso",
+  "pansearch",
+  "autopan",
+  "sopanya",
+  "wangpansousuo",
+  "dashengpan",
+  "melost",
+  "free4share",
+  "haisou",
+  "yubaipan",
+  "ziliaohui",
+  "vde51",
+  "wpfx",
 ]);
 export type DistributionPlatformId = z.infer<typeof distributionPlatformId>;
 export const distributionStatus = z.enum([
@@ -65,6 +84,7 @@ export interface DistributionPlatform {
   format: "links" | "unverified";
   batchLimit: number | null;
   dailyLimit: number | null;
+  dailyLimitCountsAccepted?: boolean;
   characterLimit: number | null;
   checkedAt: string;
   summary: string;
@@ -74,7 +94,13 @@ export interface DistributionPlatform {
   supportedProviders?: readonly string[];
   distinctResource?: boolean;
   manualVerification?: boolean | "website";
+  manualSubmission?: boolean;
+  submission?: "official_form" | "assisted" | "api" | "manual";
+  hourlyLimit?: number;
+  codePolicy?: "omit" | "public_only" | "baidu_xunlei_only";
+  manualSubmitLabel?: string;
   localBatchLimit?: number;
+  defaultBatchSize?: number;
 }
 const commonStages: DistributionStatus[] = [
   "ready",
@@ -193,18 +219,19 @@ export const distributionPlatforms: readonly DistributionPlatform[] = [
     summary: "无需账号，逐条等待官网处理结果",
     rules: [
       "官网目前支持阿里、夸克、百度、迅雷；当前资源库可分发其中的夸克、百度和迅雷分享。",
-      "每行一个永久有效的分享链接；有提取码时必须拼接到 URL，否则不会收录。",
+      "易搜要求永久有效、无密码的链接。盘序每行提交一个分享地址，有提取码时仅发送地址。",
       "相同链接只收录一次；同一份资源反复霸屏可能被拉黑，盘序跳过整份资源的重复链接变体。",
       "每个会话只允许一个投稿页面。提交后必须等所有链接识别完成，不能立即关闭页面。",
-      "盘序每批只提交 1 条，取得对应链接的官网结果后再处理下一条，批次间隔 5 秒。",
+      "盘序默认每批提交 1 条。可在设置中调整每次官网提交的条数，逐条记录官网回执。",
     ],
     unknowns: [
-      "官网未公开单批和每日限额；本地逐条提交上限不代表平台配额。",
-      "直接使用资源库已保存的本人分享与提取码，不重新查询有效期；是否符合永久有效要求由官网处理。",
-      "真实投稿尚未验收；开头的成功提示不是最终回执，未知结果会暂停并保留官网页面供核对。",
+      "官网未公开单批和每日限额。盘序每批最多提交 100 条。",
+      "是否符合永久有效及无密码要求，由易搜根据实际访问情况处理。",
+      "以链接对应的最终结果为准。结果待核对的记录及同资源链接暂不发送，其他链接可继续分发。",
     ],
     stages: commonStages,
     supportedProviders: ["quark", "baidu", "xunlei"],
+    codePolicy: "omit",
     distinctResource: true,
   },
   {
@@ -216,34 +243,101 @@ export const distributionPlatforms: readonly DistributionPlatform[] = [
     login: "not_required",
     format: "links",
     batchLimit: null,
-    localBatchLimit: 100,
+    localBatchLimit: 200,
     dailyLimit: null,
     characterLimit: null,
     checkedAt: "2026-10-31",
-    summary: "支持批量链接，每批由你手动输入验证码",
+    summary: "盘序批量填链接，你在官网验证并提交",
     rules: [
       "从首页“分享投稿”打开投稿表单，多个链接以换行分隔。",
       "同一批多行链接与一个验证码一起提交；验证码错误时官网会刷新，需要重新输入。",
       "收录范围为阿里、夸克、百度、天翼、蓝奏；当前资源库发送其中的夸克和百度分享。",
-      "盘序自动填写本批链接，你在官网窗口输入验证码后，回盘序点击“提交本批”。",
+      "盘序自动填好链接。你在官网输入验证码并提交，盘序收到回执后点“下一批”继续。",
       "官网每隔一段时间处理收录；本地“已提交”只表示整批投稿已被接受，不代表逐条收录。",
     ],
     unknowns: [
-      "官网未公开单批数量、字数、每日限额及收录时限；盘序本地每批最多 100 条，不代表平台配额。",
+      "官网未公开单批数量、字数、每日限额及收录时限。盘序每批最多准备 200 条。",
       "批量上限及真实投稿尚未实测；遇未知回执会暂停，不自动重投。",
     ],
     stages: ["waiting_verification", ...commonStages],
     supportedProviders: ["quark", "baidu"],
     manualVerification: true,
   },
+  ...newDistributionPlatforms,
 ];
-export function distributionBatchSize(platform: DistributionPlatform) {
-  return Math.min(100, platform.batchLimit ?? platform.localBatchLimit ?? 1);
+export function distributionBatchSize(
+  platform: DistributionPlatform,
+  requested?: number | null,
+) {
+  const localLimit = platform.localBatchLimit ?? 100;
+  return Math.min(
+    localLimit,
+    platform.batchLimit ?? localLimit,
+    requested ?? platform.defaultBatchSize ?? platform.batchLimit ?? platform.localBatchLimit ?? 1,
+  );
 }
 export function distributionPlatform(
   id: DistributionPlatformId,
 ): DistributionPlatform {
   return distributionPlatforms.find((platform) => platform.id === id)!;
+}
+export function distributionRequiresManualSubmission(
+  platform: DistributionPlatform,
+) {
+  return platform.manualSubmission === true || platform.manualVerification === true;
+}
+// Node timers use a signed 32-bit integer in milliseconds.
+export const distributionMaxWaitSeconds = 2_147_483;
+const distributionWaitSeconds = z
+  .number()
+  .int()
+  .min(0)
+  .max(distributionMaxWaitSeconds);
+export const distributionRunSettingsInput = z.object({
+  headed: z.boolean(),
+  maxLinks: z.number().int().min(1, "每次分发至少处理 1 条链接。").nullable(),
+  submissionMode: z.enum(["single", "batch"]).optional(),
+  wait: z
+    .object({
+      minSeconds: distributionWaitSeconds,
+      maxSeconds: distributionWaitSeconds,
+    })
+    .refine(({ minSeconds, maxSeconds }) => minSeconds <= maxSeconds, {
+      message: "最短等待不能超过最长等待。",
+    })
+    .nullable(),
+});
+export type DistributionRunSettings = z.infer<
+  typeof distributionRunSettingsInput
+>;
+export type DistributionSubmissionMode = NonNullable<
+  DistributionRunSettings["submissionMode"]
+>;
+export function qqqSubmissionMode({
+  submissionMode,
+  maxLinks,
+}: DistributionRunSettings): DistributionSubmissionMode {
+  return submissionMode ?? ((maxLinks ?? 1) > 1 ? "batch" : "single");
+}
+export const qqqDefaultBatchSize = 2;
+export function distributionDefaultRunSettings(
+  id: DistributionPlatformId,
+): DistributionRunSettings {
+  return {
+    headed:
+      id === "yiso" ||
+      id === "qqq" ||
+      id === "dashengpan" ||
+      id === "yubaipan" ||
+      id === "melost" ||
+      id === "free4share" ||
+      id === "vde51" ||
+      id === "wpfx" ||
+      id === "cuppaso" ||
+      distributionRequiresManualSubmission(distributionPlatform(id)),
+    maxLinks: null,
+    wait: null,
+  };
 }
 export interface DistributionReadiness {
   status:
@@ -261,6 +355,7 @@ export type DistributionRunState =
   | "ready"
   | "running"
   | "waiting_verification"
+  | "waiting_next_batch"
   | "pausing"
   | "paused"
   | "blocked"
@@ -319,6 +414,7 @@ export interface DistributionPlatformSummary {
   submittedToday: number;
   run: DistributionRun;
   readiness: DistributionReadiness | null;
+  settings: DistributionRunSettings;
 }
 export interface DistributionOverview {
   library: { resources: number; readyShares: number; unreadyResources: number };
@@ -344,13 +440,34 @@ export interface DistributionSubmitResult {
   status:
     | "accepted"
     | "rejected"
+    | "server_error"
     | "login_required"
     | "verification_required"
+    | "rate_limited"
+    | "per_link"
     | "uncertain";
   message: string;
   receipt: string;
   /** Only a definite captcha rejection may safely put this batch back into the queue. */
   notAccepted?: boolean;
+  results?: DistributionLinkReceipt[];
+}
+export interface DistributionSubmissionItem {
+  link: string;
+  title: string;
+  category: string;
+  provider: string;
+  code: string;
+  description?: string;
+}
+export interface DistributionLinkReceipt {
+  link: string;
+  status: "accepted" | "rejected" | "server_error" | "rate_limited" | "uncertain";
+  message: string;
+}
+export interface DistributionManualReceiptState {
+  complete: boolean;
+  results: DistributionLinkReceipt[];
 }
 export const distributionListInput = z.object({
   platformId: distributionPlatformId,
@@ -358,6 +475,22 @@ export const distributionListInput = z.object({
   status: z.union([distributionStatus, z.literal("all")]).default("all"),
   page: z.number().int().min(1).default(1),
 });
+export const distributionStartInput = z.object({
+  platformId: distributionPlatformId,
+  limits: z
+    .object({
+      maxBatches: z.number().int().positive(),
+      maxLinks: z.number().int().positive().optional(),
+    })
+    .optional(),
+});
+export const distributionTrialInput = z.object({
+  platformId: distributionPlatformId,
+  provider: z.enum(providerIds).optional(),
+});
+export type DistributionRunLimits = NonNullable<
+  z.output<typeof distributionStartInput>["limits"]
+>;
 export const distributionResolveInput = z.object({
   taskId: z.string().min(1).max(100),
   status: z.enum([
@@ -386,14 +519,14 @@ export interface DistributionContract {
     value: boolean;
   };
   "distribution.start": {
-    args: { platformId: DistributionPlatformId };
+    args: z.input<typeof distributionStartInput>;
+    value: boolean;
+  };
+  "distribution.trial": {
+    args: z.input<typeof distributionTrialInput>;
     value: boolean;
   };
   "distribution.pause": {
-    args: { platformId: DistributionPlatformId };
-    value: boolean;
-  };
-  "distribution.continue": {
     args: { platformId: DistributionPlatformId };
     value: boolean;
   };
@@ -417,8 +550,27 @@ export interface DistributionContract {
     args: { platformId: DistributionPlatformId; page: "submit" | "login" };
     value: boolean;
   };
+  "distribution.copySubmissionDraft": {
+    args: { taskId: string };
+    value: string;
+  };
+  "distribution.fillManualDraft": {
+    args: { taskId: string } | { platformId: DistributionPlatformId };
+    value: number;
+  };
+  "distribution.syncManualResults": {
+    args: { platformId: DistributionPlatformId };
+    value: { updated: number; unresolved: number; complete: boolean };
+  };
   "distribution.configure": {
     args: { platformId: DistributionPlatformId; alias: string; note: string };
     value: boolean;
+  };
+  "distribution.configureRun": {
+    args: {
+      platformId: DistributionPlatformId;
+      settings: DistributionRunSettings;
+    };
+    value: DistributionRunSettings;
   };
 }

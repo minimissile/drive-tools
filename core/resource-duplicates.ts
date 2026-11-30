@@ -105,6 +105,7 @@ export function assertResourceUnique(
     accountId: string;
     copyId?: string;
     provisionalTitle?: boolean;
+    changingProvider?: boolean;
   },
 ) {
   const bySource = db.get<{ id: string; title: string }>(
@@ -126,7 +127,7 @@ export function assertResourceUnique(
         )
       : undefined;
     const unchanged =
-      current?.category &&
+      !input.changingProvider && current?.category &&
       normalizedResourceTitle(current.title) ===
         normalizedResourceTitle(input.title);
     if (!unchanged) {

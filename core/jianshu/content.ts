@@ -1,14 +1,19 @@
-import type {
-  JianshuDelivery,
-  JianshuIssue,
-  JianshuSource,
-  JianshuArticle,
+import {
+  jianshuResourceRedirectUrl,
+  type JianshuDelivery,
+  type JianshuIssue,
+  type JianshuSource,
+  type JianshuArticle,
 } from "../../shared/jianshu";
 import {
   collectionLinkKey,
   collectionShare,
 } from "../../shared/resource-collection";
 import { parseShare } from "../links";
+import {
+  jianshuArticleHtml,
+  jianshuRichFormat,
+} from "../../shared/jianshu-markup";
 
 export const normalizeJianshuBody = (body: string) =>
   body
@@ -16,14 +21,6 @@ export const normalizeJianshuBody = (body: string) =>
     .replace(/[ \t]+$/gm, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-const escape = (text: string) =>
-  text.replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        c
-      ]!,
-  );
 export const jianshuTextUrls = /https?:\/\/[^\s<>"'，。；）)\]]+/gi;
 
 export function jianshuSourceWritingText(source: JianshuSource, text: string) {
@@ -47,30 +44,37 @@ function shareKey(url: string) {
   }
 }
 
-/** Markdown is never evaluated as HTML or script when copied or prepared for an editor. */
-export function jianshuHtml(title: string, text: string) {
-  return (
-    `<h1>${escape(title)}</h1>` +
-    text
-      .split(/\n\n+/)
-      .map((block) => {
-        const heading = block.match(/^(#{1,4})\s+([^\n]+)$/);
-        if (heading)
-          return `<h${heading[1].length + 1}>${escape(heading[2])}</h${heading[1].length + 1}>`;
-        return `<p>${escape(block).replace(/\n/g, "<br>")}</p>`;
-      })
-      .join("\n")
-  );
+export function richJianshuDelivery(
+  delivery: Omit<JianshuDelivery, "html">,
+): JianshuDelivery {
+  return {
+    ...delivery,
+    html: jianshuArticleHtml(delivery.text),
+    format: jianshuRichFormat,
+  };
 }
 
 export function jianshuDelivery(
   article: JianshuArticle,
   sources: JianshuSource[],
-  resource?: { title: string; url: string } | null,
+  resource?: { title: string; url: string; redirectUrl?: string } | null,
 ): JianshuDelivery {
-  const parts = [normalizeJianshuBody(article.body)];
-  if (resource && !article.body.includes(resource.url))
-    parts.push(`## 资料获取\n${resource.title}\n${resource.url}`);
+  const body = normalizeJianshuBody(article.body);
+  const parts = [body];
+  const redirectUrl = jianshuResourceRedirectUrl(resource?.redirectUrl);
+  if (resource) {
+    const lines: string[] = [];
+    if (
+      redirectUrl &&
+      (!body.includes(redirectUrl) ||
+        !jianshuArticleHtml(body).includes(`href="${redirectUrl}"`))
+    )
+      lines.push(`直达链接：${redirectUrl}`);
+    if (!body.includes(resource.url))
+      lines.push(redirectUrl ? `网盘链接：${resource.url}` : resource.url);
+    if (lines.length)
+      parts.push(["## 资料获取", resource.title, ...lines].join("\n"));
+  }
   const sourceByUrl = new Map<string, JianshuSource>();
   for (const source of sources)
     if (!sourceByUrl.has(source.url)) sourceByUrl.set(source.url, source);
@@ -93,31 +97,34 @@ export function jianshuDelivery(
           .join("\n\n"),
     );
   const text = parts.filter(Boolean).join("\n\n");
-  return {
+  return richJianshuDelivery({
     text,
-    html: jianshuHtml(article.title, text),
     resourceUrl: resource?.url ?? null,
+    ...(redirectUrl ? { redirectUrl } : {}),
     sourceUrls,
-  };
+  });
 }
 
 export function jianshuDeliveryWithCode(
   delivery: JianshuDelivery,
-  title: string,
   value: string | null,
 ): JianshuDelivery {
   const code = value?.trim() ?? "";
   if (!delivery.resourceUrl || !code) return delivery;
   if (code.length > 100 || /[\r\n\x00-\x1f]/.test(code))
     throw new Error("资料提取码格式异常，请重新核对本人分享。");
-  const text = delivery.text.replace(
-    delivery.resourceUrl,
-    `${delivery.resourceUrl}\n提取码：${code}`,
+  const linkStart = delivery.text.indexOf(delivery.resourceUrl);
+  if (linkStart === -1) return delivery;
+  const nextLine = delivery.text.indexOf(
+    "\n",
+    linkStart + delivery.resourceUrl.length,
   );
+  const end = nextLine === -1 ? delivery.text.length : nextLine;
+  const text = `${delivery.text.slice(0, end)}\n提取码：${code}${delivery.text.slice(end)}`;
   return {
     ...delivery,
     text,
-    html: jianshuHtml(title, text),
+    html: jianshuArticleHtml(text),
     resourceCode: code,
   };
 }

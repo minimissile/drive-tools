@@ -10,6 +10,7 @@ import {
   jianshuIssues,
   jianshuInitialBody,
 } from "../core/jianshu/content";
+import { copyJianshuBody } from "../core/jianshu/handoff";
 import {
   jianshuCreateSchema,
   jianshuSaveSchema,
@@ -56,6 +57,7 @@ if (params.get("frame") !== "1") {
     matchedTerms: ["英语"],
   };
   const resourceUrl = "https://pan.quark.cn/s/ownenglish1?pwd=ABCD";
+  const redirectUrl = "https://resources.example.org/go/english-fixture";
   const source: JianshuSourceMaterial = {
     id: "jsource_fixture",
     provider: "rss",
@@ -109,7 +111,7 @@ if (params.get("frame") !== "1") {
   let heldMethod = "",
     release: (() => void) | undefined,
     sequence = 0;
-  const clipboard = { title: "", text: "" },
+  const clipboard = { title: "", text: "", html: "" },
     exports: string[] = [];
   const imageFile = `${"a".repeat(64)}.png`;
   const imageUrl =
@@ -122,7 +124,9 @@ if (params.get("frame") !== "1") {
     const delivery = jianshuDelivery(
       article,
       selected,
-      article.copyId ? { title: resource.title, url: resourceUrl } : null,
+      article.copyId
+        ? { title: resource.title, url: resourceUrl, redirectUrl }
+        : null,
     );
     return {
       article: clone(article),
@@ -326,7 +330,17 @@ if (params.get("frame") !== "1") {
       return details(article);
     }
     if (method === "jianshu.copy") {
-      clipboard.text = details(article).delivery.text;
+      await copyJianshuBody(
+        {
+          copyText: async (text) => {
+            clipboard.text = text;
+          },
+          copyRichText: async (html, text) => {
+            Object.assign(clipboard, { html, text });
+          },
+        },
+        details(article).delivery.text,
+      );
       return true;
     }
     if (method === "jianshu.export") {

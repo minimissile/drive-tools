@@ -10,6 +10,7 @@ import {
   type TiebaTrafficSortDirection,
   type TiebaOldResourceFilter,
   type TiebaOldTrafficPost,
+  type TiebaTrafficPost,
 } from "../../shared/tieba-resource-discovery";
 import { ipc } from "../api/client";
 import { useIpcQuery } from "../api/useIpcQuery";
@@ -66,6 +67,7 @@ export function TrafficResults({
   scanDisabled,
   onScan,
   onStop,
+  onRepost,
 }: {
   result: TiebaDiscoverySnapshot["oldTraffic"];
   resourceReady: boolean;
@@ -80,6 +82,7 @@ export function TrafficResults({
   scanDisabled: boolean;
   onScan: () => void;
   onStop?: () => void;
+  onRepost(post: TiebaTrafficPost): void;
 }) {
   const { command } = useAppActions();
   const { notify } = useFeedbackActions();
@@ -276,7 +279,7 @@ export function TrafficResults({
                   <th scope="col">实测日均新增</th>
                   <th scope="col">观测跨度 · 最近读数</th>
                   {resourceMarkReady ? <th scope="col" className="tieba-traffic-mark">资源入库</th> : null}
-                  {resourceAdmission ? <th scope="col" className="tieba-traffic-action">操作</th> : null}
+                  <th scope="col" className="tieba-traffic-action">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -365,9 +368,10 @@ export function TrafficResults({
                         </Button>
                       </td>
                     ) : null}
-                    {resourceAdmission ? (
-                      <td className="tieba-traffic-action">
-                        {post.kind === "old" ? <Button
+                    <td className="tieba-traffic-action">
+                      <div className="tieba-traffic-row-actions">
+                        <Button id={`tieba-repost-${post.id}`} size="compact" onClick={() => onRepost(post)}>转帖</Button>
+                        {resourceAdmission && post.kind === "old" ? <Button
                           quiet
                           size="compact"
                           disabled={loading || deleting !== null || marking === post.id}
@@ -376,8 +380,8 @@ export function TrafficResults({
                         >
                           {deleting === post.id ? "删除中…" : "删除"}
                         </Button> : null}
-                      </td>
-                    ) : null}
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>

@@ -1,11 +1,16 @@
-import { articleHtml } from "../../shared/article-markup";
+import {
+  jianshuArticleHtml,
+  jianshuArticlePlainText,
+} from "../../shared/jianshu-markup";
 import type { JianshuPort } from "../../shared/jianshu";
 import type { AppPorts } from "../ports";
 
 type Clipboard = Pick<AppPorts, "copyText" | "copyRichText">;
 export async function copyJianshuBody(ports: Clipboard, text: string) {
-  if (ports.copyRichText) await ports.copyRichText(articleHtml(text), text);
-  else await ports.copyText(text);
+  const plain = jianshuArticlePlainText(text, true);
+  if (ports.copyRichText)
+    await ports.copyRichText(jianshuArticleHtml(text), plain);
+  else await ports.copyText(plain);
 }
 
 /** Copy the exact frozen handoff payload immediately before opening its editor. */

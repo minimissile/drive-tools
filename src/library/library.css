@@ -183,6 +183,64 @@
 .resource-drive-links-dialog {
   width: min(600px, 100%);
 }
+.modal.share-backfill-dialog {
+  max-width: 720px;
+}
+.share-backfill-body,
+.share-backfill-setup,
+.share-backfill-run,
+.share-backfill-recovery {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.share-backfill-body .field,
+.share-backfill-body p {
+  margin: 0;
+}
+.share-backfill-body p {
+  overflow-wrap: anywhere;
+}
+.share-backfill-interval {
+  border-bottom: 1px solid var(--line);
+  padding-block: var(--space-3);
+}
+.share-backfill-interval-fields {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.share-backfill-interval-fields > legend {
+  padding: 0;
+  margin-bottom: var(--space-2);
+  font-weight: 600;
+}
+.share-backfill-interval-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 128px)) max-content;
+  align-items: end;
+  gap: var(--space-2);
+}
+.share-backfill-interval-error {
+  color: var(--red);
+}
+.share-backfill-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-3);
+  font-variant-numeric: tabular-nums;
+}
+.share-backfill-status > span {
+  color: var(--muted);
+}
+.share-backfill-setup > .button,
+.share-backfill-run > .button {
+  justify-self: start;
+}
 .modal.resource-drive-transfer-dialog {
   width: min(900px, 100%);
   max-width: none;

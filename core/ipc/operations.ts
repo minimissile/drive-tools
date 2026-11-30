@@ -1,9 +1,13 @@
 import { z } from "zod";
-import { now } from "../database";
+import { id, now } from "../database";
 import { AppError } from "../errors";
 import { csv } from "../csv";
+import { resourceTransferDirectory } from "../resource-records";
+import { abandonedTransferCheckpoint, canDiscardTransfer, telegramSkippedCheckpoint } from "../../shared/transfer-recovery";
 
 import type { HandlerServices, HandlerMap, IpcHandler } from "./types";
+
+type SplitLink = Awaited<ReturnType<HandlerServices["operations"]["splitLink"]>>;
 
 export function createOperationsHandlers(
   services: Pick<
@@ -17,6 +21,7 @@ export function createOperationsHandlers(
     | "ports"
     | "queue"
     | "repo"
+    | "resourceDeletion"
   >,
 ) {
   const controlJobs: IpcHandler = async (object, method) => {
@@ -53,26 +58,22 @@ export function createOperationsHandlers(
       run = services.operations.split(i.id);
     if (i.itemIds.some((id) => !run.items.some((item) => item.id === id)))
       throw new AppError("INVALID_SELECTION", "拆分项不属于该预览。");
-    const rows: (string | number)[][] = [
-      ["路径", "标题", "本人网盘链接", "提取码"],
-    ];
+    const links: SplitLink[] = [];
     for (const itemId of new Set(i.itemIds)) {
       const link = (await services.invoke("split.link", {
         itemId,
         includeCode: i.includeCodes,
-      })) as { path: string; title: string; url: string; code: string };
-      rows.push([link.path, link.title, link.url, link.code]);
+      })) as SplitLink;
+      links.push(link);
     }
     if (method === "split.package")
       return {
-        text: rows
-          .slice(1)
-          .map(
-            (row) =>
-              `${row[0]}\n${row[2]}${row[3] ? `\n提取码：${row[3]}` : ""}`,
-          )
-          .join("\n\n"),
+        text: links.map((link) => `${link.path}\n${link.text}`).join("\n\n"),
       };
+    const rows = [
+      ["路径", "标题", "本人网盘链接", "提取码"],
+      ...links.map((link) => [link.path, link.title, link.url, link.code]),
+    ];
     return services.ports.saveFile(
       "本人拆分链接.csv",
       Buffer.from(csv(rows), "utf8"),
@@ -119,13 +120,6 @@ export function createOperationsHandlers(
           rightsConfirmed: z.literal(true),
         })
         .parse(object);
-      const batch = services.operations.batch(i.id);
-      for (const accountId of new Set(
-        batch.items
-          .filter((item) => i.itemIds.includes(item.id))
-          .map((item) => item.accountId),
-      ))
-        await services.ports.closeAccountWindow(accountId);
       const result = services.operations.startBatch(i.id, i.itemIds);
       void services.queue.pump();
       return result;
@@ -167,11 +161,7 @@ export function createOperationsHandlers(
             itemIds: z.array(z.string()).min(1).max(100),
             rightsConfirmed: z.literal(true),
           })
-          .parse(object),
-        run = services.operations.split(i.id);
-      await services.ports.closeAccountWindow(
-        services.repo.getCopy(run.copyId).accountId,
-      );
+        .parse(object);
       const result = services.operations.startSplit(i.id, i.itemIds);
       void services.queue.pump();
       return result;
@@ -183,10 +173,6 @@ export function createOperationsHandlers(
           itemIds: z.array(z.string().min(1)).min(1).max(100),
         })
         .parse(object);
-      const run = services.operations.split(input.id);
-      await services.ports.closeAccountWindow(
-        services.repo.getCopy(run.copyId).accountId,
-      );
       const result = services.operations.startSplit(
         input.id,
         input.itemIds,
@@ -234,9 +220,45 @@ export function createOperationsHandlers(
     },
     "split.package": exportSplitLinks,
     "split.export": exportSplitLinks,
+    "job.abandonTransfer": (object) => {
+      const { id: jobId } = z.object({ id: z.string(), confirmed: z.literal(true) }).parse(object);
+      const job = services.repo.getJob(jobId);
+      const copy = services.repo.getCopy(job.copyId);
+      const resource = services.repo.getResource(job.resourceId);
+      services.resourceDeletion.assertMutable(resource.id);
+      if (services.queue.busyAccount(job.accountId))
+        throw new AppError("JOB_RUNNING", "此账号的转存任务仍在退出，请稍后再试。");
+      const latest = services.db.get<{ id: string }>(
+        "SELECT id FROM jobs WHERE copy_id=? AND kind='transfer' ORDER BY rowid DESC LIMIT 1",
+        copy.id,
+      );
+      if (latest?.id !== jobId || copy.source || resource.copies.length !== 1 ||
+          resource.sourceKind !== "share" || !canDiscardTransfer(job, copy))
+        throw new AppError("TRANSFER_CANNOT_ABANDON", "此任务状态已变化，或已进入文件核验、本人分享阶段，请核对原任务。");
+      const parent = copy.directory.slice(0, copy.directory.lastIndexOf("/"));
+      const directory = resourceTransferDirectory(parent || "/", resource.title, id("retry"));
+      services.db.transaction(() => {
+        services.repo.log(jobId, `已放弃原转存（${job.checkpoint}）。原目标目录 ${copy.directory}，网盘文件保留。`);
+        services.db.run(
+          "UPDATE jobs SET stage='cancelled',checkpoint=?,metadata=json_insert(metadata,'$.originalAccountId',?),error=NULL,updated_at=? WHERE id=?",
+          abandonedTransferCheckpoint, copy.accountId, now(), jobId,
+        );
+        services.db.run(
+          "UPDATE copies SET status='draft',directory=?,folder_id=NULL,selected_files='[]',error=NULL,updated_at=? WHERE id=?",
+          directory, now(), copy.id,
+        );
+      });
+      services.changed();
+      return { resourceId: resource.id, copyId: copy.id };
+    },
     "job.retry": async (object) => {
       const { id: jobId } = z.object({ id: z.string() }).parse(object);
       const job = services.repo.getJob(jobId);
+      if (job.checkpoint === abandonedTransferCheckpoint)
+        throw new AppError("JOB_ABANDONED", "原转存已放弃，请从资源录入重新提交。");
+      if (job.checkpoint === telegramSkippedCheckpoint)
+        throw new AppError("TELEGRAM_TRANSFER_SKIPPED", "该电报任务已跳过。");
+      services.resourceDeletion.assertMutable(job.resourceId);
       if (
         !["waiting_login", "needs_review", "failed", "cancelled"].includes(
           job.stage,
@@ -244,14 +266,16 @@ export function createOperationsHandlers(
       )
         throw new AppError("JOB_RUNNING", "任务仍在运行或已完成。");
       services.account(job.accountId);
-      await services.ports.closeAccountWindow(job.accountId);
-      // Another window may have resumed this job while the account window closed.
       const resumed = services.db.run(
-        "UPDATE jobs SET stage='queued',error=NULL,attempts=attempts+1,updated_at=? WHERE id=? AND stage=? AND attempts=?",
+        `UPDATE jobs SET stage='queued',error=NULL,attempts=attempts+1,updated_at=?
+         WHERE id=? AND stage=? AND attempts=? AND checkpoint=?
+         AND (kind!='transfer' OR NOT EXISTS(SELECT 1 FROM jobs newer
+           WHERE newer.copy_id=jobs.copy_id AND newer.kind='transfer' AND newer.rowid>jobs.rowid))`,
         now(),
         jobId,
         job.stage,
         job.attempts,
+        job.checkpoint,
       );
       if (!resumed.changes)
         throw new AppError("JOB_RUNNING", "任务状态已变化，请查看最新进度。");
@@ -262,6 +286,9 @@ export function createOperationsHandlers(
     "job.cancel": async (object) => {
       const { id: jobId } = z.object({ id: z.string() }).parse(object);
       const job = services.repo.getJob(jobId);
+      if (job.checkpoint === abandonedTransferCheckpoint)
+        throw new AppError("JOB_ABANDONED", "原转存已放弃。");
+      if (job.stage === "cancelled") return true;
       if (job.stage === "completed")
         throw new AppError("JOB_COMPLETED", "任务已完成，不需要取消。");
       services.db.run(

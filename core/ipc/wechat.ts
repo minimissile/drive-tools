@@ -103,7 +103,28 @@ export function createWechatHandlers({
         .parse(raw);
       return wechat.bindResource(i.id, i.linkId, i.copyId);
     },
+    "wechat.transferResources": (raw) => {
+      const i = version
+        .extend({
+          targets: z
+            .array(
+              z.object({
+                linkId: identifier,
+                accountId: identifier.optional(),
+                copyId: identifier.optional(),
+              }),
+            )
+            .min(1)
+            .max(100),
+        })
+        .parse(raw);
+      return wechat.transferResources(i.id, i.revision, i.targets);
+    },
     "wechat.syncLinks": (raw) => wechat.syncLinks(article.parse(raw).id),
+    "wechat.publishResourceCatalog": (raw) => {
+      const input = version.parse(raw);
+      return wechat.publishResourceCatalog(input.id, input.revision);
+    },
     "wechat.format": (raw) => wechat.format(article.parse(raw).id),
     "wechat.saveTrafficWords": (raw) => {
       const input = article

@@ -71,6 +71,14 @@ export function copyShareStatus(
     };
   if (hasVerifiedShare(copy, account))
     return { ...actions, state: "valid", label: "分享可用", kind: "good" };
+  if (copy.status === "recorded" && !copy.shareUrl && actions.canCreate)
+    return {
+      ...actions,
+      canCheck: false,
+      state: "unchecked",
+      label: "已归档 · 未建分享",
+      kind: "normal",
+    };
   if (canCheck)
     return {
       ...actions,

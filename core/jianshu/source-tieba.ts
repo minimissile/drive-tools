@@ -8,6 +8,7 @@ import {
 } from "../../shared/resource-collection";
 import { AppError } from "../errors";
 import type { readTiebaThreadSource } from "../tieba/analysis";
+import { tiebaOutboundUrl } from "../tieba/outbound-link";
 import {
   tiebaThreadIdFromUrl,
   tiebaThreadUrl,
@@ -22,13 +23,7 @@ import { sourceMaterialFromText } from "./sources-parser";
 function shareClues(body: string, hrefs: string[]) {
   const shares = new Map<string, { url: string; code: string }>();
   for (const value of [...hrefs, ...(body.match(jianshuTextUrls) ?? [])]) {
-    const url = URL.parse(value);
-    if (!url || url.username || url.password || url.port) continue;
-    const target =
-      url.origin === "https://tieba.baidu.com" &&
-      url.pathname === "/mo/q/checkurl"
-        ? url.searchParams.get("url")
-        : url.href;
+    const target = tiebaOutboundUrl(value);
     const share = target && collectionShare(target);
     if (!share || share.link.length > 4000) continue;
     const key = collectionLinkKey(share.link);

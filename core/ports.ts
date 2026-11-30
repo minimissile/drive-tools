@@ -20,6 +20,7 @@ export interface AppPorts {
   tiebaPostStats?: import("./tieba-post-stats/types").TiebaPostStatsBrowser;
   /** Isolated TikHub network transport. Never reuses an account's browser cookies. */
   pipixFetch?(url: string, init: RequestInit): Promise<Response>;
+  telegramFetch?(url: string, init: RequestInit): Promise<Response>;
   /** Independent music requests and CDN downloads, without account cookies. */
   musicFetch?(url: string, init: RequestInit): Promise<Response>;
   readLandingDocument?(
@@ -57,6 +58,8 @@ export interface AppPorts {
   };
   /** Fixed-entry service requests use the desktop network stack when available. */
   resourceLinksFetch?(url: string, init: RequestInit): Promise<Response>;
+  /** Fixed sea-search API requests through Chromium, without account cookies. */
+  collectionApiFetch?(url: string, init: RequestInit): Promise<Response>;
   smzdm?: import("../shared/smzdm").SmzdmPort;
   wechat?: import("../shared/wechat").WechatPort;
   wechatBrowserSession?(
@@ -81,14 +84,29 @@ export interface AppPorts {
     ): Promise<void>;
     isOpen(): boolean;
   };
+  telegramWebSession?: {
+    open(channel: string): Promise<void>;
+    read(channel: string): Promise<import("./telegram/channel").TelegramWebSnapshot>;
+  };
   distributionSessions?: {
     open(
       platformId: import("../shared/distribution").DistributionPlatformId,
       page: "submit" | "login",
     ): Promise<void>;
+    fillManualDraft?(
+      platformId: import("../shared/distribution").DistributionPlatformId,
+      items: readonly import("../shared/distribution").DistributionSubmissionItem[],
+      resetCompleted: boolean,
+      onReceipt: (receipt: import("../shared/distribution").DistributionManualReceiptState) => void,
+    ): Promise<void>;
+    readManualReceipts?(
+      platformId: import("../shared/distribution").DistributionPlatformId,
+    ): Promise<import("../shared/distribution").DistributionManualReceiptState>;
     isOpen(): boolean;
     inspect(
       platformId: import("../shared/distribution").DistributionPlatformId,
+      observe?: boolean,
+      mode?: import("../shared/distribution").DistributionSubmissionMode,
     ): Promise<import("../shared/distribution").DistributionReadiness>;
     submit(
       platformId: import("../shared/distribution").DistributionPlatformId,
@@ -96,10 +114,14 @@ export interface AppPorts {
       beforeSubmit: () => Promise<void>,
       signal: AbortSignal,
       onWaiting?: () => void,
+      observe?: boolean,
+      items?: readonly import("../shared/distribution").DistributionSubmissionItem[],
+      mode?: import("../shared/distribution").DistributionSubmissionMode,
     ): Promise<import("../shared/distribution").DistributionSubmitResult>;
-    continue?(
+    finishRun?(
       platformId: import("../shared/distribution").DistributionPlatformId,
-    ): Promise<boolean>;
+      options?: { resetOfficialForm: boolean },
+    ): Promise<void>;
   };
   zhihu?: import("../shared/zhihu").ZhihuBrowserPort;
   zhihuParticipation?: import("../shared/zhihu-participation").ZhihuParticipationBrowserPort;

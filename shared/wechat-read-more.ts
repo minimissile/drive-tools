@@ -2,7 +2,7 @@ import { z } from "zod";
 import { wechatReadMoreUrls } from "./wechat-markup";
 
 export const wechatReadMoreSchema = z.object({
-  kind: z.enum(["drive", "landing", "redirect"]),
+  kind: z.enum(["drive", "landing", "redirect", "catalog"]),
   linkId: z.string().min(1).max(100).optional(),
 });
 export type WechatReadMore = z.infer<typeof wechatReadMoreSchema>;
@@ -16,6 +16,13 @@ export interface WechatReadMoreEntry {
   redirectIssue: string | null;
 }
 
+export interface WechatCatalogReadMore {
+  url: string;
+  issue: string | null;
+  canPublish: boolean;
+  pending: boolean;
+}
+
 function identity(raw: string) {
   const url = new URL(raw);
   return url.origin + url.pathname;
@@ -26,7 +33,16 @@ export function resolveWechatReadMore(
   body: string,
   entries: WechatReadMoreEntry[],
   selection?: WechatReadMore,
+  catalog?: WechatCatalogReadMore,
 ) {
+  if (selection?.kind === "catalog" || (!selection && catalog?.url))
+    return {
+      entry: undefined,
+      url: catalog?.url ?? "",
+      driveUrl: "",
+      issue: catalog?.issue ?? (catalog?.url ? null : "请先发布资源清单。"),
+      missing: false,
+    };
   const urls = wechatReadMoreUrls(body);
   const entry = selection?.linkId
     ? entries.find((item) => item.linkId === selection.linkId)

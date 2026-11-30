@@ -77,6 +77,8 @@ const actions: ArticleResourceActions<WechatDetail> = {
     ipc("wechat.replaceLink", { id, revision, linkId, shareText, code }),
   bind: (id, linkId, copyId) =>
     ipc("wechat.bindResource", { id, linkId, copyId }),
+  transfer: (id, revision, targets) =>
+    ipc("wechat.transferResources", { id, revision, targets }),
   create: (id, linkId, accountId) =>
     ipc("wechat.resource", { id, linkId, accountId }),
 };
@@ -187,10 +189,14 @@ export function ArticleEditor({
     available[0]?.id ||
     "";
   const account = available.find((a) => a.id === accountId);
+  const readMoreSelection =
+    draft.value.readMore ??
+    (detail.catalogReadMore ? { kind: "catalog" as const } : undefined);
   const readMore = resolveWechatReadMore(
     draft.value.body,
     detail.readMoreEntries ?? [],
-    draft.value.readMore,
+    readMoreSelection,
+    detail.catalogReadMore,
   );
   const target = wechatTargetReceipt(article, accountId);
   const dirty =
@@ -576,6 +582,18 @@ export function ArticleEditor({
             <Save size={14} />
             保存本地草稿
           </Button>
+          {synced && detail.catalogReadMore ? (
+            <Button
+              disabled={busy}
+              aria-haspopup="dialog"
+              onClick={() => {
+                setError(null);
+                setDeliveryOpen(true);
+              }}
+            >
+              资源清单
+            </Button>
+          ) : null}
           <Button
             primary
             disabled={busy}
@@ -793,6 +811,7 @@ export function ArticleEditor({
             <ArticleResources
               detail={detail}
               actions={actions}
+              allowTransfer={!!detail.resourceTransferSupport}
               partialSync
               busy={busy || conflict || !editable}
               onBusy={setResourceBusy}
@@ -1144,11 +1163,27 @@ export function ArticleEditor({
               </Field>
             </div>
           ) : null}
-          {editable && !synced ? (
+          {editable && (!synced || detail.catalogReadMore) ? (
             <ArticleReadMore
               body={draft.value.body}
               entries={detail.readMoreEntries ?? []}
-              value={draft.value.readMore}
+              value={readMoreSelection}
+              catalog={detail.catalogReadMore}
+              publishing={pending === "发布资源清单"}
+              onPublishCatalog={() =>
+                void run(
+                  "发布资源清单",
+                  async () => {
+                    const current = await saved();
+                    return ipc("wechat.publishResourceCatalog", {
+                      id: current.article.id,
+                      revision: current.article.revision,
+                    });
+                  },
+                  "资源清单已发布，文末阅读原文将打开清单。",
+                  "delivery",
+                )
+              }
               disabled={busy || conflict}
               onChange={(readMore) => update({ readMore })}
             />

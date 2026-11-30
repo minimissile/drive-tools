@@ -1,5 +1,6 @@
-import { Check, History } from "lucide-react";
+import { History } from "lucide-react";
 import { Header } from "../ui/primitives";
+import { WorkflowProgress } from "../ui/WorkflowProgress";
 import "./intake-header.css";
 
 const stages = ["资源信息", "检索流量词", "校验与转存", "本人分享", "本地归档"];
@@ -25,26 +26,11 @@ export function IntakeHeader({
         title={editing ? "继续整理这份资源。" : "录入一份资源。"}
         action={
           mode !== "setup" ? (
-            <ol className="intake-progress" aria-label="资源归档流程">
-              {labels.map((label, index) => (
-                <li
-                  key={label}
-                  data-state={
-                    index === active
-                      ? "current"
-                      : index < active
-                        ? "complete"
-                        : "upcoming"
-                  }
-                  aria-current={index === active ? "step" : undefined}
-                >
-                  <span className="intake-progress-marker" aria-hidden="true">
-                    {index < active ? <Check size={13} /> : index + 1}
-                  </span>
-                  <span>{label}</span>
-                </li>
-              ))}
-            </ol>
+            <WorkflowProgress
+              label="资源归档流程"
+              steps={labels}
+              active={active}
+            />
           ) : null
         }
       />

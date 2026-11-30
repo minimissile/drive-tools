@@ -1,4 +1,5 @@
 import { providerSpecs } from "../../shared/providers";
+import { formatShareCopyText } from "../../shared/share-link-text";
 import { z } from "zod";
 import { now } from "../database";
 import { AppError, safeMessage } from "../errors";
@@ -6,6 +7,7 @@ import { parseShare, shareUrlWithCode } from "../links";
 import { assertManifest } from "../providers/provider";
 import { saveReturnedSharePassphrase } from "../share-passphrases";
 import { copySource, driveLinkCodeKey, readDriveSourceCode } from "../resource-drive-links";
+import { copyShareRequestKey } from "../resource-records";
 import type { ShareCheck, ShareValidationResult } from "../../shared/types";
 
 import type { HandlerServices, HandlerMap, IpcHandler } from "./types";
@@ -66,27 +68,25 @@ export function createSharingHandlers(
         code: z.string().max(30).optional(),
       })
       .parse(object);
-    const copy = services.repo.getCopy(copyId),
-      resource = services.repo.getResource(copy.resourceId),
-      source = text ? parseShare(text, code) : null;
-    const origin = copySource(copy, resource);
-    if (
-      !copy.folderId ||
-      !copy.ownerUid ||
-      !copy.verifiedAt ||
-      !copy.files.length ||
-      (source &&
-        ((source.url === origin.url && origin.kind !== "owned") ||
-          source.provider !== origin.provider)) ||
-      (method === "copy.recoverShare" && !source)
-    )
-      throw new AppError(
-        "OWNERSHIP_UNVERIFIED",
-        "请先完成目标文件核验，并填写本人新建的分享链接。",
-      );
-    services.assertNoActiveJobs(copy.accountId);
-    return services.authenticated(copy.accountId, async (a, p) => {
-      if (a.uid !== copy.ownerUid)
+    const accountId = services.repo.getCopy(copyId).accountId;
+    const source = text ? parseShare(text, code) : null;
+    services.assertNoActiveJobs(accountId);
+    return services.authenticated(accountId, async (a, p) => {
+      const copy = services.repo.getCopy(copyId);
+      const resource = services.repo.getResource(copy.resourceId);
+      const origin = copySource(copy, resource);
+      if (
+        !copy.folderId || !copy.ownerUid || !copy.verifiedAt || !copy.files.length ||
+        (source &&
+          ((source.url === origin.url && origin.kind !== "owned") ||
+            source.provider !== origin.provider)) ||
+        (method === "copy.recoverShare" && !source)
+      )
+        throw new AppError(
+          "OWNERSHIP_UNVERIFIED",
+          "请先完成目标文件核验，并填写本人新建的分享链接。",
+        );
+      if (copy.accountId !== accountId || a.uid !== copy.ownerUid)
         throw new AppError("ACCOUNT_UID_MISMATCH", "文件归属UID不匹配。");
       const actual = await p.list(a, copy.folderId!);
       // Only the explicitly confirmed manifest participates in this share.
@@ -104,20 +104,45 @@ export function createSharingHandlers(
           "目标文件发生变化，请先核对网盘目录。",
         );
       let share;
+      let freshlyVerified = false;
+      const requestKey = copyShareRequestKey(copyId);
       try {
-        share =
-          method === "copy.createShare"
-            ? await p.findOwnShare(a, copy.files)
-            : await p.recoverOwnShare(a, source!, copy.files);
-        if (!share) {
-          services.db.run(
-            "UPDATE jobs SET checkpoint=? WHERE copy_id=? AND kind='transfer' AND stage<>?",
-            "share_requested",
-            copy.id,
-            "completed",
-          );
+        const recovery = services.db.setting(requestKey, false) || !!services.db.get(
+          `SELECT 1 FROM jobs j LEFT JOIN telegram_resource_items i ON i.job_id=j.id
+           WHERE j.copy_id=? AND j.kind='transfer'
+             AND (j.checkpoint='share_requested' OR i.share_state='review') LIMIT 1`,
+          copy.id,
+        );
+        if (method === "copy.recoverShare") {
+          share = await p.recoverOwnShare(a, source!, copy.files);
+        } else if (copy.shareId && copy.shareUrl && copy.shareOwnerUid) {
+          share = {
+            id: copy.shareId,
+            url: copy.shareUrl,
+            ownerUid: copy.shareOwnerUid,
+            code: (await services.secrets.get(`share:${copy.id}`)) ?? "",
+          };
+        } else if (recovery) {
+          share = await p.findOwnShare(a, copy.files);
+        } else {
+          services.db.transaction(() => {
+            services.db.setSetting(requestKey, true);
+            services.db.run(
+              "UPDATE jobs SET checkpoint=? WHERE copy_id=? AND kind='transfer' AND stage<>?",
+              "share_requested",
+              copy.id,
+              "completed",
+            );
+          });
           share = await p.createShare(a, copy.files, resource.title);
+          freshlyVerified = share.manifestVerified === true;
         }
+        if (!share)
+          throw new AppError(
+            "UNCERTAIN_SHARE_RESULT",
+            "原分享请求的结果仍待核对，未创建新分享。",
+            true,
+          );
       } catch (error) {
         services.db.run(
           "UPDATE copies SET error=? WHERE id=?",
@@ -138,7 +163,7 @@ export function createSharingHandlers(
       if (
         parsedShare.provider !== origin.provider ||
         (parsedShare.url === origin.url && origin.kind !== "owned") ||
-        !(await p.verifyShare(a, share.id, copy.files, share.code))
+        (!freshlyVerified && !(await p.verifyShare(a, share.id, copy.files, share.code)))
       )
         throw new AppError(
           "OWNERSHIP_UNVERIFIED",
@@ -167,6 +192,7 @@ export function createSharingHandlers(
           now(),
           copyId,
         );
+        services.db.run("DELETE FROM settings WHERE key=?", requestKey);
         services.db.run(
           "UPDATE jobs SET stage=?,checkpoint=?,error=NULL,updated_at=? WHERE copy_id=? AND kind='transfer' AND stage<>?",
           "completed",
@@ -381,9 +407,9 @@ export function createSharingHandlers(
       // Copy only the saved address; checking health is a separate explicit action.
       return {
         text:
-          share.provider === "baidu"
+          share.provider === "baidu" || share.provider === "xunlei"
             ? shareUrlWithCode(share.url, share.code)
-            : `${share.url}${share.code ? `\n提取码：${share.code}` : ""}`,
+            : formatShareCopyText(share.url, share.code),
       };
     },
     "copies.check": async (object) => {
@@ -409,13 +435,7 @@ export function createSharingHandlers(
         );
         if (source.provider !== origin.provider)
           throw new AppError("INVALID_LINK", "本人分享与资源网盘不一致。");
-        const url = new URL(source.url);
-        if (source.code)
-          url.searchParams.set(
-            source.provider === "guangya" ? "code" : "pwd",
-            source.code,
-          );
-        target = url.href;
+        target = shareUrlWithCode(source.url, source.code);
       }
       await services.ports.openAccountPage(
         services.account(copy.accountId),

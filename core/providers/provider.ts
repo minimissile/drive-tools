@@ -41,6 +41,8 @@ export interface OwnShare {
   url: string;
   code: string;
   ownerUid: string;
+  /** The create call checked ownership and the requested file manifest. */
+  manifestVerified?: true;
   /** Official App command returned by the provider, never derived from the URL. */
   passphrase?: string;
   /** Link creation succeeded, but the independent command step could not finish. */
@@ -52,6 +54,11 @@ export interface OwnShare {
 export type ShareCreatedHandler = (share: OwnShare) => Promise<void>;
 export interface TransferResult {
   taskId: string | null;
+}
+export interface TransferSource {
+  inspect(parentId: string, page: number): Promise<ShareInspection>;
+  /** Resolve read-only prerequisites before the caller journals the remote write. */
+  prepare(selected: RemoteFile[], path: string): Promise<() => Promise<TransferResult>>;
 }
 export interface DriveProvider {
   readSharePassphrase?(account: Account, share: OwnShare): Promise<string>;
@@ -96,6 +103,14 @@ export interface DriveProvider {
   /** Explicit, resumable own-directory metadata reads; null next means complete. */
   listPage?(account: Account, parentId: string, cursor?: string): Promise<import("../../shared/drive-sync").DriveListPage>;
   ensureFolder(account: Account, path: string): Promise<string>;
+  /** Resolve the parent before the caller records a fresh archive folder request. */
+  prepareArchiveFolder?(account: Account, path: string): Promise<(() => Promise<string>) | null>;
+  openTransferSource?(account: Account, source: ShareInput): Promise<TransferSource>;
+  assertArchiveTransferSize?(
+    account: Account,
+    source: ShareInput,
+    selected: RemoteFile[],
+  ): Promise<void>;
   transfer(
     account: Account,
     source: ShareInput,
@@ -104,6 +119,7 @@ export interface DriveProvider {
     path: string,
   ): Promise<TransferResult>;
   poll(account: Account, taskId: string): Promise<boolean>;
+  pollTransfer?(account: Account, taskId: string): Promise<boolean>;
   createShare(
     account: Account,
     files: RemoteFile[],
@@ -132,7 +148,10 @@ export interface DriveProvider {
     code?: string,
   ): Promise<OwnShare | null>;
   findOwnShare(account: Account, files: RemoteFile[]): Promise<OwnShare | null>;
-  ownShareLookup?(account: Account): Promise<(files: RemoteFile[], shareId?: string) => Promise<OwnShare | null>>;
+  ownShareLookup?(
+    account: Account,
+    signal?: AbortSignal,
+  ): Promise<(files: RemoteFile[], shareId?: string) => Promise<OwnShare | null>>;
   recoverOwnShare(
     account: Account,
     source: ShareInput,

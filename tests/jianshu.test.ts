@@ -16,7 +16,7 @@ import type {
 } from "../shared/jianshu";
 import type { ResourceCopy, Resource } from "../shared/types";
 import type { WebsiteAccount } from "../shared/website-accounts";
-import { jianshuHtml } from "../core/jianshu/content";
+import { jianshuArticleHtml } from "../shared/jianshu-markup";
 import { JianshuSourceCollector } from "../core/jianshu/sources";
 import { AppError } from "../core/errors";
 import { jianshuDraftUrl } from "../shared/jianshu";
@@ -410,6 +410,55 @@ test("贴吧同帖归档保留旧稿，首楼线索和图片不成为交付物",
   }
 });
 
+test("固定直达链接补入可点击正文，同稿手写链接去重并保留交接快照", async () => {
+  const f = fixture();
+  const direct = "https://panxu.site/go/jianshu123";
+  const migrated = "https://new.panxu.site/go/jianshu123";
+  let currentRedirect = direct;
+  f.deps.resourcePublishedUrls = (resourceId) => {
+    assert.equal(resourceId, f.copy.resourceId);
+    return { redirectUrl: currentRedirect, redirectIssue: null };
+  };
+  try {
+    const draft = create(f, {
+      copyId: f.copy.id,
+      accountId: f.account.id,
+      body: `${text}\n\n[查阅资料](${direct})`,
+    });
+    assert.equal(draft.delivery.redirectUrl, direct);
+    assert.equal(draft.delivery.text.split(direct).length - 1, 1);
+
+    const exampleOnly = save(f, draft, {
+      body: `${text}\n\n\`\`\`\n${direct}\n\`\`\``,
+    });
+    assert.equal(
+      exampleOnly.delivery.html.split(`href="${direct}"`).length - 1,
+      1,
+    );
+    assert.match(exampleOnly.delivery.html, /<blockquote>.*直达链接/s);
+    const revision = {
+      id: exampleOnly.article.id,
+      revision: exampleOnly.article.revision,
+    };
+    await f.service.prepare(revision);
+    assert.equal(f.state.prepared?.redirectUrl, direct);
+
+    currentRedirect = migrated;
+    const prepared = f.service.get(revision.id);
+    assert.equal(prepared.delivery.redirectUrl, direct);
+    assert.ok(
+      prepared.issues.some((issue) =>
+        issue.text.includes("当前固定直达链接与交接时不同"),
+      ),
+    );
+    const reopened = f.service.resolve({ ...revision, notPublished: true });
+    assert.equal(reopened.delivery.redirectUrl, migrated);
+    assert.ok(reopened.delivery.text.includes(`直达链接：${migrated}`));
+  } finally {
+    f.close();
+  }
+});
+
 test("手写无资源稿件、请求去重、版本冲突和历史记录持久化", () => {
   const f = fixture();
   try {
@@ -672,14 +721,13 @@ test("重启中断不会自动重复生成或官网交接；关闭后异步结�
 });
 
 test("交付HTML只呈现文字，不执行脚本或插入不可信HTML", () => {
-  const html = jianshuHtml(
-    "<script>标题</script>",
-    "<img src=x onerror=alert(1)>\n\n## 小节",
+  const html = jianshuArticleHtml(
+    "<img src=x onerror=alert(1)>\n\n## 小节\n正文",
   );
   assert.ok(!html.includes("<script>"));
   assert.ok(!html.includes("<img src="));
   assert.match(html, /&lt;img/);
-  assert.match(html, /<h3>小节<\/h3>/);
+  assert.match(html, /<p><strong>小节<\/strong><\/p>\s*<p>正文<\/p>/);
 });
 
 test("默认封面与第一版同事务创建，并发新建只读取一次封面", async () => {

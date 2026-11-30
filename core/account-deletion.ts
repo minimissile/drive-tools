@@ -179,6 +179,27 @@ export class AccountDeletion {
             "DELETE FROM runtime_logs WHERE domain='drive-sync' AND account_id=?",
             accountId,
           );
+          this.db.run(
+            `DELETE FROM secrets WHERE key IN (
+              SELECT 'share-backfill:code:' || i.id FROM operation_items i JOIN operation_runs r ON r.id=i.run_id
+              WHERE r.kind='share-backfill' AND json_extract(r.config,'$.accountId')=?
+            )`,
+            accountId,
+          );
+          this.db.run(
+            "DELETE FROM operation_runs WHERE kind='share-backfill' AND json_extract(config,'$.accountId')=?",
+            accountId,
+          );
+          this.db.run(
+            "DELETE FROM runtime_logs WHERE domain='share-backfill' AND account_id=?",
+            accountId,
+          );
+          this.db.run(
+            "DELETE FROM settings WHERE key IN (?,?,?)",
+            `share-backfill:next:${accountId}`,
+            `share-backfill:retry:${accountId}`,
+            `share-backfill:interval:${accountId}`,
+          );
           for (const row of this.db.all<{ key: string }>(
             "SELECT key FROM settings WHERE key LIKE 'share-creation:%' AND json_valid(value) AND json_extract(value,'$.accountId')=?",
             accountId,

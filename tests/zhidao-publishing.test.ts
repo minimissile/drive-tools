@@ -568,3 +568,248 @@ test("待发布列表排除已提交/提交中/待核对来源，分页计数一
     await f.cleanup();
   }
 });
+
+test("真实失败回归：登录状态版本17→19，旧任务显式继续后核对相同UID并复用4条表格", async () => {
+  const f = await publishingFixture();
+  try {
+    const sources = f.seed(4);
+    const ref = { kind: "zhidao" as const, id: f.account.id };
+    const envs = f.service.environments;
+    const original = envs.stamp(ref);
+    const run = f.service.zhidao.store.create(
+      "publish",
+      "爱情契约问答",
+      {
+        itemIds: sources.map((item) => item.id),
+        accountId: f.account.id,
+        taskName: "爱情契约问答",
+        uploadMode: "batch-v1",
+        environmentStamps: {
+          [f.account.id]: { ...original, identityRevision: 17 },
+        },
+        // Old persisted tasks have no publisherUid snapshot.
+      },
+      4,
+    );
+    f.service.db.run(
+      "UPDATE browser_environment_identities SET revision=19 WHERE id=?",
+      original.identityId,
+    );
+    f.service.zhidao.store.state(
+      run.id,
+      "failed",
+      "账号环境或登录身份已变化，请重新准备内容后再提交。",
+    );
+    assert.equal(envs.identityCurrent(ref), false);
+    await f.invoke("zhidao.resume", { id: run.id, authorized: true });
+    await f.service.zhidao.settled(run.id);
+    const current = f.service.zhidao.store.run(run.id);
+    assert.equal(current.status, "completed");
+    assert.equal(current.done, 4);
+    assert.equal(current.config.publisherUid, f.state.identity);
+    assert.equal(
+      (current.config.environmentStamps as any)[f.account.id].identityRevision,
+      19,
+    );
+    assert.equal(envs.identityCurrent(ref), true);
+    assert.equal(f.events.filter((event) => event.type === "upload").length, 1);
+    assert.deepEqual(
+      f.service.zhidao.store.items(run.id).map((item) => item.key),
+      sources.map((item) => item.id),
+    );
+    const workbook = f.events.find((event) => event.type === "upload")!.rows!;
+    assert.equal(workbook.length, 5);
+    assert.deepEqual(
+      workbook.slice(1).map((row) => [row[1], row[2]]),
+      sources.map((item) => [item.question, item.answer]),
+    );
+    assert.deepEqual(
+      f.service.zhidao.store.items(sources[0].runId),
+      sources,
+      "原问答及链接不重建",
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const reason of [
+  "identity",
+  "environment",
+  "binding",
+  "snapshot",
+  "unknown",
+] as const)
+  test(`登录版本变化恢复仍拦截${reason}，不发送表格或刷新旧绑定`, async () => {
+    const f = await publishingFixture();
+    try {
+      const sources = f.seed(2),
+        ref = { kind: "zhidao" as const, id: f.account.id };
+      const envs = f.service.environments,
+        original = envs.stamp(ref);
+      const run = f.service.zhidao.store.create(
+        "publish",
+        "恢复边界测试",
+        {
+          itemIds: sources.map((item) => item.id),
+          accountId: f.account.id,
+          taskName: "恢复边界测试",
+          uploadMode: "batch-v1",
+          publisherUid:
+            reason === "snapshot" ? "different-original-uid" : f.state.identity,
+          environmentStamps: { [f.account.id]: original },
+        },
+        2,
+      );
+      envs.invalidateIdentity(ref);
+      if (reason === "identity") f.state.identity = "different-login-uid";
+      if (reason === "environment") {
+        const environment = envs.get(original.environmentId);
+        f.service.db.run(
+          "UPDATE browser_environments SET data=? WHERE id=?",
+          JSON.stringify({
+            ...environment,
+            revision: environment.revision + 1,
+          }),
+          environment.id,
+        );
+      }
+      if (reason === "binding") {
+        envs.registerAccount(ref);
+      }
+      if (reason === "unknown")
+        f.service.zhidao.store.put(run.id, sources[0].id, {
+          ...sources[0],
+          id: "unknown-fixture",
+          runId: run.id,
+          key: sources[0].id,
+          status: "uncertain",
+        });
+      await f.invoke("zhidao.resume", { id: run.id, authorized: true });
+      await f.service.zhidao.settled(run.id);
+      const current = f.service.zhidao.store.run(run.id);
+      assert.notEqual(current.status, "completed");
+      assert.deepEqual(
+        (current.config.environmentStamps as any)[f.account.id],
+        original,
+      );
+      assert.equal(
+        f.events.filter((event) => event.type === "upload").length,
+        0,
+      );
+      if (["environment", "binding", "unknown"].includes(reason))
+        assert.equal(
+          f.events.filter((event) => event.path === "/api/logininfo").length,
+          1,
+          "仅包含fixture的初始登录检查，不冒然重检未知提交",
+        );
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+test("排队之后登录版本变化仍拦截首轮提交，显式继续时才允许重新验证", async () => {
+  const f = await publishingFixture();
+  try {
+    const [source] = f.seed(1),
+      ref = { kind: "zhidao" as const, id: f.account.id };
+    const run = await f.invoke("zhidao.start", {
+      kind: "publish",
+      authorized: true,
+      input: {
+        accountId: f.account.id,
+        taskName: "排队边界测试",
+        itemIds: [source.id],
+      },
+    });
+    f.service.environments.invalidateIdentity(ref);
+    await f.service.zhidao.settled(run.id);
+    assert.equal(f.service.zhidao.store.run(run.id).status, "failed");
+    assert.equal(f.events.filter((event) => event.type === "upload").length, 0);
+    await f.invoke("zhidao.resume", { id: run.id, authorized: true });
+    await f.service.zhidao.settled(run.id);
+    assert.equal(f.service.zhidao.store.run(run.id).status, "completed");
+    assert.equal(f.events.filter((event) => event.type === "upload").length, 1);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("恢复核验期间Cookie再次变化，不把旧响应当作新登录证明", async () => {
+  const f = await publishingFixture();
+  let release!: () => void;
+  try {
+    const [source] = f.seed(),
+      ref = { kind: "zhidao" as const, id: f.account.id };
+    const original = f.service.environments.stamp(ref);
+    const run = f.service.zhidao.store.create(
+      "publish",
+      "核验竞争测试",
+      {
+        accountId: f.account.id,
+        taskName: "核验竞争测试",
+        itemIds: [source.id],
+        uploadMode: "batch-v1",
+        environmentStamps: { [f.account.id]: original },
+      },
+      1,
+    );
+    f.service.environments.invalidateIdentity(ref);
+    f.state.identityGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await f.invoke("zhidao.resume", { id: run.id, authorized: true });
+    while (
+      f.events.filter((event) => event.path === "/api/logininfo").length < 2
+    )
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    f.service.environments.invalidateIdentity(ref);
+    release();
+    await f.service.zhidao.settled(run.id);
+    assert.equal(f.events.filter((event) => event.type === "upload").length, 0);
+    assert.deepEqual(
+      (f.service.zhidao.store.run(run.id).config.environmentStamps as any)[
+        f.account.id
+      ],
+      original,
+    );
+    assert.equal(f.service.environments.identityCurrent(ref), false);
+  } finally {
+    release?.();
+    await f.cleanup();
+  }
+});
+
+test("身份或Cookie在权限读取时变化，发送表格前拦截且不误记为已发送或未知", async () => {
+  const f = await publishingFixture();
+  try {
+    const [source] = f.seed(),
+      ref = { kind: "zhidao" as const, id: f.account.id };
+    const original = f.service.zhidao.client.publishingRights.bind(
+      f.service.zhidao.client,
+    );
+    f.service.zhidao.client.publishingRights = async (id) => {
+      const rights = await original(id);
+      f.service.environments.invalidateIdentity(ref);
+      return rights;
+    };
+    const run = await f.invoke("zhidao.start", {
+      kind: "publish",
+      input: {
+        accountId: f.account.id,
+        taskName: "发送前校验",
+        itemIds: [source.id],
+      },
+      authorized: true,
+    });
+    await f.service.zhidao.settled(run.id);
+    assert.equal(f.events.filter((event) => event.type === "upload").length, 0);
+    assert.equal(f.service.zhidao.store.items(run.id).length, 0);
+    assert.match(
+      f.service.zhidao.store.run(run.id).message,
+      /账号环境或登录身份已变化/,
+    );
+  } finally {
+    await f.cleanup();
+  }
+});

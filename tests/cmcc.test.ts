@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { CmccProvider, cmccSignature } from "../core/providers/cmcc";
 import { decodeCmccShare, encodeCmccShare } from "../core/providers/cmcc-share";
 import { WebTokenSession } from "../core/providers/web-token-session";
@@ -12,9 +13,9 @@ import {
 import { parseShare } from "../core/links";
 import { safeMessage } from "../core/errors";
 import { fixture } from "./helpers";
-import type { Account, Resource } from "../shared/types";
+import type { Account, RemoteFile, Resource } from "../shared/types";
 import type { DriveDirectory } from "../shared/drive-files";
-import type { JsonObject, ProviderTransport } from "../core/providers/provider";
+import type { DriveProvider, JsonObject, ProviderTransport } from "../core/providers/provider";
 
 const account = {
   id: "cmcc-account",
@@ -28,6 +29,40 @@ const account = {
   lastVerifiedAt: null,
   error: null,
 } satisfies Account;
+
+test("删除共用父目录下的异常目录，仅失效该目录涉及的副本验证", async () => {
+  const f = await fixture();
+  try {
+    const removed = await f.add(false);
+    const kept = await f.add(false, { title: "另一份已归档资源", sourceText: "https://pan.quark.cn/s/verified123" });
+    const stamp = "2026-11-28T00:00:00.000Z";
+    for (const [copyId, name] of [[removed.copyId, "异常目录"], [kept.copyId, "正常目录"]])
+      f.app.db.run("UPDATE copies SET directory=?,verified_at=?,share_verified_at=? WHERE id=?", `/盘序资源/${name}`, stamp, stamp, copyId);
+    const folder = (id: string, name: string, parentId: string): RemoteFile => ({
+      id, name, parentId, isDirectory: true, size: null,
+    });
+    const target = folder("target", "异常目录", "base");
+    const sibling = folder("sibling", "正常目录", "base");
+    let files = [target, sibling];
+    const provider: DriveProvider = f.provider;
+    provider.list = async (_account, parent) => parent === "0" ? [folder("base", "盘序资源", "0")] : files;
+    provider.manageFile = async (_account, input) => {
+      assert.equal(input.action, "delete");
+      assert.equal(input.file?.id, target.id);
+      files = [sibling];
+    };
+    const receipt = await f.app.invoke("drive.write", {
+      operationId: randomUUID(), accountId: f.account.id, path: "/盘序资源",
+      action: "delete", files: [target], confirmed: true,
+    }) as { state: string };
+    assert.equal(receipt.state, "success");
+    assert.equal(f.app.repo.getCopy(removed.copyId).verifiedAt, null);
+    assert.equal(f.app.repo.getCopy(kept.copyId).verifiedAt, stamp);
+    assert.equal(f.app.repo.getCopy(kept.copyId).shareVerifiedAt, stamp);
+  } finally {
+    await f.cleanup();
+  }
+});
 const authorization =
   "Basic " + Buffer.from("pc:13800000000:fixture-token").toString("base64");
 function mock() {
@@ -171,7 +206,7 @@ function mock() {
     files,
   };
 }
-test("139 分享传输按明文签名、按官方端点编码，建链后核对归属", async () => {
+test("139 分享传输按明文签名、按官方端点编码，启用自动填充并核对提取码", async () => {
   const f = mock();
   let writes = 0;
   f.transport.text = async (id, address, init) => {
@@ -191,9 +226,11 @@ test("139 分享传输按明文签名、按官方端点编码，建链后核对�
     if (writing) {
       writes++;
       assert.deepEqual(body.getOutLinkReq.coIDLst, { item: ["file-1"] });
+      assert.equal(body.getOutLinkReq.encrypt, 1);
+      assert.equal(body.getOutLinkReq.passwdAutoFill, 1);
       data = {
         getOutLinkRes: {
-          getOutLinkResSet: [{ linkID: "own-link", passwd: "abcd" }],
+          getOutLinkResSet: [{ linkID: "own-link", passwd: "Ab12" }],
         },
       };
     } else if (url.pathname.endsWith("getOutLinkGeneral")) {
@@ -206,7 +243,7 @@ test("139 分享传输按明文签名、按官方端点编码，建链后核对�
         },
       };
     } else {
-      assert.equal(body.getOutLinkInfoReq.passwd, "abcd");
+      assert.equal(body.getOutLinkInfoReq.passwd, "Ab12");
       data = {
         nodNum: 1,
         caLst: null,
@@ -238,6 +275,7 @@ test("139 分享传输按明文签名、按官方端点编码，建链后核对�
   );
   assert.equal(own.ownerUid, account.uid);
   assert.equal(own.expiresAt, null);
+  assert.equal(own.code, "Ab12");
   assert.equal(writes, 1);
 });
 test("139 按官方名称注册，接口与登录域名不跨渠道", () => {
@@ -496,6 +534,35 @@ test("139 复用目录、新建、重命名与回收站删除使用本人文件I
     m.calls.some((c) => c.url.pathname.includes("/recyclebin/")),
     false,
   );
+});
+test("139 电报任务按已定位的父目录 ID 创建专用目录，无需分页扫描其已有资源", async () => {
+  const m = mock();
+  const create = await m.provider.prepareArchiveFolder(account, "/资料/新资源__abcd1234");
+  assert(create);
+  assert.equal(m.calls.filter(c => c.url.pathname === "/hcy/file/create").length, 0);
+  assert.equal(await create(), "created-dir");
+  assert.deepEqual(
+    m.calls.filter(c => c.url.pathname === "/hcy/file/list").map(c => c.body.parentFileId),
+    ["/"],
+  );
+  const receipt = m.calls.at(-1);
+  assert.equal(receipt?.url.pathname, "/hcy/file/create");
+  assert.equal(receipt?.body.parentFileId, "folder-1");
+  assert.equal(receipt?.body.fileRenameMode, "auto_rename");
+});
+test("139 电报专用目录若被改名或返回已有目录，保留远端结果待核对", async () => {
+  for (const data of [
+    { fileId: "different", fileName: "改名的目录" },
+    { fileId: "existing", fileName: "新资源__abcd1234", exist: true },
+  ]) {
+    const m = mock();
+    m.control.override = (url) => url.pathname === "/hcy/file/create"
+      ? { success: true, code: "0000", data }
+      : undefined;
+    const create = await m.provider.prepareArchiveFolder(account, "/资料/新资源__abcd1234");
+    assert(create);
+    await assert.rejects(create, { code: "FILES_CHANGED", uncertain: true });
+  }
 });
 test("139 写入中断只提交一次，并标记结果待核对", async () => {
   const m = mock();

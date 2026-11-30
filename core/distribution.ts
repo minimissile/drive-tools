@@ -2,27 +2,101 @@ import {
   setImmediate as yieldLoop,
   setTimeout as wait,
 } from "node:timers/promises";
+import { randomInt } from "node:crypto";
 import type { z } from "zod";
 import {
   distributionPlatform,
   distributionBatchSize,
+  distributionRequiresManualSubmission,
+  distributionSubmittedStatuses,
+  qqqDefaultBatchSize,
+  qqqSubmissionMode,
   type DistributionPlatformId,
   type DistributionTask,
   type DistributionReadiness,
+  type DistributionRunLimits,
+  type DistributionRunSettings,
+  type DistributionSubmitResult,
+  type DistributionSubmissionItem,
+  type DistributionSubmissionMode,
+  type DistributionPlatform,
+  type DistributionManualReceiptState,
   type distributionListInput,
   type distributionResolveInput,
 } from "../shared/distribution";
+import { qqqCategory } from "../shared/distribution-qqq-categories";
+import type { Provider } from "../shared/types";
 import { Database, now } from "./database";
 import { AppError, safeMessage } from "./errors";
 import { parseShare } from "./links";
 import type { AppPorts } from "./ports";
 import type { SecretStore } from "./secrets";
-import { DistributionStore } from "./distribution/store";
 import {
+  DistributionStore,
+  type DistributionTaskOutcome,
+} from "./distribution/store";
+import {
+  isSingleFileShare,
   libraryShareCounts,
   shareSource,
   shareSourcePage,
 } from "./distribution/sources";
+
+const trialPageSize = 50;
+type PreparedShare = DistributionSubmissionItem & { singleFile: boolean };
+
+function linkIssue(platform: DistributionPlatform, item: PreparedShare) {
+  if (platform.id === "vde51" && [...item.title.trim()].length < 3)
+    return {
+      status: "blocked",
+      message: "51 影源网的标题至少需要 3 个字，请在资源库补充后更新链接。",
+    } as const;
+  if (
+    platform.id === "free4share" &&
+    (!item.title.trim() || !item.description?.trim())
+  )
+    return {
+      status: "blocked",
+      message: "Free4Share 投稿需要标题和简介，请在资源库补充后更新链接。",
+    } as const;
+  if (
+    platform.id === "free4share" &&
+    (item.code.trim().length > 64 || /\s/.test(item.code.trim()))
+  )
+    return {
+      status: "blocked",
+      message: "Free4Share 的提取码不能含空格或超过 64 个字符，请在资源库检查。",
+    } as const;
+  if (item.singleFile)
+    return {
+      status: "skipped",
+      message: "混合盘只接收文件夹分享，已跳过这条单文件分享。",
+    } as const;
+  if (
+    item.code &&
+    (platform.codePolicy === "public_only" ||
+      (platform.codePolicy === "baidu_xunlei_only" &&
+        !["baidu", "xunlei"].includes(item.provider)))
+  )
+    return {
+      status: "blocked",
+      message: "该平台要求此类网盘使用无提取码的分享链接。",
+    } as const;
+  if (
+    platform.id === "cuppaso" &&
+    !/^https:\/\/(?:pan\.quark\.cn\/s\/[A-Za-z0-9]{5,12}|pan\.xunlei\.com\/s\/[A-Za-z0-9_-]+)$/.test(item.link)
+  )
+    return {
+      status: "skipped",
+      message: "官网表单无法识别完整链接，已跳过。",
+    } as const;
+}
+
+function characterLimit(platform: DistributionPlatform) {
+  return (
+    platform.characterLimit ?? (platform.id === "pansoo97" ? Infinity : 50_000)
+  );
+}
 
 /** Platform-local durable queues. Only explicit Prepare/Start may access remote websites. */
 export class Distribution {
@@ -47,6 +121,136 @@ export class Distribution {
       platforms: this.store.summary(),
     };
   }
+  configureRun(
+    platformId: DistributionPlatformId,
+    settings: DistributionRunSettings,
+  ) {
+    const limit = distributionBatchSize(
+      distributionPlatform(platformId),
+      Infinity,
+    );
+    if (settings.maxLinks !== null && settings.maxLinks > limit)
+      throw new AppError(
+        "DISTRIBUTION_BATCH_LIMIT",
+        `此平台每批最多提交 ${limit} 条链接。`,
+      );
+    const saved = this.store.saveRunSettings(platformId, settings);
+    this.changed();
+    return saved;
+  }
+  async copySubmissionDraft(taskId: string) {
+    const task = this.store.get(taskId);
+    const submission = distributionPlatform(task.platformId).submission;
+    const canCopy =
+      submission === "manual"
+        ? task.status === "ready"
+        : submission === "assisted" && task.status === "uncertain";
+    if (!canCopy)
+      throw new AppError(
+        "DISTRIBUTION_DRAFT_UNAVAILABLE",
+        "这条记录当前没有可复制的投稿资料。",
+      );
+    const item = await this.submissionItem(task);
+    if (submission === "manual") return item.link;
+    return [item.title, item.link, item.code ? `提取码：${item.code}` : ""]
+      .filter(Boolean)
+      .join("\n");
+  }
+  async fillManualDraft(input: { taskId: string } | { platformId: DistributionPlatformId }) {
+    const platformId = "platformId" in input
+      ? input.platformId
+      : this.store.get(input.taskId).platformId;
+    this.assertIdle(platformId);
+    const platform = distributionPlatform(platformId);
+    const sessions = this.ports.distributionSessions;
+    if (platform.submission !== "manual" || !sessions?.fillManualDraft)
+      throw new AppError("UNAVAILABLE", "此渠道的官网填表不可用。");
+    const previous = await this.syncManualResults(platformId);
+    const batchSize = distributionBatchSize(platform, this.store.runSettings(platformId).maxLinks);
+    const tasks = "taskId" in input
+      ? [this.store.get(input.taskId)]
+      : platform.supportedProviders
+        ? this.store.trialCandidates(platform, batchSize)
+        : this.store.next(platformId, batchSize);
+    if (!tasks.length)
+      throw new AppError("DISTRIBUTION_DRAFT_UNAVAILABLE", "当前没有可准备的待分发链接。");
+    if (tasks.some((task) => task.status !== "ready" ||
+      (platform.supportedProviders && !platform.supportedProviders.includes(task.provider))))
+      throw new AppError("DISTRIBUTION_DRAFT_UNAVAILABLE", "这条分享当前不可用于此渠道投稿。");
+    const items = await Promise.all(tasks.map((task) => this.submissionItem(task)));
+    this.assertIdle(platformId);
+    if (tasks.some((task) => this.store.get(task.id).status !== "ready"))
+      throw new AppError("DISTRIBUTION_DRAFT_UNAVAILABLE", "待分发队列已变化，请刷新后重试。");
+    const prepared = new Set(tasks.map(({ id }) => id));
+    await sessions.fillManualDraft(
+      platformId,
+      items,
+      previous.complete && previous.unresolved === 0,
+      (receipt) => {
+        if (!this.closed) this.recordManualResults(platformId, receipt, prepared);
+      },
+    );
+    return items.length;
+  }
+  async syncManualResults(platformId: DistributionPlatformId) {
+    this.assertIdle(platformId);
+    if (distributionPlatform(platformId).submission !== "manual")
+      throw new AppError("UNAVAILABLE", "此渠道无需手动同步官网结果。");
+    const receipts = await this.ports.distributionSessions?.readManualReceipts?.(platformId);
+    if (!receipts?.complete) return { updated: 0, unresolved: 0, complete: false };
+    this.assertIdle(platformId);
+    return this.recordManualResults(platformId, receipts);
+  }
+  private recordManualResults(
+    platformId: DistributionPlatformId,
+    receipts: DistributionManualReceiptState,
+    prepared?: ReadonlySet<string>,
+  ) {
+    let updated = 0;
+    let unresolved = 0;
+    let changed = false;
+    this.db.transaction(() => {
+      if (prepared && !receipts.complete && !receipts.results.length) {
+        for (const taskId of prepared) {
+          if (this.store.get(taskId).status !== "ready") continue;
+          this.store.event(taskId, "uncertain", "已在官网点击提交，正在等待逐条回执。");
+          changed = true;
+        }
+      }
+      for (const result of receipts.results) {
+        let share;
+        try {
+          share = parseShare(result.link);
+        } catch {
+          unresolved++;
+          continue;
+        }
+        const task = this.store.findByShareKey(platformId, `${share.provider}:${share.shareKey}`);
+        if (!task || (prepared && !prepared.has(task.id))) {
+          unresolved++;
+          continue;
+        }
+        if (result.status !== "accepted") {
+          if (prepared && task.status === "uncertain" && receipts.complete) {
+            this.store.event(task.id, "uncertain", "官网结果待核对。", result.message);
+            changed = true;
+          }
+          unresolved++;
+          continue;
+        }
+        if (distributionSubmittedStatuses.includes(task.status)) continue;
+        if (task.status !== "ready" && task.status !== "uncertain") {
+          unresolved++;
+          continue;
+        }
+        this.store.event(task.id, "submitted", "已核对官网提交回执。", result.message);
+        this.store.reconcileBatch(task.batchId);
+        updated++;
+      }
+    });
+    if (changed || updated) this.changed();
+    return { updated, unresolved, complete: receipts.complete };
+  }
   list(input: z.output<typeof distributionListInput>) {
     return { ...this.store.list(input), platformId: input.platformId };
   }
@@ -63,21 +267,16 @@ export class Distribution {
       const readiness = await this.inspect(platformId);
       if (this.closed) return;
       signal.throwIfAborted();
-      const unresolved = this.db.get<{ n: number }>(
-        "SELECT COUNT(*) n FROM distribution_tasks WHERE platform_id=? AND status='uncertain'",
-        platformId,
-      )!.n;
       this.store.state(
         platformId,
-        readiness.status === "ready" && !unresolved ? "ready" : "blocked",
-        unresolved
-          ? `有 ${unresolved} 条提交结果待核对，核对前不会继续自动分发。`
-          : readiness.message,
+        readiness.status === "ready" ? "ready" : "blocked",
+        readiness.message,
         readiness,
       );
     });
   }
-  start(platformId: DistributionPlatformId) {
+  start(platformId: DistributionPlatformId, limits?: DistributionRunLimits) {
+    this.assertAutomatic(platformId);
     const run = this.store.run(platformId);
     const readiness = run.readiness
       ? (JSON.parse(run.readiness) as DistributionReadiness)
@@ -87,17 +286,47 @@ export class Distribution {
         "DISTRIBUTION_NOT_READY",
         "请先准备全库链接，并完成当前平台登录与规则检查。",
       );
-    if (
-      this.db.get(
-        "SELECT id FROM distribution_tasks WHERE platform_id=? AND status='uncertain' LIMIT 1",
-        platformId,
-      )
-    )
+    return this.launch(platformId, (signal) =>
+      this.work(platformId, signal, undefined, limits),
+    );
+  }
+  trial(platformId: DistributionPlatformId, provider?: Provider) {
+    this.assertAutomatic(platformId);
+    const platform = distributionPlatform(platformId);
+    if (platform.format === "unverified")
       throw new AppError(
-        "DISTRIBUTION_UNCERTAIN",
-        "请先核对未知结果，避免重复提交。",
+        "DISTRIBUTION_NOT_READY",
+        "该平台的投稿规则尚未核实。",
       );
-    return this.launch(platformId, (signal) => this.work(platformId, signal));
+    const sessions = this.ports.distributionSessions;
+    if (!sessions)
+      throw new AppError("UNAVAILABLE", "当前环境不能打开投稿窗口。");
+    if (provider && platform.supportedProviders && !platform.supportedProviders.includes(provider))
+      throw new AppError("DISTRIBUTION_NO_SAMPLE", "该平台不接收所选网盘的链接。");
+    const trialPlatform = provider ? { ...platform, supportedProviders: [provider] } : platform;
+    const candidates = this.store.trialCandidates(trialPlatform, trialPageSize);
+    if (!candidates.length)
+      throw this.noTrialSample(trialPlatform, "没有可安全试分发的待分发链接。");
+    return this.launch(platformId, async (signal) => {
+      this.store.state(
+        platformId,
+        "running",
+        "正在查找符合投稿规则的已入库链接…",
+      );
+      const sample = await this.findTrialSample(trialPlatform, candidates, signal);
+      signal.throwIfAborted();
+      this.store.state(
+        platformId,
+        "running",
+        platform.submission === "api"
+          ? "正在准备试分发 1 条链接…"
+          : `正在打开${platform.name}官网，准备试分发 1 条链接…`,
+      );
+      if (platform.submission !== "api")
+        await sessions.open(platformId, "submit");
+      signal.throwIfAborted();
+      if (!this.closed) await this.work(platformId, signal, sample);
+    });
   }
   pause(platformId: DistributionPlatformId) {
     const controller = this.jobs.get(platformId);
@@ -111,18 +340,6 @@ export class Distribution {
       this.changed();
     }
     return true;
-  }
-  async continue(platformId: DistributionPlatformId) {
-    if (
-      !this.jobs.has(platformId) ||
-      this.store.run(platformId).state !== "waiting_verification" ||
-      !this.ports.distributionSessions?.continue
-    )
-      throw new AppError(
-        "DISTRIBUTION_NOT_WAITING",
-        "当前没有等待人工打码的批次，请刷新进度。",
-      );
-    return this.ports.distributionSessions.continue(platformId);
   }
   retry(platformId: DistributionPlatformId) {
     this.assertIdle(platformId);
@@ -148,7 +365,9 @@ export class Distribution {
     this.store.state(
       platformId,
       "paused",
-      "明确失败项已重新入队，点击自动分发继续。未知结果不会重试。",
+      distributionPlatform(platformId).submission === "manual"
+        ? "明确失败项已重新入队，可以从分发记录复制链接。"
+        : "明确失败项已重新入队，可以试分发 1 条或继续自动分发。",
     );
     this.changed();
     return { updated };
@@ -156,12 +375,16 @@ export class Distribution {
   resolve(input: z.output<typeof distributionResolveInput>) {
     const task = this.store.get(input.taskId);
     this.assertIdle(task.platformId);
+    const manualSubmission =
+      distributionPlatform(task.platformId).submission === "manual" &&
+      task.status === "ready" && input.status === "submitted";
     if (task.status === "published" && input.status !== "published")
       throw new AppError(
         "DISTRIBUTION_FINISHED",
         "已收录记录不能改回待分发或失败。",
       );
     if (
+      !manualSubmission &&
       [
         "ready",
         "blocked",
@@ -175,6 +398,7 @@ export class Distribution {
         "DISTRIBUTION_NOT_SENT",
         "这条记录尚未完成自动提交，请先启动分发；未发出的任务不能回填成功。",
       );
+    if (manualSubmission) this.current(task);
     if (input.url) {
       let url: URL;
       try {
@@ -212,6 +436,14 @@ export class Distribution {
     this.closed = true;
     for (const controller of this.jobs.values()) controller.abort();
   }
+  private assertAutomatic(platformId: DistributionPlatformId) {
+    const platform = distributionPlatform(platformId);
+    if (platform.submission === "manual")
+      throw new AppError(
+        "DISTRIBUTION_MANUAL_ONLY",
+        `${platform.name}由你在官网提交，请从分发记录复制链接。`,
+      );
+  }
   private assertIdle(platformId: DistributionPlatformId) {
     if (this.closed) throw new AppError("CLOSED", "工作空间正在关闭。");
     if (this.jobs.has(platformId))
@@ -222,12 +454,16 @@ export class Distribution {
   }
   private launch(
     platformId: DistributionPlatformId,
-    action: (signal: AbortSignal) => Promise<void>,
+    action: (signal: AbortSignal) => Promise<"reset-official-form" | void>,
   ) {
     this.assertIdle(platformId);
     const controller = new AbortController();
     this.jobs.set(platformId, controller);
+    let resetOfficialForm = false;
     void action(controller.signal)
+      .then((result) => {
+        resetOfficialForm = result === "reset-official-form";
+      })
       .catch((error) => {
         if (!this.closed)
           this.store.state(
@@ -238,9 +474,15 @@ export class Distribution {
               : safeMessage(error),
           );
       })
-      .finally(() => {
-        this.jobs.delete(platformId);
-        if (!this.closed) this.changed();
+      .finally(async () => {
+        try {
+          await this.ports.distributionSessions?.finishRun?.(platformId, {
+            resetOfficialForm,
+          });
+        } finally {
+          this.jobs.delete(platformId);
+          if (!this.closed) this.changed();
+        }
       });
     this.changed();
     return true;
@@ -293,8 +535,17 @@ export class Distribution {
   }
   private async inspect(
     platformId: DistributionPlatformId,
+    observe = false,
+    mode?: DistributionSubmissionMode,
   ): Promise<DistributionReadiness> {
-    if (distributionPlatform(platformId).format === "unverified")
+    const platform = distributionPlatform(platformId);
+    if (platform.submission === "manual")
+      return {
+        status: "ready",
+        message: "链接已准备好。填入官网并提交后，回到对应记录登记。",
+        checkedAt: now(),
+      };
+    if (platform.format === "unverified")
       return {
         status: "rules_required",
         message:
@@ -307,7 +558,7 @@ export class Distribution {
         message: "当前运行环境不支持平台自动分发。",
         checkedAt: now(),
       };
-    return this.ports.distributionSessions.inspect(platformId);
+    return this.ports.distributionSessions.inspect(platformId, observe, mode);
   }
   private current(task: DistributionTask) {
     const usable = (recordId: string) => {
@@ -344,9 +595,132 @@ export class Distribution {
       "本人分享已变化或未就绪。请修复资源库后重新准备全库链接。",
     );
   }
-  private async work(platformId: DistributionPlatformId, signal: AbortSignal) {
+  private async submissionItem(
+    task: DistributionTask,
+  ): Promise<PreparedShare> {
+    const source = this.current(task);
+    const omitCode = distributionPlatform(task.platformId).codePolicy === "omit";
+    const code = omitCode
+      ? ""
+      : await this.secrets.get(
+          source.splitItemId
+            ? `split:${source.splitItemId}`
+            : `share:${source.copyId}`,
+        );
+    const current = this.current(task);
+    const share = parseShare(source.shareUrl!, code ?? "");
+    const description = ["free4share", "vde51", "wpfx"].includes(task.platformId)
+      ? this.db.get<{ summary: string }>(
+          "SELECT summary FROM resources WHERE id=?",
+          current.resourceId,
+        )?.summary
+      : undefined;
+    const url = new URL(share.url);
+    const submissionCode = omitCode ? "" : share.code ?? "";
+    if (submissionCode)
+      url.searchParams.set(
+        share.provider === "guangya" ? "code" : "pwd",
+        submissionCode,
+      );
+    return {
+      link: url.href,
+      title: task.title,
+      category: task.platformId === "qqq"
+        ? qqqCategory(current.category, task.title, current.tagsJson)
+        : source.category,
+      provider: task.provider,
+      code: submissionCode,
+      ...(description !== undefined ? { description } : {}),
+      singleFile:
+        task.platformId === "hunhepan" && isSingleFileShare(this.db, current),
+    };
+  }
+  private async findTrialSample(
+    platform: DistributionPlatform,
+    firstPage: DistributionTask[],
+    signal: AbortSignal,
+  ) {
+    let candidates = firstPage;
+    let onlyProtected = platform.codePolicy === "public_only";
+    const maxLength = characterLimit(platform);
+    while (candidates.length) {
+      for (const task of candidates) {
+        signal.throwIfAborted();
+        try {
+          const item = await this.submissionItem(task);
+          if (!linkIssue(platform, item) && item.link.length <= maxLength)
+            return task;
+          onlyProtected &&= Boolean(item.code);
+        } catch (error) {
+          signal.throwIfAborted();
+          if (
+            !(error instanceof AppError) ||
+            error.code !== "DISTRIBUTION_SHARE_CHANGED"
+          )
+            throw error;
+          onlyProtected = false;
+        }
+      }
+      if (candidates.length < trialPageSize) break;
+      await yieldLoop(undefined, { signal });
+      candidates = this.store.trialCandidates(
+        platform,
+        trialPageSize,
+        candidates.at(-1),
+      );
+    }
+    throw this.noTrialSample(
+      platform,
+      onlyProtected
+        ? `${platform.name}只接收无提取码的链接，当前待分发队列中可试投的分享均有提取码。`
+        : "当前待分发队列没有符合投稿规则的链接可供试分发。",
+    );
+  }
+  private noTrialSample(platform: DistributionPlatform, message: string) {
+    return new AppError(
+      "DISTRIBUTION_NO_SAMPLE",
+      this.store.hasRetryableTrial(platform)
+        ? `${message} 可以先点击“重试失败项”，再试分发 1 条。`
+        : message,
+    );
+  }
+  private capacity(platform: DistributionPlatform) {
+    const remaining = (
+      limit: number | null | undefined,
+      period: number,
+      countAccepted = false,
+    ) => {
+      if (!limit) return Infinity;
+      const since = new Date(Date.now() - period).toISOString();
+      const used = countAccepted
+        ? this.store.acceptedSince(platform.id, since)
+        : this.store.submittedAttempts(platform.id, since);
+      return Math.max(0, limit - used);
+    };
+    return Math.min(
+      distributionBatchSize(platform, Infinity),
+      remaining(platform.hourlyLimit, 3_600_000),
+      remaining(
+        platform.dailyLimit,
+        86_400_000,
+        platform.dailyLimitCountsAccepted,
+      ),
+    );
+  }
+  private async work(
+    platformId: DistributionPlatformId,
+    signal: AbortSignal,
+    sample?: DistributionTask,
+    limits?: DistributionRunLimits,
+  ): Promise<"reset-official-form" | void> {
+    const settings = this.store.runSettings(platformId);
+    const headed = !!sample || settings.headed;
+    const maxLinks = limits?.maxLinks ?? settings.maxLinks;
+    const mode = platformId === "qqq"
+      ? qqqSubmissionMode({ ...settings, maxLinks })
+      : undefined;
     this.store.state(platformId, "running", "正在检查平台登录与提交表单…");
-    const readiness = await this.inspect(platformId);
+    const readiness = await this.inspect(platformId, headed, mode);
     if (this.closed) return;
     signal.throwIfAborted();
     if (readiness.status !== "ready") {
@@ -354,6 +728,16 @@ export class Distribution {
       return;
     }
     const platform = distributionPlatform(platformId);
+    const batchSize = distributionBatchSize(
+      platform,
+      mode === "single" ? 1 : maxLinks ?? (mode === "batch" ? qqqDefaultBatchSize : null),
+    );
+    const maxLength = characterLimit(platform);
+    const retryRange = settings.wait ?? { minSeconds: 1, maxSeconds: 3 };
+    const retrySeconds =
+      retryRange.minSeconds === retryRange.maxSeconds
+        ? retryRange.minSeconds
+        : `${retryRange.minSeconds}–${retryRange.maxSeconds}`;
     this.db.run(
       "UPDATE distribution_runs SET state='running',started_at=?,readiness=?,updated_at=? WHERE platform_id=?",
       now(),
@@ -361,40 +745,64 @@ export class Distribution {
       now(),
       platformId,
     );
+    let retry: { tasks: DistributionTask[]; count: number } | undefined;
+    let deliveredBefore: number | undefined;
+    let serverFailures = 0;
+    let batchesSent = 0;
     while (!this.closed) {
       signal.throwIfAborted();
       const summary = this.store
         .summary()
         .find((item) => item.platform.id === platformId)!;
-      const remaining = platform.dailyLimit
-        ? Math.max(0, platform.dailyLimit - summary.submittedToday)
-        : 100;
-      if (!remaining) {
+      deliveredBefore ??= summary.delivered;
+      const remaining = this.capacity(platform);
+      if (!remaining || (retry && retry.tasks.length > remaining)) {
         this.store.state(
           platformId,
           "paused",
-          "本地近 24 小时提交次数已达平台限额，保留断点，稍后继续。",
+          platform.dailyLimitCountsAccepted
+            ? "近 24 小时可分发额度不足，盘序按官网已确认接收的链接计入限额。"
+            : "已达到平台提交限额，保留断点，额度恢复后可继续。",
         );
         return;
       }
-      const tasks = this.store.next(
-        platformId,
-        Math.min(distributionBatchSize(platform), remaining),
-      );
+      const tasks =
+        retry?.tasks ??
+        (sample
+          ? [sample]
+          : this.store.next(platformId, Math.min(batchSize, remaining)));
       if (!tasks.length) {
+        if (platformId === "cuppaso" && serverFailures) {
+          this.store.state(
+            platformId,
+            "blocked",
+            `本轮已提交 ${summary.delivered - deliveredBefore} 条，${serverFailures} 条因官网服务器错误在重试后仍失败。可点击“重试失败项”重新入队。`,
+          );
+          return summary.uncertain ? undefined : "reset-official-form";
+        }
         this.store.state(
           platformId,
           "completed",
-          `本轮待分发队列已处理完：${summary.failed} 条失败、${summary.blocked} 条分享未就绪、${summary.skipped} 条规则跳过或历史旧链接。已提交仍需平台处理或审核。`,
+          summary.uncertain
+            ? `本轮可分发链接已处理完，${summary.uncertain} 条提交结果待核对。`
+            : `本轮待分发队列已处理完：${summary.failed} 条失败、${summary.blocked} 条分享未就绪、${summary.skipped} 条规则跳过或历史旧链接。已提交仍需平台处理或审核。`,
         );
-        return;
+        return summary.uncertain ? undefined : "reset-official-form";
       }
       const batchId = this.store.createBatch(platformId, tasks),
         ready: DistributionTask[] = [],
-        lines: string[] = [];
+        lines: string[] = [],
+        items: DistributionSubmissionItem[] = [];
       let sent = false;
+      let characterCount = 0;
+      const { minSeconds, maxSeconds } = settings.wait ?? {
+        minSeconds: 5,
+        maxSeconds: 5,
+      };
+      let delay = randomInt(minSeconds * 1000, maxSeconds * 1000 + 1);
       try {
-        for (const task of tasks) {
+        for (const [index, task] of tasks.entries()) {
+          if (index > 0 && index % 100 === 0) await yieldLoop();
           signal.throwIfAborted();
           try {
             if (
@@ -404,7 +812,7 @@ export class Distribution {
               this.store.event(
                 task.id,
                 "skipped",
-                `${platform.name}投稿页未列出此网盘，已跳过；原资源和分享保持不变。`,
+                `${platform.name}的分发范围不包含此网盘，已跳过。`,
               );
               continue;
             }
@@ -425,26 +833,25 @@ export class Distribution {
             }
             // Read the existing URL and locally encrypted extraction code only.
             // Distribution never invokes copy.link/split.link or drive providers.
-            const source = this.current(task),
-              code = await this.secrets.get(
-                source.splitItemId
-                  ? `split:${source.splitItemId}`
-                  : `share:${source.copyId}`,
-              );
+            const item = await this.submissionItem(task);
             if (this.closed) return;
             signal.throwIfAborted();
-            this.current(task);
-            const share = parseShare(source.shareUrl!, code ?? ""),
-              url = new URL(share.url);
-            if (share.code)
-              url.searchParams.set(
-                share.provider === "guangya" ? "code" : "pwd",
-                share.code,
-              );
+            const issue = linkIssue(platform, item);
+            if (issue) {
+              this.store.event(task.id, issue.status, issue.message);
+              continue;
+            }
             if (
-              lines.join("\n").length + url.href.length + 1 >
-              (platform.characterLimit ?? 50000)
+              platformId === "qqq" &&
+              items[0] &&
+              item.category !== items[0].category
             ) {
+              this.store.event(task.id, "ready", "分类不同，留待下一批投稿。");
+              continue;
+            }
+            const nextCharacterCount =
+              characterCount + item.link.length + (lines.length ? 1 : 0);
+            if (nextCharacterCount > maxLength) {
               this.store.event(
                 task.id,
                 "ready",
@@ -453,13 +860,21 @@ export class Distribution {
               continue;
             }
             ready.push(task);
-            lines.push(url.href);
-            this.store.state(
-              platformId,
-              "running",
-              `正在准备本批已入库链接 ${ready.length}/${tasks.length}，已提交 ${summary.delivered} 条。`,
-            );
-            this.changed();
+            lines.push(item.link);
+            items.push(item);
+            characterCount = nextCharacterCount;
+            if (
+              tasks.length <= 100 ||
+              ready.length === 1 ||
+              ready.length % 100 === 0
+            ) {
+              this.store.state(
+                platformId,
+                "running",
+                `正在准备本批已入库链接 ${ready.length}/${tasks.length}，已提交 ${summary.delivered} 条。`,
+              );
+              this.changed();
+            }
           } catch (error) {
             if (this.closed) return;
             signal.throwIfAborted();
@@ -468,123 +883,387 @@ export class Distribution {
         }
         signal.throwIfAborted();
         if (!ready.length) {
+          retry = undefined;
           this.store.finishBatch(
             batchId,
             [],
             "skipped",
             "本批没有可提交的已入库链接，未向平台提交。",
           );
-          continue;
-        }
-        const response = await this.ports.distributionSessions!.submit(
-          platformId,
-          lines.join("\n"),
-          async () => {
-            if (this.closed) throw new AppError("CLOSED", "工作空间已关闭。");
-            signal.throwIfAborted();
-            for (const task of ready) this.current(task);
-            const used = this.store
-              .summary()
-              .find((item) => item.platform.id === platformId)!.submittedToday;
-            if (
-              platform.dailyLimit &&
-              used + ready.length > platform.dailyLimit
-            )
-              throw new AppError(
-                "DISTRIBUTION_LIMIT",
-                "本批将超过平台每日限额，已停止发送。",
-              );
-            this.store.sent(batchId, ready);
+          if (sample) {
             this.store.state(
               platformId,
-              "running",
-              `正在提交本批 ${ready.length} 条链接，等待官网回执…`,
+              "blocked",
+              this.store.get(sample.id).message,
             );
-            sent = true;
-            this.changed();
-          },
-          signal,
-          () => {
-            if (this.closed) throw new AppError("CLOSED", "工作空间已关闭。");
-            signal.throwIfAborted();
-            const message =
-              platform.manualVerification !== true
-                ? `本批 ${ready.length} 条链接正在等待官网安全验证。请在打开的官网窗口完成验证，官网随后会继续提交。`
-                : `本批 ${ready.length} 条链接已填入官网。请在验证码窗口手动输入验证码，然后回盘序点击“提交本批”。`;
-            this.db.transaction(() => {
-              // A website may open its CAPTCHA only after the official submit
-              // click. Keep that checkpoint durable until its outcome is known.
-              if (!sent) {
-                for (const task of ready)
-                  this.store.event(task.id, "waiting_verification", message);
-                this.db.run(
-                  "UPDATE distribution_batches SET status='waiting_verification',message=? WHERE id=?",
-                  message,
-                  batchId,
+            return;
+          }
+          continue;
+        }
+        const response = await this.ports
+          .distributionSessions!.submit(
+            platformId,
+            lines.join("\n"),
+            async () => {
+              if (this.closed) throw new AppError("CLOSED", "工作空间已关闭。");
+              signal.throwIfAborted();
+              if (limits && batchesSent >= limits.maxBatches)
+                throw new AppError("DISTRIBUTION_LIMIT", "已达到本轮提交批次上限。");
+              for (const task of ready) this.current(task);
+              if (ready.length > this.capacity(platform))
+                throw new AppError(
+                  "DISTRIBUTION_LIMIT",
+                  "本批将超过平台提交限额，已停止发送。",
                 );
-              }
-              this.store.state(platformId, "waiting_verification", message);
-            });
-            this.changed();
-          },
-        );
+              this.store.sent(batchId, ready);
+              batchesSent++;
+              this.store.state(
+                platformId,
+                "running",
+                `正在提交本批 ${ready.length} 条链接，等待官网回执…`,
+              );
+              sent = true;
+              this.changed();
+            },
+            signal,
+            () => {
+              if (this.closed) throw new AppError("CLOSED", "工作空间已关闭。");
+              signal.throwIfAborted();
+              const message = platform.manualSubmission
+                ? `已填好 ${ready.length} 条链接。请在官网点击“提交投稿”。`
+                : platform.manualVerification !== true
+                  ? `本批 ${ready.length} 条链接正在等待官网安全验证。请在打开的官网窗口完成验证，官网随后会继续提交。`
+                  : platform.id === "hunhepan"
+                    ? `已填好 ${ready.length} 条链接。混合盘只接收文件夹分享，请在官网点击“提交”并完成页面提示。`
+                    : `已填好 ${ready.length} 条链接。请在官网完成验证并提交。`;
+              this.db.transaction(() => {
+                // A website may open its CAPTCHA only after the official submit
+                // click. Keep that checkpoint durable until its outcome is known.
+                if (!sent) {
+                  for (const task of ready)
+                    this.store.event(task.id, "waiting_verification", message);
+                  this.db.run(
+                    "UPDATE distribution_batches SET status='waiting_verification',message=? WHERE id=?",
+                    message,
+                    batchId,
+                  );
+                }
+                this.store.state(platformId, "waiting_verification", message);
+              });
+              this.changed();
+            },
+            headed,
+            items,
+            mode,
+          )
+          .catch((error): DistributionSubmitResult => {
+            if (!sent || signal.aborted) throw error;
+            return {
+              status: "uncertain" as const,
+              message: "提交后未能取得官网回执，本批留待核对。",
+              receipt: "",
+            };
+          });
         if (this.closed) return;
-        if (response.status === "accepted" && !sent)
+        const reachedBatchLimit = batchesSent === limits?.maxBatches;
+        if (response.status === "rate_limited" && !response.results?.length) {
+          this.store.finishBatch(batchId, ready, "ready", response.message);
+          this.store.state(platformId, "paused", response.message);
+          return;
+        }
+        if (
+          (response.status === "accepted" || response.status === "per_link") &&
+          !sent
+        )
           throw new AppError(
             "DISTRIBUTION_CHECKPOINT",
             "平台未经过提交检查点，无法确认结果。",
           );
-        const status =
-          response.status === "accepted"
-            ? "submitted"
-            : response.notAccepted
-              ? "ready"
-              : response.status === "uncertain"
-                ? sent
-                  ? "uncertain"
-                  : "ready"
-                : sent
-                  ? "failed"
-                  : "ready";
-        this.store.finishBatch(
-          batchId,
-          ready,
-          status,
-          response.message,
-          response.receipt,
-        );
-        this.changed();
-        const retryVerification =
-          response.status === "verification_required" &&
-          response.notAccepted &&
-          platform.manualVerification;
-        if (retryVerification) {
-          this.store.state(
-            platformId,
-            "running",
-            "本批验证码未通过，官网未接受投稿；正在准备重新打码…",
+        const itemFailure =
+          sent &&
+          (response.status === "uncertain" || response.status === "rejected");
+        let perLinkMessage: string | undefined;
+        if (
+          sent &&
+          (response.status === "per_link" || response.results?.length)
+        ) {
+          const known = new Map(
+            response.results?.map((result) => [result.link, result]),
           );
-        }
-        if (response.status !== "accepted" && !retryVerification) {
+          const outcomes = new Map<string, DistributionTaskOutcome>();
+          const retryTasks: DistributionTask[] = [];
+          const count = retry?.count ?? 0;
+          const limited = response.status === "rate_limited";
+          const interrupted =
+            response.status === "verification_required" ||
+            response.status === "login_required"
+              ? response.status
+              : null;
+          for (const [index, task] of ready.entries()) {
+            const result = known.get(lines[index]);
+            const canRetry =
+              result?.status === "server_error" &&
+              !platform.manualSubmission &&
+              count < 2 &&
+              !interrupted &&
+              !limited;
+            if (canRetry && !reachedBatchLimit) retryTasks.push(task);
+            if (
+              result?.status === "server_error" &&
+              !canRetry &&
+              !interrupted &&
+              !limited
+            )
+              serverFailures++;
+            outcomes.set(task.id, {
+              status: canRetry || result?.status === "rate_limited"
+                ? "ready"
+                : result?.status === "accepted"
+                  ? "submitted"
+                  : result?.status === "rejected" ||
+                      result?.status === "server_error"
+                    ? "failed"
+                    : "uncertain",
+              message: canRetry
+                ? reachedBatchLimit
+                  ? `${result.message} 本轮已达到批次数，留待下次分发。`
+                  : `${result.message} 将在 ${retrySeconds} 秒后进行第 ${count + 1}/2 次重试。`
+                : result?.status === "server_error" && !platform.manualSubmission && !interrupted && !limited
+                  ? `${result.message} 已重试 2 次。`
+                  : (result?.message ??
+                    "官网未返回此链接的最终结果，留待核对。"),
+            });
+          }
+          const statuses = [...outcomes.values()].map(({ status }) => status);
+          const summary = [
+            [
+              statuses.filter((status) => status === "submitted").length,
+              "条已提交",
+            ],
+            [statuses.filter((status) => status === "failed").length, "条失败"],
+            [
+              statuses.filter((status) => status === "uncertain").length,
+              "条待核对",
+            ],
+            reachedBatchLimit || limited
+              ? [
+                  statuses.filter((status) => status === "ready").length,
+                  "条留待下次分发",
+                ]
+              : [retryTasks.length, `条将在 ${retrySeconds} 秒后重试`],
+          ]
+            .filter(([total]) => total)
+            .map(([total, label]) => `${total} ${label}`)
+            .join("，");
+          const message = `本批${summary}。`;
+          perLinkMessage = message;
+          const status = statuses.includes("uncertain")
+            ? "uncertain"
+            : statuses.every((value) => value === statuses[0])
+              ? statuses[0]
+              : "partial";
+          this.store.finishBatch(
+            batchId,
+            ready,
+            status,
+            message,
+            response.receipt,
+            outcomes,
+          );
+          if (limited) {
+            this.store.state(platformId, "paused", response.message);
+            return;
+          }
+          if (interrupted) {
+            this.store.state(platformId, "blocked", response.message, {
+              status: interrupted,
+              message: response.message,
+              checkedAt: now(),
+            });
+            return;
+          }
+          retry = retryTasks.length
+            ? { tasks: retryTasks, count: count + 1 }
+            : undefined;
+          if (sample && !retry) {
+            const outcome = outcomes.get(sample.id);
+            const accepted = outcome?.status === "submitted";
+            this.store.state(
+              platformId,
+              accepted ? "paused" : "blocked",
+              accepted
+                ? `试分发完成，${platform.name}已接收 1 条链接，等待收录。`
+                : (outcome?.message ?? message),
+            );
+            return;
+          }
+          if (retry)
+            delay = randomInt(
+              retryRange.minSeconds * 1000,
+              retryRange.maxSeconds * 1000 + 1,
+            );
+          this.store.state(platformId, "running", message);
+          this.changed();
+        } else if (sent && response.status === "server_error") {
+          const count = retry?.count ?? 0;
+          const canRetry = !platform.manualSubmission && count < 2;
+          if (!canRetry) serverFailures += ready.length;
+          const message = canRetry
+            ? reachedBatchLimit
+              ? `${response.message} 本轮已达到批次数，留待下次分发。`
+              : `${response.message} 将在 ${retrySeconds} 秒后进行第 ${count + 1}/2 次重试。`
+            : platform.manualSubmission
+              ? response.message
+              : `${response.message} 已重试 2 次，本批提交失败。`;
+          this.store.finishBatch(
+            batchId,
+            ready,
+            canRetry ? "ready" : "failed",
+            message,
+            response.receipt,
+          );
+          retry = canRetry && !reachedBatchLimit
+            ? { tasks: ready, count: count + 1 }
+            : undefined;
+          if (retry)
+            delay = randomInt(
+              retryRange.minSeconds * 1000,
+              retryRange.maxSeconds * 1000 + 1,
+            );
           this.store.state(
             platformId,
-            "blocked",
+            sample && !canRetry ? "blocked" : "running",
+            message,
+          );
+          this.changed();
+          if (sample && !canRetry) return;
+        } else {
+          const status =
+            response.status === "accepted"
+              ? "submitted"
+              : response.notAccepted
+                ? "ready"
+                : [
+                      "uncertain",
+                      "verification_required",
+                      "login_required",
+                    ].includes(response.status)
+                  ? sent
+                    ? "uncertain"
+                    : "ready"
+                  : sent
+                    ? "failed"
+                    : "ready";
+          this.store.finishBatch(
+            batchId,
+            ready,
+            status,
             response.message,
-            response.status === "login_required"
-              ? {
-                  status: "login_required",
-                  message: response.message,
-                  checkedAt: now(),
-                }
-              : response.status === "verification_required"
+            response.receipt,
+          );
+          const retryVerification =
+            response.status === "verification_required" &&
+            response.notAccepted &&
+            platform.manualVerification;
+          if (!retryVerification) retry = undefined;
+          if (retryVerification) {
+            this.store.state(
+              platformId,
+              "running",
+              "本批验证码未通过，官网未接受投稿；正在准备重新打码…",
+            );
+          }
+          if (itemFailure && !sample)
+            this.store.state(
+              platformId,
+              "running",
+              status === "uncertain"
+                ? "本批结果待核对，继续处理其他链接。"
+                : "本批投稿失败，继续处理其他链接。",
+            );
+          if (
+            response.status !== "accepted" &&
+            !retryVerification &&
+            (!itemFailure || sample)
+          ) {
+            this.store.state(
+              platformId,
+              "blocked",
+              response.message,
+              response.status === "login_required"
                 ? {
-                    status: "verification_required",
+                    status: "login_required",
                     message: response.message,
                     checkedAt: now(),
                   }
-                : undefined,
+                : response.status === "verification_required"
+                  ? {
+                      status: "verification_required",
+                      message: response.message,
+                      checkedAt: now(),
+                    }
+                  : undefined,
+            );
+            return;
+          }
+          this.changed();
+        }
+        if (sample && response.status === "accepted") {
+          this.store.state(
+            platformId,
+            "paused",
+            `试分发完成，${platform.name}已接收 1 条链接，等待收录。`,
           );
           return;
+        }
+        if (reachedBatchLimit) {
+          const lastBatch = this.store.batches(platformId, 1).items[0];
+          if (headed && platformId === "cuppaso")
+            await wait(2500, undefined, { signal }).catch(() => {});
+          if (this.closed) return;
+          this.store.state(
+            platformId,
+            "paused",
+            `已达到本轮 ${batchesSent} 批的上限。${lastBatch?.message ?? ""}`,
+          );
+          return lastBatch?.status === "uncertain"
+            ? undefined
+            : "reset-official-form";
+        }
+        if (
+          !signal.aborted &&
+          distributionRequiresManualSubmission(platform) &&
+          !retry &&
+          (response.status === "accepted" ||
+            response.status === "server_error" ||
+            response.status === "per_link" ||
+            itemFailure)
+        ) {
+          const next = this.store.next(platformId, 1).length > 0;
+          const restoreForm = !next && platform.manualSubmission &&
+            this.store.batches(platformId, 1).items[0]?.status !== "uncertain";
+          if (restoreForm) await wait(2500, undefined, { signal }).catch(() => {});
+          if (this.closed) return;
+          const result =
+            platform.manualSubmission && perLinkMessage
+              ? perLinkMessage
+              : platform.submission === "assisted" || response.status === "per_link"
+              ? response.message
+              : response.status === "accepted"
+                ? `官网已接收本批 ${ready.length} 条链接，等待收录。`
+                : response.status === "server_error"
+                  ? platform.manualSubmission
+                    ? response.message
+                    : `本批 ${ready.length} 条链接提交失败，已重试 2 次。`
+                  : response.status === "uncertain"
+                    ? `本批 ${ready.length} 条链接等待核对。`
+                    : `本批 ${ready.length} 条链接提交失败。`;
+          this.store.state(
+            platformId,
+            next ? "waiting_next_batch" : "completed",
+            next ? `${result} 点击“下一批”继续。` : `${result} 本轮已结束。`,
+          );
+          return restoreForm ? "reset-official-form" : undefined;
         }
       } catch (error) {
         if (this.closed) return;
@@ -613,7 +1292,8 @@ export class Distribution {
         );
       }
       signal.throwIfAborted();
-      await wait(5000, undefined, { signal });
+      if (!retry && !this.store.next(platformId, 1).length) continue;
+      await wait(delay, undefined, { signal });
     }
   }
 }

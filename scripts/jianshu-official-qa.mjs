@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { jianshuEditorScript } from "../core/jianshu/editor.ts";
+import {
+  jianshuOfficialArticle,
+  jianshuRichFormat,
+} from "../shared/jianshu-markup.ts";
 
 /** Read only the exact note opened by this workflow. Disconnect the debugger;
  * never close the user's browser, account, note, or other tabs. */
@@ -71,9 +75,17 @@ export async function verifyOfficialDraft(endpoint, detail, evidence) {
         );
       return result.result.value;
     };
+    const checkFormat = detail.delivery.format === jianshuRichFormat;
+    const html = checkFormat
+      ? jianshuOfficialArticle(detail.delivery.text, detail.delivery).html
+      : detail.delivery.html;
     const read = () =>
       evaluate(
-        jianshuEditorScript({ action: "read", html: detail.delivery.html }),
+        jianshuEditorScript({
+          action: "read",
+          html,
+          checkFormat,
+        }),
       );
     const check = async () => {
       let state;
@@ -95,13 +107,25 @@ export async function verifyOfficialDraft(endpoint, detail, evidence) {
         state.expectedText,
         "官网全文应与本地最终交付正文一致",
       );
+      if (checkFormat) {
+        assert.equal(typeof state.formatSignature, "string");
+        assert.equal(
+          state.formatSignature,
+          state.expectedFormatSignature,
+          "官网正文应保留富文本排版和链接",
+        );
+      }
       assert.equal(state.images.length, detail.article.images.length);
       assert.ok(state.images.every((image) => image.loaded));
       const saved = await evaluate(
         jianshuEditorScript({
           action: "verify",
           title: detail.article.title,
-          html: detail.delivery.html,
+          html,
+          checkFormat,
+          ...(checkFormat
+            ? { expectedFormatSignature: state.formatSignature }
+            : {}),
           expectedEditorUrl: editorUrl,
           expectedTitle: state.title,
           expectedText: state.text,

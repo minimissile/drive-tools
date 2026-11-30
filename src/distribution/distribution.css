@@ -231,6 +231,42 @@
   display: grid;
   gap: var(--space-3);
 }
+.distribution-run-settings {
+  display: grid;
+  gap: var(--space-4);
+}
+.distribution-setting-switch {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-4);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: var(--space-3);
+}
+.distribution-run-settings .muted {
+  margin: var(--space-1) 0 0;
+  font-size: 12px;
+}
+.distribution-run-settings .distribution-link-limit {
+  width: min(100%, 180px);
+}
+.distribution-wait-range {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.distribution-wait-range legend {
+  padding: 0;
+  font-weight: 600;
+}
+.distribution-wait-inputs {
+  max-width: 300px;
+  margin-top: var(--space-2);
+}
+.distribution-settings-actions {
+  gap: var(--space-3);
+}
 .distribution-filter {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 150px;

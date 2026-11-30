@@ -80,6 +80,9 @@ export class QuarkProvider implements DriveProvider {
     query: Record<string, string | number> = {},
     body?: unknown,
   ): Promise<JsonObject> {
+    const shareRequest =
+      this.id === "quark" &&
+      (path === "share" || path === "share/password" || path.startsWith("share/sharepage/"));
     const result = await this.transport
       .json(
         account.id,
@@ -93,10 +96,14 @@ export class QuarkProvider implements DriveProvider {
             },
       )
       .catch((error: unknown) => {
+        if (shareRequest && error instanceof ProviderHttpError && error.remoteCode === "41010")
+          throw this.shareContentRestricted();
         if (error instanceof ProviderHttpError && error.remoteCode === "32011")
           throw this.realNameRequired();
         throw error;
       });
+    if (shareRequest && Number(result.code) === 41010)
+      throw this.shareContentRestricted();
     if (Number(result.code) === 32011) throw this.realNameRequired();
     if (
       Number(result.code ?? 0) !== 0 ||
@@ -104,6 +111,8 @@ export class QuarkProvider implements DriveProvider {
     ) {
       const code = Number(result.code ?? result.status);
       const message = String(result.message ?? `${this.label}请求失败`);
+      if (code === 429 || Number(result.status) === 429)
+        throw new AppError("RATE_LIMITED", `${this.label}限制了请求频率。`);
       if (
         [401, 31001, 31002].includes(code) ||
         /登录|login|cookie/i.test(message)
@@ -130,6 +139,9 @@ export class QuarkProvider implements DriveProvider {
       );
     }
     return result;
+  }
+  private shareContentRestricted() {
+    return new AppError("SHARE_CONTENT_RESTRICTED", "夸克判定此分享涉及受限内容（41010）。");
   }
   private realNameRequired() {
     return new AppError(
@@ -472,10 +484,16 @@ export class QuarkProvider implements DriveProvider {
       total,
     };
   }
-  private async ownRows(account: Account, shareId?: string, complete = false) {
+  private async ownRows(
+    account: Account,
+    shareId?: string,
+    complete = false,
+    signal?: AbortSignal,
+  ) {
     const rows: JsonObject[] = [];
     const seenPages = new Set<string>();
     for (let page = 1; complete || page <= 30; page++) {
+      signal?.throwIfAborted();
       const result = await this.request(account, "share/mypage/detail", {
         _page: page,
         _size: 100,
@@ -505,11 +523,12 @@ export class QuarkProvider implements DriveProvider {
     }
     return rows;
   }
-  async ownShareLookup(account: Account) {
+  async ownShareLookup(account: Account, signal?: AbortSignal) {
     const byId = new Map<string, JsonObject>();
     const byFirstFile = new Map<string, JsonObject[]>();
     const withoutFiles: JsonObject[] = [];
-    for (const row of await this.ownRows(account, undefined, true)) {
+    const restrictedRows = new Set<JsonObject>();
+    for (const row of await this.ownRows(account, undefined, true, signal)) {
       if (!row.share_id || (row.status != null && Number(row.status) !== 1)) continue;
       byId.set(String(row.share_id), row);
       const ids = row.fid_list ?? row.fids ?? row.file_list?.map((file: JsonObject) => file.fid);
@@ -531,9 +550,21 @@ export class QuarkProvider implements DriveProvider {
       const candidates = shareId
         ? exact ? [exact] : []
         : [...(byFirstFile.get(files[0]?.id ?? "") ?? []), ...withoutFiles];
-      for (const row of candidates)
-        if (await this.containsFiles(account, row, files))
-          return this.shareInfo(account, String(row.share_id));
+      let restricted: AppError | undefined;
+      for (const row of candidates) {
+        signal?.throwIfAborted();
+        try {
+          if (restrictedRows.has(row)) throw this.shareContentRestricted();
+          if (await this.containsFiles(account, row, files))
+            return await this.shareInfo(account, String(row.share_id));
+        } catch (error) {
+          if (!(error instanceof AppError && error.code === "SHARE_CONTENT_RESTRICTED"))
+            throw error;
+          restrictedRows.add(row);
+          if (shareId || this.matches(row, files)) restricted = error;
+        }
+      }
+      if (restricted) throw restricted;
       return null;
     };
   }
@@ -792,6 +823,11 @@ export class QuarkProvider implements DriveProvider {
         error instanceof AppError ? error.code : "UNCERTAIN_SHARE_RESULT",
         safeMessage(error),
         true,
+        error instanceof ProviderHttpError && error.retryAfterMs != null
+          ? { retryAfterMs: error.retryAfterMs }
+          : error instanceof AppError
+            ? error.details
+            : undefined,
       );
     }
   }

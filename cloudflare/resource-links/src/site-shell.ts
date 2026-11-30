@@ -15,6 +15,7 @@ export const jsonLd = (value: unknown) =>
     .replace(/>/g, "\\u003e")
     .replace(/&/g, "\\u0026");
 export const providerNames: Record<string, string> = {
+  cmcc: "移动云盘",
   quark: "夸克网盘",
   baidu: "百度网盘",
   uc: "UC 网盘",

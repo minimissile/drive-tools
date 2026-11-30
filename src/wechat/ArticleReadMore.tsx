@@ -1,7 +1,8 @@
-import { Field } from "../ui/primitives";
+import { Button, Field } from "../ui/primitives";
 import { Select } from "../ui/Select";
 import {
   resolveWechatReadMore,
+  type WechatCatalogReadMore,
   type WechatReadMore,
   type WechatReadMoreEntry,
 } from "../../shared/wechat-read-more";
@@ -10,17 +11,25 @@ export function ArticleReadMore({
   body,
   entries,
   value,
+  catalog,
+  publishing,
+  onPublishCatalog,
   disabled,
   onChange,
 }: {
   body: string;
   entries: WechatReadMoreEntry[];
   value?: WechatReadMore;
+  catalog?: WechatCatalogReadMore;
+  publishing?: boolean;
+  onPublishCatalog(): void;
   disabled: boolean;
   onChange(value: WechatReadMore): void;
 }) {
-  const selected = resolveWechatReadMore(body, entries, value);
-  const showResources = entries.length > 1 || selected.missing;
+  const selected = resolveWechatReadMore(body, entries, value, catalog);
+  const usesCatalog = value?.kind === "catalog";
+  const showResources =
+    !usesCatalog && (entries.length > 1 || selected.missing);
   return (
     <div className="wechat-read-more">
       <div
@@ -32,6 +41,9 @@ export function ArticleReadMore({
             value={value?.kind ?? "drive"}
             disabled={disabled}
             items={[
+              ...(catalog || usesCatalog
+                ? [{ value: "catalog", label: "资源清单" }]
+                : []),
               { value: "drive", label: "网盘链接" },
               { value: "landing", label: "资源落地页" },
               { value: "redirect", label: "短链接（直达）" },
@@ -39,7 +51,10 @@ export function ArticleReadMore({
             onValueChange={(kind) =>
               onChange({
                 kind: kind as WechatReadMore["kind"],
-                linkId: value?.linkId ?? selected.entry?.linkId,
+                linkId:
+                  kind === "catalog"
+                    ? undefined
+                    : (value?.linkId ?? selected.entry?.linkId),
               })
             }
           />
@@ -91,6 +106,22 @@ export function ArticleReadMore({
           </span>
         </div>
       </div>
+      {usesCatalog && catalog?.canPublish ? (
+        <div className="wechat-delivery-repair">
+          <span className="muted">
+            清单会发布到公开站点，读者可查看已核验的资源。
+          </span>
+          <Button size="compact" disabled={disabled} onClick={onPublishCatalog}>
+            {publishing
+              ? "正在发布清单…"
+              : catalog.pending
+                ? "重试清单发布"
+                : catalog.url
+                  ? "更新资源清单"
+                  : "生成并发布资源清单"}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

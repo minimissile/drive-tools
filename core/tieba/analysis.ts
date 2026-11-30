@@ -286,9 +286,9 @@ export async function queryTiebaAnalysisThread(
   };
 }
 
-async function readThreadOverview(tid: string, send: typeof fetch) {
+async function readThreadOverview(tid: string, send: typeof fetch, latestReplies = false) {
   if (!numericId(tid)) throw invalidResponse();
-  const { data, thread } = await readThread(tid, send);
+  const { data, thread } = await readThread(tid, send, latestReplies);
   const author = tiebaFields(thread.bytes(18) ?? empty);
   const forum = tiebaFields(data.bytes(2) ?? empty);
   const firstFloor = data.messages(6).find((post) => post.integer(3) === 1n);
@@ -303,7 +303,7 @@ async function readThreadOverview(tid: string, send: typeof fetch) {
     likes: count(tiebaFields(thread.bytes(126) ?? empty).integer(1)),
     shares: count(thread.integer(135)),
   };
-  return { summary, firstFloor };
+  return { summary, firstFloor, data };
 }
 
 export type TiebaSourcePart =
@@ -330,11 +330,42 @@ export async function readTiebaThreadSource(
   };
 }
 
+function recentTiebaComments(data: ReturnType<typeof tiebaFields>) {
+  return data.messages(6).flatMap((post) => [
+    ...(post.integer(3) === 1n ? [] : [{ post, field: 5, time: Number(post.integer(4) ?? 0n) }]),
+    ...tiebaFields(post.bytes(15) ?? empty).messages(2).slice(0, 5).map((reply) => ({
+      post: reply,
+      field: 2,
+      time: Number(reply.integer(3) ?? 0n),
+    })),
+  ]).sort((a, b) => b.time - a.time).slice(0, 20);
+}
+
+/** Read the first floor and the 20 most recent comments returned by Tieba. */
+export async function readTiebaRepostMaterials(tid: string, send: typeof fetch = fetch) {
+  const latest = await readThreadOverview(tid, send, true).catch(() => null);
+  const { summary, firstFloor } = latest?.firstFloor
+    ? latest
+    : await readThreadOverview(tid, send);
+  const replies = latest
+    ? recentTiebaComments(latest.data).map(({ post, field }) => sourcePostContent(post, true, field))
+    : [];
+  return {
+    title: summary.title,
+    forum: summary.forum,
+    author: summary.author,
+    firstFloor: firstFloor ? sourcePostContent(firstFloor, true) : null,
+    replies,
+    repliesRead: !!latest,
+  };
+}
+
 function sourcePostContent(
   post: ReturnType<typeof tiebaFields>,
   includeOrderedParts: boolean,
+  field = 5,
 ) {
-  const fragments = post.messages(5);
+  const fragments = post.messages(field);
   const fragmentLimit = 200;
   const textLimit = 30_000;
   const textParts: string[] = [];
@@ -365,7 +396,7 @@ function sourcePostContent(
     } else if (type === 0n || type === 1n) {
       // Fragments can split a line around an inline link. Keep the text bytes' whitespace.
       const text = fragment.bytes(2)?.toString("utf8") ?? "";
-      const href = type === 1n ? fragment.string(3) : "";
+      const href = fragment.string(3);
       textParts.push(text);
       if (href) hrefs.add(href);
       parts?.push(href ? { kind: "text", text, href } : { kind: "text", text });
@@ -388,16 +419,7 @@ export async function readTiebaDiscoveryDetails(tid: string, send: typeof fetch 
   const firstFloor = (items: typeof posts) => items.find((post) => post.integer(3) === 1n);
   const body = firstFloor(posts) ?? firstFloor((await readThread(tid, send)).data.messages(6));
   if (!body) throw invalidResponse();
-  const replies = posts.flatMap((post) => [
-    ...(post.integer(3) === 1n ? [] : [{
-      time: Number(post.integer(4) ?? 0n),
-      ...contentFragments(post, 5),
-    }]),
-    ...tiebaFields(post.bytes(15) ?? empty).messages(2).slice(0, 5).map((reply) => ({
-      time: Number(reply.integer(3) ?? 0n),
-      ...contentFragments(reply, 2),
-    })),
-  ]).sort((a, b) => b.time - a.time).slice(0, 20);
+  const replies = recentTiebaComments(data).map(({ post, field }) => contentFragments(post, field));
   const resource = oldResourceEvidence([
     { source: "标题", text: thread.string(3) },
     { source: "正文", ...contentFragments(body, 5) },

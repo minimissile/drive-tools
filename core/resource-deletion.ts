@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { now, parseJson } from "./database";
 import { AppError, safeMessage } from "./errors";
-import { removeResourceRecords } from "./resource-records";
+import { copyShareRequestKey, removeResourceRecords } from "./resource-records";
 import type { Repository } from "./repository";
 import type { DriveFiles } from "./drive-files";
 import type { Resource, RemoteFile } from "../shared/types";
+import { canDiscardTransfer } from "../shared/transfer-recovery";
 import type {
   ResourceDeleteCopy,
   ResourceDeletePreview,
@@ -85,8 +86,18 @@ export class ResourceDeletion {
         "此资源正在删除或等待核对删除结果，请先完成删除结果核对。",
       );
   }
-  private blockers(resourceId: string, allowedOperations: string[] = []) {
+  private unresolvedJobs(resourceId: string) {
+    return this.db.all<{ id: string }>(
+      "SELECT j.id FROM jobs j JOIN copies c ON c.id=j.copy_id WHERE c.resource_id=? AND j.stage!='completed' AND (j.stage='needs_review' OR j.checkpoint IN ('transfer_requested','remote_task','share_requested'))",
+      resourceId,
+    ).map(({ id }) => this.d.repo.getJob(id));
+  }
+  private blockers(resourceId: string, allowedOperations: string[] = [], localOnly = false) {
     const reasons: string[] = [];
+    if (this.db.get(
+      "SELECT 1 FROM operation_items i JOIN operation_runs r ON r.id=i.run_id WHERE r.kind='share-backfill' AND i.item_key=? AND i.status IN ('sending','uncertain') LIMIT 1",
+      resourceId,
+    )) reasons.push("此资源有批量补录分享结果待核对，请先处理原任务。");
     if (this.db.get(
       "SELECT id FROM resource_links WHERE resource_id=? AND (json_extract(data,'$.enabled')=1 OR json_extract(data,'$.operationId') IS NOT NULL) LIMIT 1",
       resourceId,
@@ -142,9 +153,10 @@ export class ResourceDeletion {
         "此资源仍有进行中的转存、分享或归档任务，请先停止或完成任务。",
       );
     if (
-      this.db.get(
-        "SELECT j.id FROM jobs j JOIN copies c ON c.id=j.copy_id WHERE c.resource_id=? AND j.stage!='completed' AND (j.stage='needs_review' OR j.checkpoint IN ('transfer_requested','remote_task','share_requested')) LIMIT 1",
-        resourceId,
+      this.db.all<{ id: string }>("SELECT id FROM copies WHERE resource_id=?", resourceId)
+        .some(({ id }) => this.db.setting(copyShareRequestKey(id), false)) ||
+      this.unresolvedJobs(resourceId).some((job) =>
+        !localOnly || !canDiscardTransfer(job, this.d.repo.getCopy(job.copyId)),
       )
     )
       reasons.push(
@@ -253,10 +265,15 @@ export class ResourceDeletion {
     if (previous) return { ...previous.preview, pending: previous.result };
     const resource = this.d.repo.getResource(resourceId);
     const copies = this.copyPreview(resource);
+    const discardableTransfers = this.unresolvedJobs(resourceId).filter((job) =>
+      canDiscardTransfer(job, this.d.repo.getCopy(job.copyId)),
+    ).length;
     const remoteBlockers = copies
       .filter((copy) => !copy.canDeleteRemote)
       .map((copy) => `${copy.accountAlias}：${copy.reason}`);
     if (!copies.length) remoteBlockers.push("此资源没有已记录的本人网盘副本。");
+    if (discardableTransfers)
+      remoteBlockers.push("原转存结果仍待核对，目前可仅删除本地记录。");
     const seen = new Set<string>();
     for (const copy of copies)
       for (const file of copy.files) {
@@ -277,8 +294,9 @@ export class ResourceDeletion {
         "SELECT count(*) n FROM drafts WHERE resource_id=?",
         resourceId,
       )!.n,
-      blockers: this.blockers(resourceId),
+      blockers: this.blockers(resourceId, [], true),
       remoteBlockers: [...new Set(remoteBlockers)],
+      discardableTransfers,
       pending: null,
     };
     const record: DeleteRecord = {
@@ -311,7 +329,7 @@ export class ResourceDeletion {
     });
     this.d.changed();
   }
-  private checkCurrent(record: DeleteRecord) {
+  private checkCurrent(record: DeleteRecord, mode = record.result.mode) {
     const resource = this.d.repo.getResource(record.result.resourceId);
     if (fingerprint(resource) !== record.fingerprint)
       throw new AppError(
@@ -321,10 +339,25 @@ export class ResourceDeletion {
     const blockers = this.blockers(
       resource.id,
       record.targets.map((target) => target.operationId),
+      mode === "local",
     );
     if (blockers.length)
       throw new AppError("RESOURCE_IN_USE", blockers.join(" "));
     return resource;
+  }
+  private stoppedTelegramTransfer(resourceId: string) {
+    return !!this.db.get(
+      `SELECT 1 FROM telegram_resource_items i JOIN jobs j ON j.id=i.job_id
+         JOIN copies c ON c.id=j.copy_id AND c.resource_id=i.resource_id
+       WHERE i.resource_id=? AND i.share_state IN ('none','pending')
+         AND j.kind='transfer' AND j.stage='needs_review' AND j.checkpoint='remote_task'
+         AND json_extract(j.metadata,'$.archiveOnly')=1
+         AND COALESCE(json_extract(j.metadata,'$.errorCode'),
+             CASE WHEN j.error='移动云盘转存未全部完成，请核对目标文件。' THEN 'PARTIAL_SUCCESS' END)='PARTIAL_SUCCESS'
+         AND NOT EXISTS(SELECT 1 FROM copies WHERE resource_id=i.resource_id AND id<>c.id)
+       LIMIT 1`,
+      resourceId,
+    );
   }
   async remove(input: {
     token: string;
@@ -349,7 +382,12 @@ export class ResourceDeletion {
         "RESOURCE_DELETE_BUSY",
         "此资源正在处理删除，请等待当前操作完成。",
       );
-    if (this.d.hasRunningJobs())
+    // Local removal of a stopped Telegram transfer has no provider writes.
+    // checkCurrent still rejects an active or referenced copy of this resource.
+    if (
+      this.d.hasRunningJobs() &&
+      !(input.mode === "local" && this.stoppedTelegramTransfer(record.result.resourceId))
+    )
       throw new AppError(
         "ACTIVE_JOBS",
         "仍有任务正在执行，请先完成或停止任务后再删除资源。",
@@ -365,7 +403,7 @@ export class ResourceDeletion {
         "RESOURCE_DELETE_PENDING",
         "此资源已有待核对的删除操作，请先核对原结果。",
       );
-    this.checkCurrent(record);
+    this.checkCurrent(record, input.mode);
     if (input.mode === "remote" && record.preview.remoteBlockers.length)
       throw new AppError(
         "REMOTE_DELETE_UNAVAILABLE",

@@ -420,7 +420,8 @@ test("精准双来源采集保存验活主项、备选链接和进度，读取�
       searches++;
       return [
         { name: "本人练习", link, code: "a1b2", score: 1 },
-        { name: "备选练习", link: link + "b", code: "c3d4", score: 0 },
+        { name: "本人 练习", link: link + "b", code: "c3d4", score: 0 },
+        { name: "其他练习", link: link + "c", code: "e5f6", score: 0 },
       ];
     };
     const run = await f.op.start({
@@ -438,6 +439,7 @@ test("精准双来源采集保存验活主项、备选链接和进度，读取�
     await f.op.settled(run.id);
     assert.equal(f.op.store.run(run.id).status, "completed");
     assert.equal(f.op.store.items(run.id)[0].backups.length, 1);
+    assert.equal(f.op.store.items(run.id)[0].backups[0].link, link + "b");
     f.op.store.detail(run.id);
     assert.equal(searches, 1);
     assert.equal(f.calls(), 0);
@@ -757,6 +759,12 @@ test("从本人网盘建链响应丢失后只查已有分享，恢复并归档�
     f.provider.ownUrl = "https://pan.baidu.com/s/ownshare12345";
     f.provider.actual = [file];
     f.provider.failShare = true;
+    let historyChecks = 0;
+    const find = f.provider.findOwnShare.bind(f.provider);
+    f.provider.findOwnShare = async () => {
+      historyChecks++;
+      return find();
+    };
     const first = (await f.app.invoke("drive.files.share", {
       accountId: baidu.id,
       path: "/",
@@ -767,6 +775,7 @@ test("从本人网盘建链响应丢失后只查已有分享，恢复并归档�
     assert.equal(first.failures.length, 1);
     assert.equal(first.failures[0].uncertain, true);
     assert.equal(f.provider.shares, 1);
+    assert.equal(historyChecks, 0);
     const recovered = (await f.app.invoke("drive.files.share", {
       accountId: baidu.id,
       path: "/",
@@ -775,6 +784,7 @@ test("从本人网盘建链响应丢失后只查已有分享，恢复并归档�
     })) as any;
     assert.equal(recovered.urls.length, 1);
     assert.equal(f.provider.shares, 1);
+    assert.equal(historyChecks, 1);
     assert.equal(((await f.app.invoke("zhidao.targets", {})) as any).total, 1);
     await assert.rejects(
       f.app.invoke("drive.share.reset", {

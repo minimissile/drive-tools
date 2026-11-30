@@ -33,6 +33,12 @@ import { extractBaiduShares } from "./parsers";
 import { Pansou, pansouUrl } from "./pansou";
 import { Pansoo } from "../resource-collection/pansoo";
 import { Haisou } from "../resource-collection/haisou";
+import { Melost } from "../resource-collection/melost";
+import {
+  HaisouApi,
+  haisouApiKey,
+  haisouApiKeyInput,
+} from "../resource-collection/haisou-api";
 import type { CollectionWebSource } from "../../shared/resource-collection";
 import {
   collectionDriveLabels,
@@ -59,6 +65,9 @@ export class ZhidaoOperations {
   readonly pansou: Pansou;
   readonly pansoo: Pansoo;
   readonly haisou: Haisou;
+  readonly melost: Melost;
+  readonly haisouApi: HaisouApi;
+  private collectionKeyPending = false;
   private active = new Map<
     string,
     { controller: AbortController; promise: Promise<void> }
@@ -119,6 +128,11 @@ export class ZhidaoOperations {
     this.pansou = new Pansou(dataPath, ports.pansouBinary);
     this.pansoo = new Pansoo(ports.collectionWebSession);
     this.haisou = new Haisou(ports.collectionWebSession);
+    this.melost = new Melost();
+    this.haisouApi = new HaisouApi(
+      () => this.secrets.get(haisouApiKey),
+      ports.collectionApiFetch,
+    );
   }
   private environments?: BrowserEnvironments;
   private schedule?: <T>(
@@ -128,7 +142,7 @@ export class ZhidaoOperations {
     signal?: AbortSignal,
   ) => Promise<T>;
   get isBusy() {
-    return this.active.size > 0 || this.accountPending.size > 0;
+    return this.active.size > 0 || this.accountPending.size > 0 || this.collectionKeyPending;
   }
   summary(): OperationsSummary {
     const counts = { mine: 0, collect: 0, answer: 0, template: 0, publish: 0 };
@@ -154,6 +168,7 @@ export class ZhidaoOperations {
   settings() {
     return {
       pansouUrl: this.repo.db.setting("zhidao:pansouUrl", ""),
+      haisouApiConfigured: this.secrets.has(haisouApiKey),
     };
   }
   async openCollectionSource(source: CollectionWebSource) {
@@ -164,6 +179,28 @@ export class ZhidaoOperations {
       );
     await this.ports.collectionWebSession.open(source);
     return true;
+  }
+  async saveHaisouApiKey(raw: unknown) {
+    const { value } = haisouApiKeyInput.parse(raw);
+    if (this.isBusy)
+      throw new AppError("JOBS_RUNNING", "请先停止运营任务，再修改海搜 API Key。");
+    this.collectionKeyPending = true;
+    try {
+      await this.secrets.set(haisouApiKey, value);
+      this.changed();
+      return this.settings();
+    } finally {
+      this.collectionKeyPending = false;
+    }
+  }
+  private assertHaisouApi(config: Record<string, unknown>, confirmed?: boolean) {
+    if (this.collectionKeyPending)
+      throw new AppError("COLLECTION_KEY_PENDING", "海搜 API Key 正在保存，请稍后重试。");
+    if (config.haisouApi !== true) return;
+    if (!this.secrets.has(haisouApiKey))
+      throw new AppError("HAISOU_API_KEY", "请先保存海搜 API 的 iDataRiver Key。");
+    if (confirmed !== true)
+      throw new AppError("HAISOU_API_CONSENT", "请确认本次海搜 API 调用可能消耗 iDataRiver 积分。");
   }
   saveSettings(url: string) {
     if (this.isBusy)
@@ -414,6 +451,7 @@ export class ZhidaoOperations {
   private prepareStart(raw: RunStartInput) {
     const v = runStartInput.parse(raw);
     const config = { ...v.input };
+    if (v.kind === "collect") this.assertHaisouApi(config, v.haisouApiConfirmed);
     if (v.kind === "collect" && !v.input.zhidao)
       Object.assign(config, { accountIds: [] });
     this.assertAvailable(v.kind, config);
@@ -431,7 +469,20 @@ export class ZhidaoOperations {
       this.assertNoDuplicatePublication(v.input.itemIds, v.input.accountId);
       if (this.store.account(v.input.accountId).status !== "connected")
         throw new AppError("AUTH_EXPIRED", "请先登录并检查发布账号。");
-      Object.assign(config, { uploadMode: "batch-v1" });
+      Object.assign(config, {
+        uploadMode: "batch-v1",
+        publisherUid: this.store.account(v.input.accountId).uid,
+        ...(this.environments
+          ? {
+              environmentStamps: {
+                [v.input.accountId]: this.environments.stamp({
+                  kind: "zhidao",
+                  id: v.input.accountId,
+                }),
+              },
+            }
+          : {}),
+      });
     }
     if (v.kind === "template")
       for (const copyId of v.input.copyIds) this.ownTarget(copyId);
@@ -544,15 +595,19 @@ export class ZhidaoOperations {
     if (run.status === "completed") return run;
     return this.store.state(runId, "paused", "任务已停止，已保留结果。");
   }
-  resume(runId: string) {
+  resume(runId: string, haisouApiConfirmed?: boolean) {
     const run = this.store.run(runId);
     if (run.config.sourceKind === "discovery-independent")
-      throw new AppError("QUESTION_IMPORT_RESUME", "请返回百度批量扩词，打开配资料窗口继续建链；不会调用模板生成或AI。");
+      throw new AppError(
+        "QUESTION_IMPORT_RESUME",
+        "请返回百度批量扩词，打开配资料窗口继续建链；不会调用模板生成或AI。",
+      );
     if (this.active.has(runId))
       throw new AppError("RUN_BUSY", "任务仍在运行或停止中。");
     if (run.status === "completed")
       throw new AppError("RUN_COMPLETED", "任务已完成，请新建任务。");
     this.assertAvailable(run.kind, run.config);
+    if (run.kind === "collect") this.assertHaisouApi(run.config, haisouApiConfirmed);
     if (run.kind === "answer") {
       answerInput.parse(run.config);
       this.ai.assertTextConfigured("copy");
@@ -572,7 +627,7 @@ export class ZhidaoOperations {
         ),
       );
     }
-    this.launch(run);
+    this.launch(run, run.kind === "publish");
     return this.store.run(runId);
   }
   async openPublication(runId: string) {
@@ -697,11 +752,17 @@ export class ZhidaoOperations {
       this.accountPending.delete(accountId);
     }
   }
-  private launch(run: OperationRun) {
+  private launch(run: OperationRun, revalidatePublication = false) {
     const controller = new AbortController();
     this.store.state(run.id, "running", "正在准备…");
     const promise = Promise.resolve()
-      .then(() => this.executeInEnvironments(run, controller.signal))
+      .then(() =>
+        this.executeInEnvironments(
+          run,
+          controller.signal,
+          revalidatePublication,
+        ),
+      )
       .catch((error) => {
         if (this.closed) return;
         const paused =
@@ -754,6 +815,8 @@ export class ZhidaoOperations {
       pansou: this.pansou,
       pansoo: this.pansoo,
       haisou: this.haisou,
+      melost: this.melost,
+      haisouApi: this.haisouApi,
       fetcher: this.fetcher,
       pace: this.pace,
       get closed() {
@@ -773,7 +836,67 @@ export class ZhidaoOperations {
         this.assertNoDuplicatePublication(ids, accountId),
     };
   }
-  private async executeInEnvironments(run: OperationRun, signal: AbortSignal) {
+  private async revalidatePublicationIdentity(
+    run: OperationRun,
+    accountId: string,
+    expected: import("../../shared/browser-environments").EnvironmentStamp,
+    signal: AbortSignal,
+  ) {
+    const environments = this.environments!;
+    const ref = { kind: "zhidao" as const, id: accountId };
+    const current = environments.stamp(ref);
+    // A cookie epoch may rotate while retaining the original account. Moving
+    // to another profile, identity binding or network configuration is different.
+    if (
+      !expected ||
+      current.environmentId !== expected.environmentId ||
+      current.revision !== expected.revision ||
+      current.identityId !== expected.identityId
+    )
+      throw new AppError(
+        "ENVIRONMENT_CHANGED",
+        "发布账号的浏览器环境配置已变化，请核对原环境后再继续；原问答和链接已保留。",
+      );
+    if (
+      this.store
+        .items(run.id)
+        .some((item) => ["uncertain", "submitting"].includes(item.status))
+    )
+      throw new AppError(
+        "PUBLISH_RESULT_UNCERTAIN",
+        "上传结果未知，请先核对原平台任务；不会因重新检查登录而再次上传。",
+      );
+    const expectedUid =
+      typeof run.config.publisherUid === "string"
+        ? run.config.publisherUid
+        : this.store.account(accountId).uid;
+    if (!expectedUid)
+      throw new AppError(
+        "ACCOUNT_UID_MISMATCH",
+        "原发布账号没有可核对的身份，请检查原账号后继续。",
+      );
+    const identity = await this.identity(accountId);
+    signal.throwIfAborted();
+    if (identity.uid !== expectedUid)
+      throw new AppError(
+        "ACCOUNT_UID_MISMATCH",
+        "当前登录身份与原发布账号不一致，请登录原账号后继续。",
+      );
+    // Do not bless a newer cookie epoch that appeared during this request.
+    environments.assertStamp(ref, current);
+    environments.confirm(ref, identity.uid);
+    run.config.publisherUid = expectedUid;
+    run.config.environmentStamps = {
+      ...(run.config.environmentStamps as Record<string, unknown>),
+      [accountId]: current,
+    };
+    this.store.config(run.id, run.config);
+  }
+  private async executeInEnvironments(
+    run: OperationRun,
+    signal: AbortSignal,
+    revalidatePublication = false,
+  ) {
     const ids = [
       ...new Set(
         [
@@ -784,7 +907,7 @@ export class ZhidaoOperations {
         ].filter(Boolean),
       ),
     ].sort();
-    const execute = (index: number): Promise<void> => {
+    const execute = async (index: number): Promise<void> => {
       if (index < ids.length && this.environments)
         return this.environments.run({ kind: "zhidao", id: ids[index] }, () =>
           execute(index + 1),
@@ -797,11 +920,28 @@ export class ZhidaoOperations {
             >
           | undefined;
         if (stamps)
-          for (const accountId of ids)
-            this.environments.assertStamp(
-              { kind: "zhidao", id: accountId },
-              stamps[accountId],
-            );
+          for (const accountId of ids) {
+            try {
+              this.environments.assertStamp(
+                { kind: "zhidao", id: accountId },
+                stamps[accountId],
+              );
+            } catch (error) {
+              if (!(
+                revalidatePublication &&
+                run.kind === "publish" &&
+                error instanceof AppError &&
+                error.code === "ENVIRONMENT_CHANGED"
+              ))
+                throw error;
+              await this.revalidatePublicationIdentity(
+                run,
+                accountId,
+                stamps[accountId],
+                signal,
+              );
+            }
+          }
         else {
           run.config.environmentStamps = Object.fromEntries(
             ids.map((accountId) => [
@@ -816,7 +956,9 @@ export class ZhidaoOperations {
     };
     // Long-lived answering loops use each environment's own lease. Holding a global
     // queue slot for their whole lifetime would serialize unrelated accounts.
-    return this.schedule && ids.length && !(run.kind === "answer" && run.config.mode === "auto")
+    return this.schedule &&
+      ids.length &&
+      !(run.kind === "answer" && run.config.mode === "auto")
       ? this.schedule(
           ids.map((id) => ({ kind: "zhidao", id })),
           "百度知道运营任务",
@@ -833,7 +975,26 @@ export class ZhidaoOperations {
       await runAnswers(this.workerContext(), run, signal);
     else if (run.kind === "template")
       await runTemplates(this.workerContext(), run, signal);
-    else await runPublish(this.workerContext(), run, signal);
+    else
+      await runPublish(
+        {
+          ...this.workerContext(),
+          assertPublicationIdentity: () => {
+            if (!this.environments) return;
+            const accountId = String(run.config.accountId);
+            const stamps = run.config.environmentStamps as Record<
+              string,
+              import("../../shared/browser-environments").EnvironmentStamp
+            >;
+            this.environments.assertStamp(
+              { kind: "zhidao", id: accountId },
+              stamps[accountId],
+            );
+          },
+        },
+        run,
+        signal,
+      );
     signal.throwIfAborted();
     const items = this.store.items(run.id);
     const failed = items.filter((i) =>

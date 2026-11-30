@@ -1,7 +1,7 @@
 import { AppError } from "../errors";
 import { normalizeTiebaForumName } from "../../shared/tieba-forums";
 import type { TiebaTopicReceipt } from "../../shared/tieba-topics";
-import type { TiebaTopicPayload } from "./topic-types";
+import type { TiebaTopicEvidence, TiebaTopicPayload } from "./topic-types";
 import {
   assertTiebaParticipationPage,
   tiebaObjectId,
@@ -45,7 +45,16 @@ export const tiebaTopicPageScript = String.raw`(() => {
       const body=el.querySelector('.d_post_content');
       const links=body?[...body.querySelectorAll('a[href]')].filter(visible).map(a=>({text:(a.innerText||a.textContent||'').trim(),href:(a.getAttribute('href')||'').trim()})):[];
       const replacedLinkHrefs=[];
-      const directShare = value => {try {const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&['pan.baidu.com','yun.baidu.com','pan.quark.cn','drive.uc.cn','pan.uc.cn','fast.uc.cn','pan.xunlei.com','guangyapan.com','www.guangyapan.com','mypikpak.com'].includes(u.hostname)&&(/^\/s\/[a-zA-Z0-9_-]+\/?$/.test(u.pathname)||(['pan.baidu.com','yun.baidu.com'].includes(u.hostname)&&u.pathname==='/share/init'&&/^[a-zA-Z0-9_-]+$/.test(u.searchParams.get('surl')||'')));}catch{return false;}};
+      const directShare = value => {
+        try {
+          const u=new URL(value);
+          if(u.protocol!=='https:'||u.username||u.password||u.port)return false;
+          if(u.hostname==='yun.139.com')return u.pathname==='/shareweb/'&&/^#\/w\/i\/[a-zA-Z0-9_-]+(?:&pwd=[a-zA-Z0-9]{4})?$/.test(u.hash);
+          const isBaiduInit=['pan.baidu.com','yun.baidu.com'].includes(u.hostname)&&u.pathname==='/share/init'&&/^[a-zA-Z0-9_-]+$/.test(u.searchParams.get('surl')||'');
+          const shareHosts=['pan.baidu.com','yun.baidu.com','pan.quark.cn','drive.uc.cn','pan.uc.cn','fast.uc.cn','pan.xunlei.com','guangyapan.com','www.guangyapan.com','mypikpak.com'];
+          return isBaiduInit || (shareHosts.includes(u.hostname)&&/^\/s\/[a-zA-Z0-9_-]+\/?$/.test(u.pathname));
+        }catch{return false;}
+      };
       const linkedText = node => {
         if(node.nodeType===Node.TEXT_NODE)return node.textContent||'';
         if(node.nodeType!==Node.ELEMENT_NODE)return '';
@@ -91,7 +100,7 @@ export interface TiebaTopicPageSnapshot extends TiebaParticipationPageSnapshot {
 export function topicOwnCandidates(
   s: TiebaTopicPageSnapshot,
   uid: string,
-  p: TiebaTopicPayload,
+  p: TiebaTopicEvidence,
 ) {
   assertTopicForum(s, uid, p);
   if (!s.listRecognized || (!s.rows.length && !s.listEmpty))
@@ -257,7 +266,7 @@ export function assertTopicEditor(
     );
 }
 export function topicUnknown(
-  p: TiebaTopicPayload,
+  p: TiebaTopicEvidence,
   message: string,
   images: { sha256: string; url: string }[] = [],
   threadId: string | null = null,
@@ -276,7 +285,7 @@ export function topicUnknown(
     message,
   };
 }
-function topicReceiptBody(
+export function topicReceiptBody(
   post: TiebaTopicPageSnapshot["topicPosts"][number],
   expected: string,
 ) {
@@ -314,7 +323,7 @@ function topicReceiptBody(
 export function topicReceipt(
   s: TiebaTopicPageSnapshot,
   uid: string,
-  p: TiebaTopicPayload,
+  p: TiebaTopicEvidence,
   images: { sha256: string; url: string }[],
 ): TiebaTopicReceipt | null {
   assertTopicForum(s, uid, p);

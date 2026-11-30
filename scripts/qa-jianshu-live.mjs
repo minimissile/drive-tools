@@ -3,6 +3,7 @@ import { mkdtemp, writeFile, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openNewDraftSettings } from "./qa-jianshu-ui.mjs";
+import { jianshuArticlePlainText } from "../shared/jianshu-markup.ts";
 
 /** Real, reversible local workflow. Never submits a Jianshu article or creates a share.
  * Text AI requires the explicit run flag; native image/export pickers remain real.
@@ -279,7 +280,7 @@ export async function run({ page, checkpoint, windowId }) {
       .press("ControlOrMeta+V");
     assert.equal(
       await page.getByLabel("简书补充要求", { exact: true }).inputValue(),
-      draft.delivery.text,
+      jianshuArticlePlainText(draft.delivery.text, true),
       "真实系统剪贴板粘贴应与最终正文完全一致",
     );
     await page.getByLabel("简书补充要求", { exact: true }).fill("");
@@ -298,7 +299,7 @@ export async function run({ page, checkpoint, windowId }) {
     report.exportPath = join(evidence, dirs[0].name);
     assert.equal(
       await readFile(join(report.exportPath, "正文.txt"), "utf8"),
-      draft.delivery.text,
+      jianshuArticlePlainText(draft.delivery.text, true),
     );
     assert.equal(
       await readFile(join(report.exportPath, "标题.txt"), "utf8"),

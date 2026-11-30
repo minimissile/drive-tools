@@ -7,6 +7,8 @@ import type {
   DistributionStatus,
 } from "../../shared/distribution";
 
+type OperationMessage = string | { text: string; kind: "success" | "info" | "warning" };
+
 export function useDistribution(
   platformId: DistributionPlatformId,
   query: string,
@@ -41,7 +43,7 @@ export function useDistribution(
   const run = useCallback(
     async <T>(
       action: () => Promise<T>,
-      message?: string | ((result: T) => string),
+      message?: OperationMessage | ((result: T) => OperationMessage),
     ): Promise<T | undefined> => {
       if (running.current) return;
       running.current = true;
@@ -50,11 +52,11 @@ export function useDistribution(
         const result = await action();
         if (active.current) {
           setRevision((value) => value + 1);
-          if (message)
-            notify(
-              typeof message === "function" ? message(result) : message,
-              "success",
-            );
+          if (message) {
+            const notice = typeof message === "function" ? message(result) : message;
+            if (typeof notice === "string") notify(notice, "success");
+            else notify(notice.text, notice.kind);
+          }
         }
         return result;
       } catch (error) {

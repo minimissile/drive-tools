@@ -30,7 +30,20 @@ import { resolveAiModels } from "../shared/ai-models";
 import { accountMembershipSchema } from "../shared/drive-membership";
 import { accountCapacitySchema } from "../shared/drive-capacity";
 import { resourceTags } from "./resource-tags";
+import { normalizeResourceCategory, resourceCategoryOptions } from "../shared/resource-categories";
+import { intakeCategoryKey } from "./resource-category-migration";
+import { telegramPostUrl } from "../shared/telegram-resources";
+import {
+  abandonedTransferCheckpoint,
+  archiveTransferBatchErrors,
+  telegramSkippedCheckpoint,
+} from "../shared/transfer-recovery";
 export type Row = Record<string, any>;
+const visibleResource = `NOT EXISTS(
+  SELECT 1 FROM telegram_resource_items ti JOIN jobs tj ON tj.id=ti.job_id
+  WHERE ti.resource_id=r.id AND tj.stage<>'completed' AND r.category=''
+)`;
+
 export class Repository {
   constructor(readonly db: Database) {}
   account(row: Row): Account {
@@ -88,14 +101,26 @@ export class Repository {
     ) : undefined;
     if (row.source_link_id && !source)
       throw new AppError("RESOURCE_SOURCE_MISSING", "副本补充来源已丢失，请核对本地记录。");
+    const files = parseJson<RemoteFile[]>(row.files, []);
+    const latestTransfer =
+      row.status === "draft" && !source && !row.folder_id &&
+      !row.verified_at && !row.share_id && !row.share_url && !files.length
+        ? this.db.get<{ stage: string; checkpoint: string }>(
+            "SELECT stage,checkpoint FROM jobs WHERE copy_id=? AND kind='transfer' ORDER BY rowid DESC LIMIT 1",
+            row.id,
+          )
+        : undefined;
+    const reopenedTransfer = latestTransfer?.stage === "cancelled" &&
+      latestTransfer.checkpoint === abandonedTransferCheckpoint;
     return {
       id: row.id,
       resourceId: row.resource_id,
       accountId: row.account_id,
+      ...(reopenedTransfer ? { reopenedTransfer: true } : {}),
       ...(source ? { source: { ...source, needsCode: !!source.needsCode } } : {}),
       directory: row.directory,
       folderId: row.folder_id,
-      files: parseJson(row.files, []),
+      files,
       status: row.status,
       ownerUid: row.owner_uid,
       verifiedAt: row.verified_at,
@@ -119,8 +144,9 @@ export class Repository {
       title: row.title,
       sourceUrl: row.source_url,
       sourceKind: row.source_kind ?? "share",
+      telegramPostUrl: this.telegramPostUrl(row.id),
       provider: row.provider,
-      category: row.category,
+      category: normalizeResourceCategory(row.category, row.title),
       tags: resourceTags(parseJson<string[]>(row.tags, [])),
       searchKeywords: parseJson<string[]>(row.search_keywords, []),
       summary: row.summary,
@@ -146,22 +172,29 @@ export class Repository {
     let rows: Row[];
     if (normalized.length >= 3)
       rows = this.db.all<Row>(
-        "SELECT r.* FROM resources r JOIN resource_search s ON r.rowid=s.rowid WHERE resource_search MATCH ? ORDER BY r.updated_at DESC LIMIT 500",
+        `SELECT r.* FROM resources r JOIN resource_search s ON r.rowid=s.rowid WHERE resource_search MATCH ? AND ${visibleResource} ORDER BY r.updated_at DESC LIMIT 500`,
         `"${normalized.replace(/"/g, '""')}"`,
       );
     else if (normalized) {
       const term = `%${normalized.replace(/[\\%_]/g, "\\$&")}%`;
       rows = this.db.all<Row>(
-        "SELECT * FROM resources WHERE title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' ORDER BY updated_at DESC LIMIT 500",
+        `SELECT r.* FROM resources r WHERE (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\') AND ${visibleResource} ORDER BY updated_at DESC LIMIT 500`,
         term,
         term,
         term,
       );
     } else
       rows = this.db.all<Row>(
-        "SELECT * FROM resources ORDER BY updated_at DESC LIMIT 500",
+        `SELECT r.* FROM resources r WHERE ${visibleResource} ORDER BY updated_at DESC LIMIT 500`,
       );
     return rows.map((r) => this.resource(r));
+  }
+  private telegramPostUrl(resourceId: string) {
+    const origin = this.db.get<{ channel: string; message_id: number }>(
+      "SELECT channel,message_id FROM telegram_resource_items WHERE resource_id=? AND job_id IS NOT NULL LIMIT 1",
+      resourceId,
+    );
+    return origin ? telegramPostUrl(origin.channel, origin.message_id) : undefined;
   }
   getResource(id: string) {
     const row = this.db.get<Row>("SELECT * FROM resources WHERE id=?", id);
@@ -176,7 +209,7 @@ export class Repository {
     page: number;
     pageSize: number;
   }): ResourcePage {
-    const where: string[] = [],
+    const where = [visibleResource],
       values: (string | number)[] = [];
     const query = input.query.trim();
     if (query.length >= 3) {
@@ -193,7 +226,7 @@ export class Repository {
     }
     if (input.category !== "all") {
       where.push("r.category=?");
-      values.push(input.category);
+      values.push(normalizeResourceCategory(input.category));
     }
     if (input.provider && input.provider !== "all") {
       where.push("(r.provider=? OR EXISTS(SELECT 1 FROM resource_drive_links l WHERE l.resource_id=r.id AND l.provider=?))");
@@ -230,21 +263,29 @@ export class Repository {
       pageSize: input.pageSize,
     };
   }
+  resourceCategories(): string[] {
+    return resourceCategoryOptions([
+      ...this.db.setting<string[]>(intakeCategoryKey, []),
+      ...this.db.all<{ category: string }>(
+        "SELECT DISTINCT category FROM resources WHERE category<>'' ORDER BY category",
+      ).map(({ category }) => category),
+    ]);
+  }
   resourceTotals(): ResourceTotals {
     return {
-      resources: this.db.get<{ n: number }>("SELECT COUNT(*) n FROM resources")!
+      resources: this.db.get<{ n: number }>(
+        `SELECT COUNT(*) n FROM resources r WHERE ${visibleResource}`,
+      )!
         .n,
       readyCopies: this.db.get<{ n: number }>(
         "SELECT COUNT(*) n FROM copies WHERE status='ready'",
       )!.n,
       attentionJobs: this.db.get<{ n: number }>(
-        "SELECT COUNT(*) n FROM jobs WHERE stage NOT IN ('completed','cancelled')",
+        `SELECT COUNT(*) n FROM jobs WHERE stage NOT IN ('completed','cancelled')
+         AND (stage<>'failed' OR COALESCE(json_extract(metadata,'$.errorCode'),'') NOT IN (?,?))`,
+        ...archiveTransferBatchErrors,
       )!.n,
-      categories: this.db
-        .all<{ category: string }>(
-          "SELECT DISTINCT category FROM resources WHERE category<>'' ORDER BY category",
-        )
-        .map((r) => r.category),
+      categories: this.resourceCategories(),
     };
   }
   selectedFiles(copyId: string) {
@@ -257,11 +298,21 @@ export class Repository {
   jobs(activeOnly = false): Job[] {
     return this.db
       .all<Row>(
-        `SELECT j.*,r.id resource_id,r.title,c.account_id FROM jobs j JOIN copies c ON c.id=j.copy_id JOIN resources r ON r.id=c.resource_id ${activeOnly ? "WHERE j.stage IN ('queued','preflight','transferring','verifying','sharing','archiving')" : ""} ORDER BY j.created_at DESC,j.rowid DESC ${activeOnly ? "" : "LIMIT 300"}`,
+        `SELECT j.*,r.id resource_id,r.title,c.account_id FROM jobs j JOIN copies c ON c.id=j.copy_id JOIN resources r ON r.id=c.resource_id
+         WHERE j.checkpoint<>? ${activeOnly ? "AND j.stage IN ('queued','preflight','transferring','verifying','sharing','archiving')" : ""}
+         ORDER BY j.created_at DESC,j.rowid DESC ${activeOnly ? "" : "LIMIT 300"}`,
+        telegramSkippedCheckpoint,
       )
       .map((r) => this.job(r));
   }
   private job(r: Row): Job {
+    const metadata = parseJson<{ originalAccountId?: string; errorCode?: string }>(
+      r.metadata,
+      {},
+    );
+    const originalAccountId = r.stage === "cancelled"
+      ? metadata.originalAccountId
+      : undefined;
     return {
       kind: r.kind ?? "transfer",
       targetId: r.target_id ?? null,
@@ -276,11 +327,12 @@ export class Repository {
               r.target_id,
             )?.path ?? r.title)
           : r.title,
-      accountId: r.account_id,
+      accountId: originalAccountId ?? r.account_id,
       stage: r.stage,
       checkpoint: r.checkpoint,
       attempts: r.attempts,
       error: r.error,
+      errorCode: r.error && typeof metadata.errorCode === "string" ? metadata.errorCode : null,
       logs: parseJson(r.logs, []),
       createdAt: r.created_at,
       updatedAt: r.updated_at,

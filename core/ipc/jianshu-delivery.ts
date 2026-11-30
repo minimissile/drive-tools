@@ -6,6 +6,7 @@ import { ContentSources } from "../content-sources";
 import { readContentImage } from "../content-assets";
 import { copyJianshuBody } from "../jianshu/handoff";
 import { jianshuVersionSchema } from "../../shared/jianshu";
+import { jianshuArticlePlainText } from "../../shared/jianshu-markup";
 import { AppError } from "../errors";
 import type { HandlerServices, HandlerMap } from "./types";
 export function createJianshuDeliveryHandlers(
@@ -83,9 +84,13 @@ export function createJianshuDeliveryHandlers(
         `# ${detail.article.title}\n\n${detail.delivery.text}\n\n${images}\n`,
         { mode: 0o600 },
       );
-      await writeFile(join(dir, "正文.txt"), detail.delivery.text, {
-        mode: 0o600,
-      });
+      await writeFile(
+        join(dir, "正文.txt"),
+        jianshuArticlePlainText(detail.delivery.text, true),
+        {
+          mode: 0o600,
+        },
+      );
       await writeFile(join(dir, "标题.txt"), detail.article.title, {
         mode: 0o600,
       });
@@ -117,6 +122,7 @@ export function createJianshuDeliveryHandlers(
               }),
             ),
             resourceUrl: detail.delivery.resourceUrl,
+            redirectUrl: detail.delivery.redirectUrl,
           },
           null,
           2,

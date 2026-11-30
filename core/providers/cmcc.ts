@@ -3,7 +3,7 @@ import type { Account, RemoteFile, ShareInput } from "../../shared/types";
 import type { DriveListPage } from "../../shared/drive-sync";
 import type { ProviderFileMutation } from "../../shared/drive-files";
 import { providerApiAllowed } from "../../shared/providers";
-import { AppError } from "../errors";
+import { AppError, safeMessage } from "../errors";
 import { normalizeCapacity } from "./capacity";
 import { cmccMembership } from "./membership";
 import { CmccShares, encodeCmccShare, decodeCmccShare } from "./cmcc-share";
@@ -495,7 +495,7 @@ export class CmccProvider implements DriveProvider {
     );
   }
   async ensureFolder(account: Account, path: string) {
-    const c = await this.context(account);
+    await this.context(account);
     let parentId = "0";
     for (const name of normalizedDirectory(path).split("/").filter(Boolean)) {
       const matches = (await this.list(account, parentId)).filter(
@@ -510,36 +510,65 @@ export class CmccProvider implements DriveProvider {
         parentId = matches[0].id;
         continue;
       }
-      if (!c.modern)
-        throw new AppError(
-          "FILE_MANAGEMENT_UNSUPPORTED",
-          "移动云盘旧版个人盘目前支持读取与同步，请在官网新增目录。",
-        );
-      const created = await this.request(
-        account,
-        c.personal,
-        "/file/create",
-        {
-          parentFileId: parentId === "0" ? "/" : parentId,
-          name,
-          description: "",
-          type: "folder",
-          fileRenameMode: "force_rename",
-        },
-        true,
-      );
-      parentId = text(created.fileId, "新目录 ID");
-      if (
-        (created.name && created.name !== name) ||
-        (created.fileName && created.fileName !== name)
-      )
-        throw new AppError(
-          "FILES_CHANGED",
-          "移动云盘新目录名称与预期不同，请核对远端结果。",
-          true,
-        );
+      parentId = await this.createFolder(account, parentId, name);
     }
     return parentId;
+  }
+  async prepareArchiveFolder(account: Account, rawPath: string) {
+    const path = normalizedDirectory(rawPath);
+    const boundary = path.lastIndexOf("/");
+    const name = path.slice(boundary + 1);
+    if (!name || !(await this.context(account)).modern) return null;
+    const parentId = await this.ensureFolder(account, path.slice(0, boundary) || "/");
+    return () => this.createFolder(account, parentId, name, true);
+  }
+  private async createFolder(account: Account, parentId: string, name: string, fresh = false) {
+    const context = await this.context(account);
+    if (!context.modern)
+      throw new AppError(
+        "FILE_MANAGEMENT_UNSUPPORTED",
+        "移动云盘旧版个人盘目前支持读取与同步，请在官网新增目录。",
+      );
+    const remoteParent = parentId === "0" ? "/" : parentId;
+    const created = await this.request(
+      account,
+      context.personal,
+      "/file/create",
+      {
+        parentFileId: remoteParent,
+        name,
+        description: "",
+        type: "folder",
+        fileRenameMode: fresh ? "auto_rename" : "force_rename",
+      },
+      true,
+    );
+    let folderId: string;
+    try {
+      folderId = text(created.fileId, "新目录 ID");
+    } catch (error) {
+      if (!fresh) throw error;
+      throw new AppError("ARCHIVE_FOLDER_UNCONFIRMED", safeMessage(error), true);
+    }
+    if (
+      (created.name && created.name !== name) ||
+      (created.fileName && created.fileName !== name) ||
+      (fresh && (
+        folderId === parentId || folderId === remoteParent || created.exist === true ||
+        (created.parentFileId && created.parentFileId !== remoteParent)
+      ))
+    )
+      throw new AppError(
+        "FILES_CHANGED",
+        "移动云盘新目录与预期不同，请核对远端结果。",
+        true,
+      );
+    if (fresh && !created.name && !created.fileName) {
+      const matches = (await this.list(account, parentId)).filter((file) => file.name === name);
+      if (matches.length !== 1 || !matches[0].isDirectory || matches[0].id !== folderId)
+        throw new AppError("FILES_CHANGED", "移动云盘未确认新目录名称，请核对远端结果。", true);
+    }
+    return folderId;
   }
   async manageFile(account: Account, input: ProviderFileMutation) {
     const c = await this.context(account);
@@ -689,6 +718,9 @@ export class CmccProvider implements DriveProvider {
   inspect(account: Account, source: ShareInput, parentId = "0", page = 1) {
     return this.shares.inspect(account, source, parentId, page);
   }
+  assertArchiveTransferSize(account: Account, source: ShareInput, selected: RemoteFile[]) {
+    return this.shares.assertArchiveTransferSize(account, source, selected);
+  }
   transfer(
     account: Account,
     source: ShareInput,
@@ -718,6 +750,23 @@ export class CmccProvider implements DriveProvider {
     onCreated?: ShareCreatedHandler,
   ) {
     return this.shares.create(account, files, title, options, onCreated);
+  }
+  readCreatedShare(
+    account: Account,
+    shareId: string,
+    _options: ShareCreationOptions,
+    code = "",
+  ) {
+    return this.shares.readCreated(account, shareId, code);
+  }
+  verifyShareWithOptions(
+    account: Account,
+    shareId: string,
+    files: RemoteFile[],
+    options: ShareCreationOptions,
+    code = "",
+  ) {
+    return this.shares.verifyCreated(account, shareId, files, options, code);
   }
   findOwnShare(account: Account, files: RemoteFile[]) {
     return this.shares.find(account, files);

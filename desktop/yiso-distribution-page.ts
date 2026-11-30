@@ -1,10 +1,17 @@
-import type { DistributionSubmitResult } from "../shared/distribution";
-import type { DistributionFormState } from "./distribution-page";
+import type {
+  DistributionLinkReceipt,
+  DistributionSubmitResult,
+} from "../shared/distribution";
+import {
+  distributionServerErrorPattern,
+  type DistributionFormState,
+} from "./distribution-page";
 
 /** The official page owns submission and its request signatures; only DOM controls are used. */
 function yisoPage(
   action: "inspect" | "dismiss" | "fill" | "submit" | "result",
   text: string,
+  serverErrorPattern: RegExp,
 ) {
   const visible = (element: Element) => {
     const r = element.getBoundingClientRect();
@@ -59,7 +66,7 @@ function yisoPage(
     !button ||
     !visible(input) ||
     !visible(button) ||
-    button.textContent?.trim() !== "提交收录"
+    (action !== "result" && button.textContent?.trim() !== "提交收录")
   )
     return {
       status: "unavailable",
@@ -83,8 +90,7 @@ function yisoPage(
   if (action === "fill") {
     if (dialogs.length || processing || input.value.trim())
       throw new Error("易搜表单并非空闲状态，未覆盖页面内容。");
-    if (!text || text.includes("\n"))
-      throw new Error("易搜仅允许逐条自动提交。");
+    if (!text.trim()) throw new Error("易搜投稿内容为空。");
     Object.getOwnPropertyDescriptor(
       HTMLTextAreaElement.prototype,
       "value",
@@ -99,51 +105,73 @@ function yisoPage(
     button.click();
     return null;
   }
-  if (processing) return null;
-  // Initial toast says success before any request. Only the final per-link result card counts.
+  const links = new Set(text.split("\n"));
+  if (processing && links.size === 1) return null;
+  const results = new Map<string, DistributionLinkReceipt>();
+  // The initial toast appears before requests finish. Only per-link result cards count.
   for (const card of document.querySelectorAll(".card")) {
     const header = card.querySelector(".card-header");
     const successful = header?.classList.contains("bg-success");
     const failed = header?.classList.contains("bg-danger");
     if (!successful && !failed) continue;
-    const entry = [
-      ...card.querySelectorAll<HTMLElement>(".card-body > .mb-2"),
-    ].find(
-      (element) =>
-        element.querySelector(".fw-bold")?.textContent?.trim() === text &&
-        element.querySelector("small")?.textContent?.trim() === text,
-    );
-    if (!entry) continue;
-    if (successful && !input.value.trim())
-      return {
-        status: "accepted",
-        message:
-          "易搜已返回此链接的提交成功结果，页面处理已结束；收录仍以平台为准。",
-        receipt: "",
-      };
-    if (failed) {
+    for (const entry of card.querySelectorAll<HTMLElement>(
+      ".card-body > .mb-2",
+    )) {
+      const link = entry.querySelector(".fw-bold")?.textContent?.trim();
+      if (
+        !link ||
+        !links.has(link) ||
+        entry.querySelector("small")?.textContent?.trim() !== link
+      )
+        continue;
+      if (successful && (links.size > 1 || !input.value.trim())) {
+        results.set(link, {
+          link,
+          status: "accepted",
+          message: "易搜已返回此链接的提交成功结果，收录仍以平台为准。",
+        });
+        continue;
+      }
+      if (!failed) continue;
       const message =
         entry
           .querySelector(".text-danger.small")
           ?.textContent?.trim()
           .slice(0, 500) ?? "";
-      return {
-        status:
-          !message || /服务器异常|网络|超时|timeout/i.test(message)
+      results.set(link, {
+        link,
+        status: serverErrorPattern.test(message)
+          ? "server_error"
+          : !message || /网络|超时|timeout/i.test(message)
             ? "uncertain"
             : "rejected",
         message:
           message || "易搜返回失败结果，但未提供可核实原因，请在官网核对。",
-        receipt: "",
-      };
+      });
     }
   }
+  if (links.size === 1) {
+    const result = results.get(text);
+    return result
+      ? { status: result.status, message: result.message, receipt: "" }
+      : null;
+  }
+  if (results.size > 0)
+    return {
+      status: "per_link",
+      results: [...results.values()],
+      processing,
+      message: "易搜已返回逐条提交结果。",
+      receipt: "",
+    };
   return null;
 }
 export const yisoPageScript = (
   action: Parameters<typeof yisoPage>[0],
   text = "",
 ) =>
-  `(${yisoPage.toString()})(${JSON.stringify(action)},${JSON.stringify(text)})`;
+  `(${yisoPage.toString()})(${JSON.stringify(action)},${JSON.stringify(text)},${distributionServerErrorPattern})`;
 export type YisoPageResult =
-  DistributionSubmitResult | DistributionFormState | null;
+  | (DistributionSubmitResult & { processing?: boolean })
+  | DistributionFormState
+  | null;

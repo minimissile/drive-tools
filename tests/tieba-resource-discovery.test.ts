@@ -3,6 +3,8 @@ import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Database } from "../core/database";
 import { AppError } from "../core/errors";
+import { queryTiebaAnalysisForumPosts } from "../core/tieba/analysis";
+import { encodeTiebaFields as encode } from "../core/tieba/analysis-protobuf";
 import { defaultTiebaDiscoveryRules } from "../shared/tieba-resource-discovery";
 import {
   TiebaResourceDiscovery,
@@ -368,6 +370,56 @@ test("SC-1-003：达到累计浏览门槛的帖子按详情里的回复链接收
     assert.deepEqual(service.filterAuditPage(1).items.map(({ post, reason }) => [post.id, reason.kind]), [
       ["503", "recentResource"], ["504", "recentResource"], ["501", "recentDetailLink"],
     ]);
+  } finally {
+    service.dispose();
+    db.close();
+  }
+});
+
+test("SC-5-005：列表摘要中的贴吧跳转分享链接可进入近期增长观测", async () => {
+  const db = new Database(":memory:");
+  const id = "11219739083";
+  const title = "《多喜一家人》【2026】【更新至15集】【4K】";
+  const forumName = "夸克资源共享";
+  const sampledAt = 1795676831465;
+  const publishedAt = Date.parse("2026-11-22T10:22:02.000Z");
+  const target = "https://pan.quark.cn/s/fixture";
+  const wrapper = `https://tieba.baidu.com/mo/q/checkurl?url=${encodeURIComponent(target)}&urlrefer=fixture`;
+  let now = sampledAt;
+  const service = fixedTimingDiscovery(db, {
+    forum: (input, _send, discoverResources) => queryTiebaAnalysisForumPosts(input, async () => {
+      const thread = encode([
+        [1, BigInt(id)], [3, Buffer.from(title)], [5, now === sampledAt ? 43n : 45n],
+        [45, BigInt(publishedAt / 1000)],
+        [142, encode([[2, Buffer.from("夸克：")]])],
+        [142, encode([[1, 1n], [2, Buffer.from("网页链接")], [3, Buffer.from(wrapper)]])],
+      ]);
+      const data = encode([[2, encode([[1, 1n], [2, Buffer.from(forumName)]])], [7, thread]]);
+      return new Response(Uint8Array.from(encode([[2, data]])));
+    }, discoverResources),
+    details: async () => assert.fail("列表摘要已识别链接，无需打开详情"),
+    views: async () => assert.fail("列表已提供浏览量"),
+    user: async () => assert.fail("样本无作者"),
+    followed: async () => assert.fail("样本无作者"),
+  }, () => now);
+  const scan = async () => {
+    service.scan();
+    for (let i = 0; i < 100 && service.isBusy; i++) await sleep(5);
+    assert.equal(service.isBusy, false);
+  };
+  try {
+    service.saveSeeds([forumName]);
+    service.saveRules({ ...defaultTiebaDiscoveryRules, trafficThreshold: 200, recentGrowthMinDailyViews: 36 });
+    service.startFilterAudit();
+    await scan();
+    assert.equal(service.potential(1).total, 0);
+    assert.equal(service.filterAuditPage(1).total, 0);
+    now += discoveryInterval;
+    await scan();
+    const [post] = service.potential(1, true).items;
+    assert.deepEqual([post?.id, post?.views, post?.first.recentGrowth?.hourly], [id, 45, 2]);
+    assert.equal(service.traffic(1).total, 0);
+    assert.equal(service.filterAuditPage(1).total, 0);
   } finally {
     service.dispose();
     db.close();

@@ -391,7 +391,7 @@ export const normalizedTiebaReply = (body: string) =>
 export function findTiebaReplyReceipt(
   s: TiebaParticipationPageSnapshot,
   uid: string,
-  thread: TiebaThreadContext,
+  thread: Pick<TiebaThreadContext, "threadId" | "forumId" | "forumName">,
   body: string,
   at = new Date().toISOString(),
 ): TiebaReplyReceipt | null {

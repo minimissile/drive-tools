@@ -3,7 +3,7 @@ import { useAppData, useAppNavigation } from "../state";
 import { Select } from "../ui/Select";
 import { Button } from "../ui/primitives";
 import { useTaskFocus } from "./TaskFocus";
-import { activeTaskOptions } from "./active-task-options";
+import { activeTaskOptions, telegramTaskStatus } from "./active-task-options";
 
 export function ActiveTaskSwitcher() {
   const { data } = useAppData();
@@ -19,14 +19,18 @@ export function ActiveTaskSwitcher() {
     keepPrevious: true,
     refreshInterval: 2000,
   });
+  const telegram = data?.telegramTasks ?? [];
   const options = activeTaskOptions(
     runs.data ?? [],
     data?.jobs ?? [],
     discovery.data ?? [],
     data?.tiebaDiscoveryTasks,
+    telegram,
   );
   const label = options.length
-    ? `进行中任务（${options.length}）`
+    ? options.length === 1 && telegram.length === 1
+      ? `电报采集 · ${telegramTaskStatus(telegram[0])}`
+      : `进行中任务（${options.length}）`
     : (runs.loading && !runs.data) || (discovery.loading && !discovery.data)
       ? "正在读取任务…"
       : runs.error || discovery.error

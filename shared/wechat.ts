@@ -7,6 +7,7 @@ import type {
   SmzdmIssue,
 } from "./smzdm";
 import type { WebsiteAccount } from "./website-accounts";
+import type { Job } from "./types";
 import type {
   WechatArticleModule,
   WechatDeleteArticleModuleInput,
@@ -24,6 +25,7 @@ import {
 } from "./wechat-templates";
 import {
   wechatReadMoreSchema,
+  type WechatCatalogReadMore,
   type WechatReadMoreEntry,
 } from "./wechat-read-more";
 import type {
@@ -186,6 +188,7 @@ export interface WechatArticle extends WechatText {
 }
 export interface WechatDetail {
   article: WechatArticle;
+  resourceTransferSupport?: true;
   templateSupport?: true;
   unifiedCoverSupport?: true;
   coverModelSelection?: true;
@@ -194,10 +197,24 @@ export interface WechatDetail {
   supportedTemplates?: readonly WechatTemplateId[];
   supportedRewriteStyles?: readonly WechatRewriteStyleId[];
   readMoreEntries?: WechatReadMoreEntry[];
+  catalogReadMore?: WechatCatalogReadMore;
   trafficWordPlan?: WechatTrafficWordPlan;
   editions?: WechatEditionSummary[];
   issues: SmzdmIssue[];
-  resources: SmzdmDetail["resources"];
+  resources: (SmzdmDetail["resources"][number] & {
+    transferJob?: Pick<Job, "id" | "stage" | "error">;
+  })[];
+}
+export interface WechatResourceTransferTarget {
+  linkId: string;
+  accountId?: string;
+  copyId?: string;
+}
+export interface WechatResourceTransferResult {
+  detail: WechatDetail;
+  queued: number;
+  reused: number;
+  failed: { linkId: string; message: string }[];
 }
 export type WechatSummary = Pick<
   WechatArticle,
@@ -374,7 +391,15 @@ export interface WechatContract {
     { id: string; linkId: string; copyId: string },
     WechatDetail
   >;
+  "wechat.transferResources": Contract<
+    { id: string; revision: number; targets: WechatResourceTransferTarget[] },
+    WechatResourceTransferResult
+  >;
   "wechat.syncLinks": Contract<{ id: string }, WechatDetail>;
+  "wechat.publishResourceCatalog": Contract<
+    { id: string; revision: number },
+    WechatDetail
+  >;
   "wechat.format": Contract<{ id: string }, WechatDetail>;
   "wechat.rewrite": Contract<
     { id: string; instruction?: string; styleId?: WechatRewriteStyleId },

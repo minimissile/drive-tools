@@ -6,6 +6,7 @@ import {
   isPublicWechatImageAddress,
   assertWechatPreviewBytes,
 } from "../desktop/wechat-image-policy";
+import { resolveWechatImageAddress } from "../desktop/wechat-image-network";
 
 test("original WeChat image fragments are ignored while path and query remain intact", () => {
   const image =
@@ -137,6 +138,60 @@ test("the shared download policy rejects local, private and metadata DNS address
     "2606:4700:4700::1111",
   ])
     assert.equal(isPublicWechatImageAddress(address), true, address);
+});
+
+test("official CDN Fake-IP answers are resolved to public addresses without connecting to the fake address", async () => {
+  const url = new URL(
+    "https://tiebapic.baidu.com/forum/pic/item/cover.jpg?tbpicau=example",
+  );
+  const result = { address: "183.60.227.35", family: 4 };
+  const fake = { address: "198.19.0.1", family: 4 };
+  const lookups: string[] = [];
+  assert.deepEqual(
+    await resolveWechatImageAddress(
+      url,
+      async () => [fake],
+      async (host) => {
+        lookups.push(host);
+        return [result];
+      },
+    ),
+    result,
+  );
+  assert.deepEqual(lookups, [url.hostname]);
+
+  const noFallback = async () => {
+    assert.fail("unexpected public DNS fallback");
+  };
+  assert.deepEqual(
+    await resolveWechatImageAddress(url, async () => [result], noFallback),
+    result,
+  );
+  for (const [target, answers] of [
+    [new URL("https://tiebapic.baidu.com.example.com/image.png"), [fake]],
+    [url, [fake, { address: "127.0.0.1", family: 4 }]],
+  ] as const) {
+    await assert.rejects(
+      resolveWechatImageAddress(target, async () => [...answers], noFallback),
+      { code: "WECHAT_IMAGE_URL" },
+    );
+  }
+  await assert.rejects(
+    resolveWechatImageAddress(
+      url,
+      async () => [fake],
+      async () => [fake],
+    ),
+    { code: "WECHAT_IMAGE_URL" },
+  );
+  await assert.rejects(
+    resolveWechatImageAddress(
+      url,
+      async () => [fake],
+      async () => [],
+    ),
+    { code: "WECHAT_IMAGE_DNS" },
+  );
 });
 
 test("preview byte policy accepts raster candidates but rejects HTML, SVG and oversized bodies", () => {

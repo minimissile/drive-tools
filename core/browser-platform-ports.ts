@@ -204,10 +204,18 @@ export function createBrowserPlatformPorts(
         : undefined,
     tiebaTopics:
       native.tiebaTopics ??
-      tiebaTopicPublisher((account, action) => {
-        if (!isBit(webRef(account))) return missing();
-        return profile(webRef(account), action);
-      }),
+      tiebaTopicPublisher(
+        (account, action) => {
+          if (!isBit(webRef(account))) return missing();
+          return profile(webRef(account), action);
+        },
+        {
+          visibleProfile: (account, action) => {
+            if (!isBit(webRef(account))) return missing();
+            return profile(webRef(account), action, true);
+          },
+        },
+      ),
     tiebaInsights:
       native.tiebaInsights ??
       tiebaInsightsBrowser((account, action) => {

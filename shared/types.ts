@@ -1,6 +1,7 @@
 import type { AccountMembership } from "./drive-membership";
 import type { AccountCapacity } from "./drive-capacity";
 import type { TiebaDiscoveryTask } from "./tieba-resource-discovery";
+import type { TelegramActiveTask } from "./telegram-resources";
 export type Provider =
   "quark" | "baidu" | "uc" | "xunlei" | "guangya" | "pikpak" | "cmcc";
 export type { Platform } from "./channels";
@@ -73,6 +74,7 @@ export interface ShareValidationResult {
 }
 export interface Resource {
   sourceKind?: "share" | "owned";
+  telegramPostUrl?: string;
   searchKeywords?: string[];
   id: string;
   title: string;
@@ -139,6 +141,7 @@ export interface ResourceCopy {
   id: string;
   resourceId: string;
   accountId: string;
+  reopenedTransfer?: boolean;
   source?: {
     linkId: string;
     provider: Provider;
@@ -172,6 +175,7 @@ export interface Job {
   checkpoint: string;
   attempts: number;
   error: string | null;
+  errorCode?: string | null;
   logs: { at: string; message: string }[];
   createdAt: string;
   updatedAt: string;
@@ -369,6 +373,7 @@ export interface AppSnapshot {
   shareChecks: ShareCheck[];
   jobs: Job[];
   tiebaDiscoveryTasks?: TiebaDiscoveryTask[];
+  telegramTasks?: TelegramActiveTask[];
   pools: PoolSummary[];
   drafts: Draft[];
   bindings: BrowserBinding[];

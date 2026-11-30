@@ -65,12 +65,17 @@ export async function newShareRequest<T>(submit: () => Promise<T>): Promise<T> {
             "REMOTE_ERROR",
             "INVALID_SHARE_OPTIONS",
             "ACCOUNT_UID_MISMATCH",
+            "RATE_LIMITED",
+            "SHARE_CONTENT_RESTRICTED",
           ].includes(error.code);
     if (rejected) throw error;
     throw new AppError(
       error instanceof AppError ? error.code : "UNCERTAIN_SHARE_RESULT",
       safeMessage(error),
       true,
+      error instanceof ProviderHttpError && error.retryAfterMs != null
+        ? { retryAfterMs: error.retryAfterMs }
+        : undefined,
     );
   }
 }

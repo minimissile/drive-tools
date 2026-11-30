@@ -9,6 +9,8 @@ import type { ZhidaoClient, SourceFetch } from "../client";
 import type { Pansou } from "../pansou";
 import type { Pansoo } from "../../resource-collection/pansoo";
 import type { Haisou } from "../../resource-collection/haisou";
+import type { Melost } from "../../resource-collection/melost";
+import type { HaisouApi } from "../../resource-collection/haisou-api";
 export interface WorkerContext {
   repo: Repository;
   secrets: SecretStore;
@@ -18,6 +20,8 @@ export interface WorkerContext {
   pansou: Pansou;
   pansoo: Pansoo;
   haisou: Haisou;
+  melost: Melost;
+  haisouApi: HaisouApi;
   fetcher: SourceFetch;
   pace: number;
   readonly closed: boolean;
@@ -38,6 +42,7 @@ export interface WorkerContext {
   ): Promise<{ answer: string }>;
   validatePublication(ids: string[]): void;
   assertNoDuplicatePublication(ids: string[], accountId: string): void;
+  assertPublicationIdentity?(): void;
 }
 export const wait = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {

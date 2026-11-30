@@ -7,6 +7,10 @@ import { tmpdir } from "node:os";
 import { fixture } from "./helpers";
 import type { JianshuDetail } from "../shared/jianshu";
 import { jianshuSaveSchema } from "../shared/jianshu";
+import {
+  jianshuArticlePlainText,
+  jianshuRichFormat,
+} from "../shared/jianshu-markup";
 const body =
   "这份资料包含词汇练习和阅读记录，可以先从目录中选择适合自己的部分，再按每日安排逐步练习。记录不熟悉的表达，方便以后回顾。";
 const png = Buffer.from(
@@ -14,6 +18,11 @@ const png = Buffer.from(
   "base64",
 );
 test("jianshu integrated IPC preserves owned entry, images, copy/export and honest handoff", async () => {
+  const ownUrl = "https://pan.quark.cn/s/own123";
+  const baseUrl = "https://panxu.site";
+  const slug = "jianshu123";
+  const redirectUrl = `${baseUrl}/go/${slug}`;
+  const landingUrl = `${baseUrl}/r/${slug}`;
   const exportRoot = await mkdtemp(join(tmpdir(), "jianshu-export-test-"));
   const copied: { html: string; text: string }[] = [];
   let preparations = 0;
@@ -24,6 +33,8 @@ test("jianshu integrated IPC preserves owned entry, images, copy/export and hone
       copyRichText: async (html, text) => {
         copied.push({ html, text });
       },
+      resourceLinksFetch: async () =>
+        assert.fail("简书只读已同步入口，不发起云端请求"),
       readWeiboImages: async (platform) => {
         assert.equal(platform, "jianshu");
         return [{ name: "本地配图.png", bytes: png }];
@@ -49,7 +60,15 @@ test("jianshu integrated IPC preserves owned entry, images, copy/export and hone
       jianshu: {
         async prepare(_account, payload) {
           preparations++;
-          assert.equal(copied.at(-1)?.text, payload.text);
+          assert.equal(
+            copied.at(-1)?.text,
+            jianshuArticlePlainText(payload.text, true),
+          );
+          assert.equal(copied.at(-1)?.html, payload.html);
+          assert.equal(payload.format, jianshuRichFormat);
+          assert.equal(payload.redirectUrl, redirectUrl);
+          assert.equal(payload.resourceUrl, ownUrl);
+          assert.ok(payload.text.includes(`直达链接：${redirectUrl}`));
           assert.match(payload.text, /p9x2/);
           return {
             opened: true,
@@ -65,7 +84,7 @@ test("jianshu integrated IPC preserves owned entry, images, copy/export and hone
     },
   );
   try {
-    const { copyId } = await f.add(false);
+    const { resourceId, copyId } = await f.add(false);
     const uid = f.app.repo.getAccount(f.account.id).uid!;
     f.app.db.run(
       "UPDATE copies SET status='ready',files=?,owner_uid=?,verified_at=?,share_id='own-share',share_url=?,share_owner_uid=?,share_verified_at=? WHERE id=?",
@@ -80,7 +99,7 @@ test("jianshu integrated IPC preserves owned entry, images, copy/export and hone
       ]),
       uid,
       new Date().toISOString(),
-      "https://pan.quark.cn/s/own123",
+      ownUrl,
       uid,
       new Date().toISOString(),
       copyId,
@@ -94,11 +113,74 @@ test("jianshu integrated IPC preserves owned entry, images, copy/export and hone
       sourceIds: [],
       template: "resource",
       title: "资料使用说明",
-      body,
+      body: `## 如何使用\n${body}\n\n[打开本人资料](${ownUrl})`,
     })) as JianshuDetail;
     assert.match(draft.delivery.text, /https:\/\/pan.quark.cn\/s\/own123/);
     assert.match(draft.delivery.text, /p9x2/);
+    assert.match(draft.delivery.html, /<strong>如何使用<\/strong>/);
+    assert.match(
+      draft.delivery.html,
+      /href="https:\/\/pan\.quark\.cn\/s\/own123"[^>]*>打开本人资料<\/a>/,
+    );
     assert.equal(draft.article.stage, "editing");
+    assert.equal(draft.delivery.redirectUrl, undefined);
+    const record = {
+      id: "link-jianshu-fixture",
+      resourceId,
+      slug,
+      baseUrl,
+      state: "synced",
+      enabled: true,
+      targetUrl: ownUrl,
+      revision: 1,
+      syncedAt: new Date().toISOString(),
+      operationId: null,
+    };
+    const storeLink = (patch = {}) =>
+      f.app.db.run(
+        "INSERT INTO resource_links(id,resource_id,slug,base_url,data) VALUES(?,?,?,?,?) ON CONFLICT(resource_id) DO UPDATE SET data=excluded.data",
+        record.id,
+        resourceId,
+        slug,
+        baseUrl,
+        JSON.stringify({ ...record, ...patch }),
+      );
+    f.app.db.run(
+      "INSERT INTO resource_landing_pages(resource_id,data) VALUES(?,?)",
+      resourceId,
+      JSON.stringify({
+        published: { version: 1, document: {} },
+        pending: null,
+      }),
+    );
+    const readDraft = async () =>
+      (await f.app.invoke("jianshu.get", {
+        id: draft.article.id,
+      })) as JianshuDetail;
+    for (const inactive of [
+      { enabled: false },
+      { operationId: randomUUID() },
+      { targetUrl: null },
+    ]) {
+      storeLink(inactive);
+      const { delivery } = await readDraft();
+      assert.equal(delivery.redirectUrl, undefined);
+      assert.equal(delivery.resourceUrl, ownUrl);
+      assert.equal(delivery.resourceCode, "p9x2");
+      assert.ok(!delivery.text.includes(redirectUrl));
+    }
+    storeLink();
+    draft = await readDraft();
+    assert.equal(
+      f.app.resourceLinks.publishedUrls(resourceId).landingUrl,
+      landingUrl,
+    );
+    assert.equal(draft.delivery.redirectUrl, redirectUrl);
+    assert.equal(draft.delivery.resourceUrl, ownUrl);
+    assert.equal(draft.delivery.resourceCode, "p9x2");
+    assert.ok(draft.delivery.text.includes(`直达链接：${redirectUrl}`));
+    assert.ok(draft.delivery.html.includes(`href="${redirectUrl}"`));
+    assert.ok(!draft.delivery.text.includes(landingUrl));
     draft = (await f.app.invoke("jianshu.importImages", {
       id: draft.article.id,
       revision: draft.article.revision,
@@ -141,12 +223,25 @@ test("jianshu integrated IPC preserves owned entry, images, copy/export and hone
       revision: draft.article.revision,
     });
     assert.match(copied[0].text, /p9x2/);
+    assert.match(
+      copied[0].text,
+      /打开本人资料 https:\/\/pan\.quark\.cn\/s\/own123/,
+    );
+    assert.doesNotMatch(copied[0].text, /##|\]\(/);
+    assert.ok(copied[0].text.includes(redirectUrl));
     assert.equal(copied[0].html.includes("<h1>资料使用说明</h1>"), false);
     const folder = (await f.app.invoke("jianshu.export", {
       id: draft.article.id,
       revision: draft.article.revision,
     })) as string;
-    assert.match(await readFile(join(folder, "article.md"), "utf8"), /p9x2/);
+    const markdown = await readFile(join(folder, "article.md"), "utf8");
+    assert.match(markdown, /p9x2/);
+    assert.match(markdown, /## 如何使用/);
+    assert.ok(markdown.includes(redirectUrl));
+    assert.equal(
+      await readFile(join(folder, "正文.txt"), "utf8"),
+      copied[0].text,
+    );
     assert.deepEqual(
       await readFile(join(folder, "images", draft.article.images[0].file)),
       png,
@@ -159,6 +254,7 @@ test("jianshu integrated IPC preserves owned entry, images, copy/export and hone
     assert.equal(copied.length, 2);
     assert.equal(draft.article.stage, "prepared");
     assert.equal(draft.article.receiptUrl, null);
+    assert.equal(draft.article.preparedDelivery?.redirectUrl, redirectUrl);
     assert.equal(f.app.jianshu.isBusy, false);
     assert.equal(
       JSON.stringify(

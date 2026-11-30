@@ -145,7 +145,7 @@ textarea.tall {
 .task-stages {
   display: flex;
   gap: 9px;
-  margin-top: 22px;
+  margin-top: 12px;
   color: var(--muted);
   font-size: 11px;
 }
@@ -163,7 +163,7 @@ textarea.tall {
   color: var(--blue);
 }
 .task-actions {
-  margin-top: 15px;
+  margin-top: 12px;
 }
 .task-log {
   padding: 13px;
@@ -396,31 +396,52 @@ td small {
   max-width: 450px;
 }
 
-.completed-task {
+.completed-task,
+.task-disclosure {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 10px;
   margin-bottom: 10px;
 }
-.completed-task > summary {
+.completed-task > summary,
+.task-disclosure > summary {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 14px;
-  padding: 15px 18px;
+  padding: 10px 16px;
   color: var(--text);
 }
-.completed-task > summary strong {
+.completed-task > summary strong,
+.task-summary-content strong {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: 13px;
+}
+.task-summary-content {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.task-summary-content small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.task-disclosure > summary > svg {
+  color: var(--muted);
+  flex: none;
+}
+.task-disclosure[open] > summary > svg {
+  transform: rotate(180deg);
 }
 .completed-task > summary span {
   color: var(--green);
   font-size: 11px;
   flex-shrink: 0;
 }
-.completed-task > .panel {
+.completed-task > .panel,
+.task-disclosure > .panel {
   margin: 0;
   border: 0;
   border-top: 1px solid var(--line);

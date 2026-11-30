@@ -5,6 +5,7 @@ import vm from "node:vm";
 import type { BrowserContext } from "playwright-core";
 import type { WebsiteAccount } from "../shared/website-accounts";
 import type { JianshuPayload } from "../shared/jianshu";
+import { jianshuArticleHtml, jianshuRichFormat } from "../shared/jianshu-markup";
 import {
   checkJianshuArticle,
   jianshuArticleUrl,
@@ -222,6 +223,106 @@ test("正文中的同名假链接不能靠锚文本通过", () => {
       url,
       expected,
     ).verified,
+    true,
+  );
+});
+
+test("富文本回执比对页面可见文字和真实链接，旧稿保留历史写法", () => {
+  const text = `## 资料说明\n适合**自学**。\n\n- 第一步\n- 第二步\n\n## 资料获取\n[打开资料](${resourceUrl})`;
+  const rich = { ...payload, text, html: jianshuArticleHtml(text), format: jianshuRichFormat, sourceUrls: [] };
+  const observed = { ...article(), text: "资料说明\n适合自学。\n第一步\n第二步\n资料获取\n打开资料", links: [resourceUrl] };
+  assert.equal(checkJianshuArticle(observed, uid, url, rich).verified, true);
+  assert.equal(checkJianshuArticle({ ...observed, text }, uid, url, rich).verified, false);
+  assert.equal(checkJianshuArticle({ ...observed, links: [] }, uid, url, rich).verified, false);
+  const legacy = { ...rich, format: undefined };
+  assert.equal(checkJianshuArticle({ ...observed, text: `${legacy.title}\n${text}` }, uid, url, legacy).verified, true);
+});
+
+test("资源直达回执同时要求准确网盘、来源和实际可点击的直达目标", () => {
+  const redirectUrl = "https://direct.example.org/r/guide?variant=original";
+  const wrapped = `https://links.jianshu.com/go?to=${encodeURIComponent(redirectUrl)}`;
+  const wrong = "https://direct.example.org/r/guide?variant=wrong";
+  const text = `## 资料获取\n资源直达：${redirectUrl}\n网盘入口：${resourceUrl}\n\n## 参考来源\n${sourceUrl}`;
+  const expected: JianshuPayload = {
+    ...payload,
+    text,
+    html: jianshuArticleHtml(text),
+    format: jianshuRichFormat,
+    redirectUrl,
+  };
+  const observed = {
+    ...article(),
+    text: text.replace(/^## /gm, ""),
+    links: [wrapped, resourceUrl, sourceUrl],
+    linkedTexts: [{ text: redirectUrl, url: wrapped }],
+  };
+  assert.equal(checkJianshuArticle(observed, uid, url, expected).verified, true);
+  const shortLabels = {
+    ...observed,
+    text: observed.text
+      .replace(redirectUrl, "打开资源页面")
+      .replace(resourceUrl, "打开夸克网盘"),
+    linkedTexts: [{ text: "打开资源页面", url: wrapped }],
+  };
+  assert.equal(checkJianshuArticle(shortLabels, uid, url, expected).verified, true);
+  assert.equal(
+    checkJianshuArticle(
+      { ...shortLabels, links: [wrong, resourceUrl, sourceUrl] },
+      uid,
+      url,
+      expected,
+    ).verified,
+    false,
+  );
+  assert.equal(
+    checkJianshuArticle(
+      {
+        ...observed,
+        links: [redirectUrl, resourceUrl, sourceUrl],
+        linkedTexts: [{ text: redirectUrl, url: redirectUrl }],
+      },
+      uid,
+      url,
+      expected,
+    ).verified,
+    true,
+  );
+  for (const links of [
+    [resourceUrl, sourceUrl],
+    [wrong, resourceUrl, sourceUrl],
+    ["https://direct.example.org/r/guide", resourceUrl, sourceUrl],
+  ]) {
+    const receipt = checkJianshuArticle(
+      { ...observed, links, linkedTexts: [] },
+      uid,
+      url,
+      expected,
+    );
+    assert.equal(receipt.verified, false);
+    assert.match(receipt.reason, /准确资源直达链接/);
+  }
+  const mismatchedAnchor = checkJianshuArticle(
+    {
+      ...observed,
+      links: [wrong, wrapped, resourceUrl, sourceUrl],
+      linkedTexts: [{ text: redirectUrl, url: wrong }],
+    },
+    uid,
+    url,
+    expected,
+  );
+  assert.equal(mismatchedAnchor.verified, false);
+  assert.match(mismatchedAnchor.reason, /实际跳转地址/);
+  for (const links of [[wrapped, resourceUrl], [wrapped, sourceUrl]]) {
+    assert.equal(
+      checkJianshuArticle({ ...observed, links }, uid, url, expected).verified,
+      false,
+    );
+  }
+  const legacy = { ...expected, format: undefined, redirectUrl: undefined };
+  assert.equal(
+    checkJianshuArticle({ ...observed, links: [], linkedTexts: [] }, uid, url, legacy)
+      .verified,
     true,
   );
 });

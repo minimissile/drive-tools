@@ -6,6 +6,7 @@ import type {
   TiebaAutocareRun,
   TiebaAutocareTarget,
   TiebaAutocareTask,
+  TiebaFollowedForumSync,
 } from "../../shared/tieba-autocare";
 
 export interface TargetRecord extends TiebaAutocareTarget {
@@ -26,6 +27,8 @@ export interface AutocareState {
   authorities: { targetId: string; uid: string; stamp: EnvironmentStamp }[];
 }
 const key = "tiebaAutocare:v1";
+const followedSyncKey = (accountId: string) =>
+  `tiebaAutocare:followedSync:${accountId}`;
 export class TiebaAutocareStore {
   constructor(private db: Database) {}
   state(): AutocareState {
@@ -40,6 +43,15 @@ export class TiebaAutocareStore {
   }
   saveState(state: AutocareState) {
     this.db.setSetting(key, state);
+  }
+  followedSync(accountId: string) {
+    return this.db.setting<TiebaFollowedForumSync | null>(
+      followedSyncKey(accountId),
+      null,
+    );
+  }
+  saveFollowedSync(sync: TiebaFollowedForumSync) {
+    this.db.setSetting(followedSyncKey(sync.accountId), sync);
   }
   targets(): TargetRecord[] {
     return this.db

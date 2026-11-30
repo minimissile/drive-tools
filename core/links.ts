@@ -1,6 +1,7 @@
 import type { Platform, Provider, ShareInput } from "../shared/types";
 import { providerSpecs } from "../shared/providers";
 import { platformSpecs } from "../shared/platforms";
+import { cmccAutofillUrl, formatShareAccessUrl } from "../shared/share-link-text";
 import { AppError } from "./errors";
 
 const hosts: Record<string, Provider> = {
@@ -32,12 +33,14 @@ export function parseShare(text: string, explicitCode = ""): ShareInput {
         "INVALID_LINK",
         "分享链接不能包含登录凭据或自定义端口。",
       );
+    const cmccRoute =
+      provider === "cmcc" && url.pathname === "/shareweb/"
+        ? url.hash.match(/^#\/?w\/i\/([a-zA-Z0-9_-]+)(?:&([^?&]*))?(?=[?&]|$)/)
+        : null;
     let shareKey =
       (provider === "cmcc"
         ? (url.pathname.match(/^\/w\/i\/([a-zA-Z0-9_-]+)\/?$/)?.[1] ??
-          (url.pathname === "/shareweb/"
-            ? url.hash.match(/^#\/?w\/i\/([a-zA-Z0-9_-]+)(?:\?|$)/)?.[1]
-            : null))
+          cmccRoute?.[1])
         : null) ??
       (provider !== "cmcc"
         ? url.pathname.match(/^\/s\/([a-zA-Z0-9_-]+)\/?$/)?.[1]
@@ -57,19 +60,18 @@ export function parseShare(text: string, explicitCode = ""): ShareInput {
         "INVALID_LINK",
         "无法识别分享ID，请复制网盘的完整分享链接。",
       );
+    const hashQuery =
+      cmccRoute && url.hash.includes("?")
+        ? new URLSearchParams(url.hash.slice(url.hash.indexOf("?") + 1))
+        : null;
     const code =
       explicitCode.trim() ||
+      cmccRoute?.[2]?.match(/[A-Za-z0-9]{4}$/)?.[0] ||
       url.searchParams.get("pwd") ||
       (provider === "guangya" ? url.searchParams.get("code") : "") ||
       (provider === "cmcc" ? url.searchParams.get("password") : "") ||
-      (provider === "cmcc" && url.hash.includes("?")
-        ? new URLSearchParams(url.hash.slice(url.hash.indexOf("?") + 1)).get(
-            "password",
-          ) ||
-          new URLSearchParams(url.hash.slice(url.hash.indexOf("?") + 1)).get(
-            "pwd",
-          )
-        : "") ||
+      hashQuery?.get("password") ||
+      hashQuery?.get("pwd") ||
       text.match(/(?:提取码|访问码|密码)\s*[:：]?\s*([a-zA-Z0-9]{4,8})/)?.[1] ||
       "";
     return {
@@ -90,11 +92,9 @@ export function parseShare(text: string, explicitCode = ""): ShareInput {
 export function shareUrlWithCode(rawUrl: string, code: string) {
   if (!code) return rawUrl;
   const url = new URL(rawUrl);
-  url.searchParams.set(
-    hosts[url.hostname] === "guangya" ? "code" : "pwd",
-    code,
-  );
-  return url.href;
+  if (hosts[url.hostname] === "cmcc")
+    return cmccAutofillUrl(parseShare(rawUrl).url, code) ?? rawUrl;
+  return formatShareAccessUrl(rawUrl, code, hosts[url.hostname]);
 }
 export function validateEditorUrl(platform: Platform, text: string): string {
   const spec = platformSpecs.find((p) => p.id === platform);

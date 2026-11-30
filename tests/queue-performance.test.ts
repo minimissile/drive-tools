@@ -2,6 +2,32 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fixture, file } from "./helpers";
 import { AppError } from "../core/errors";
+import { BaiduProvider } from "../core/providers/baidu";
+import type { Account } from "../shared/types";
+
+test("录入转存和恢复原任务复用账号会话，保留已打开的登录窗口", async () => {
+  const windows: string[] = [];
+  const f = await fixture({}, {
+    login: async () => { windows.push("open"); },
+    closeAccountWindow: async () => { windows.push("close"); },
+  });
+  try {
+    windows.length = 0;
+    await f.app.invoke("account.login", { id: f.account.id });
+    const { jobId } = await f.add();
+    f.provider.failTransfer = true;
+    await f.app.queue.execute(jobId);
+    assert.equal(f.app.repo.getJob(jobId).stage, "needs_review");
+    f.provider.failTransfer = false;
+    await f.app.invoke("job.retry", { id: jobId });
+    await f.app.queue.execute(jobId);
+    assert.equal(f.app.repo.getJob(jobId).stage, "completed");
+    assert.equal(f.provider.transfers, 1);
+    assert.deepEqual(windows, ["open"]);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test("单次转存全流程只持有一个浏览器会话，归档后释放，完成任务不再访问网盘", async () => {
   const f = await fixture();
@@ -152,6 +178,69 @@ test("恢复未知转存结果时仅读取一次目标清单，并保留防重�
     assert.equal(reads, 1);
     assert.equal(f.provider.transfers, 1);
     assert.equal(f.app.repo.getJob(saved.jobId).stage, "completed");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("百度转存沿用预检元信息，准备失败可重试，真正提交前才标记结果待核对", async () => {
+  let reads = 0, submits = 0, malformedPage = false;
+  const sourceFile = { ...file, id: "8274136547897417" };
+  const provider = new BaiduProvider({
+    text: async () => {
+      reads++;
+      return malformedPage ? 'window.loginstate=1;' :
+        'locals.mset({"shareid":9988,"share_uk":777,"loginstate":1});';
+    },
+    json: async (_id, url, init) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname === "/api/gettemplatevariable")
+        return { errno: 0, result: { uk: 867, bdstoken: "test-token" } };
+      if (pathname === "/share/list")
+        return { errno: 0, list: [{ fs_id: sourceFile.id, server_filename: file.name, isdir: 0, size: file.size }] };
+      if (pathname === "/share/verify") return { errno: 0, randsk: "test%2B%2F%3D" };
+      if (pathname === "/api/list") return { errno: 0, list: [] };
+      if (pathname === "/api/create") return { errno: 0 };
+      if (pathname === "/share/transfer") {
+        submits++;
+        assert.equal(searchParams.get("shareid"), "9988");
+        assert.equal(searchParams.get("from"), "777");
+        assert.equal(searchParams.get("sekey"), "test+/=");
+        assert.equal(new URLSearchParams(String(init?.body)).get("fsidlist"), `[${sourceFile.id}]`);
+        if (submits === 1) throw Error("网盘应答中断");
+        return { errno: 12, info: [{ errno: 0 }, { errno: "-32", path: "/个人目录" }], show_msg: "服务端原始内容" };
+      }
+      throw Error(`Unexpected path ${pathname}`);
+    },
+  });
+  const f = await fixture({ baidu: provider });
+  try {
+    const account = await f.app.invoke("account.add", { provider: "baidu", alias: "本人百度" }) as Account;
+    await f.app.invoke("account.check", { id: account.id });
+    const common = { accountId: account.id, extractionCode: "abcd", selectedFiles: [sourceFile] };
+    const successfulPrep = await f.add(true, { ...common, sourceText: "https://pan.baidu.com/s/1filea" });
+    await f.app.queue.execute(successfulPrep.jobId);
+    assert.equal(reads, 1, "通过预检后不会重新下载交互式分享页");
+    assert.equal(submits, 1);
+    assert.equal(f.app.repo.getJob(successfulPrep.jobId).checkpoint, "transfer_requested");
+
+    const resumed = await f.add(true, { ...common, sourceText: "https://pan.baidu.com/s/1fileb", title: "独立练习材料" });
+    f.app.db.run("UPDATE copies SET folder_id=directory WHERE id=?", resumed.copyId);
+    f.app.db.run("UPDATE jobs SET stage='failed',checkpoint='folder_ready' WHERE id=?", resumed.jobId);
+    malformedPage = true;
+    await f.app.queue.execute(resumed.jobId);
+    assert.equal(f.app.repo.getJob(resumed.jobId).checkpoint, "folder_ready");
+    assert.match(f.app.repo.getJob(resumed.jobId).error!, /未能从百度返回页识别/);
+    assert.equal(submits, 1);
+    malformedPage = false;
+    await f.app.queue.execute(resumed.jobId);
+    assert.equal(submits, 2);
+    assert.equal(f.app.repo.getJob(resumed.jobId).checkpoint, "transfer_requested");
+    assert.equal(f.app.repo.getJob(resumed.jobId).stage, "needs_review");
+    assert.match(f.app.repo.getJob(resumed.jobId).error!, /错误码 12.*目标网盘空间不足（-32）/);
+    assert.doesNotMatch(f.app.repo.getJob(resumed.jobId).error!, /个人目录|服务端原始内容/);
+    await f.app.queue.execute(resumed.jobId);
+    assert.equal(submits, 2);
   } finally {
     await f.cleanup();
   }

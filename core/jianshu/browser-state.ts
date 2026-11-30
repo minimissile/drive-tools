@@ -1,5 +1,10 @@
 import type { WebsiteSessionState } from "../../shared/website-accounts";
 import type { JianshuPayload, JianshuReceipt } from "../../shared/jianshu";
+import {
+  jianshuArticlePlainText,
+  jianshuOfficialArticle,
+  jianshuRichFormat,
+} from "../../shared/jianshu-markup";
 
 export const jianshuEditorUrl = "https://www.jianshu.com/writer#/";
 export const jianshuHosts = ["www.jianshu.com", "jianshu.com"];
@@ -267,38 +272,62 @@ export function checkJianshuArticle(
     return failed("尚未确认文章公开发布，请在简书核对可见范围和审核结果。");
   if (!expectedUid || !observation.authorIds.includes(expectedUid))
     return failed("文章作者与所选简书账号不一致，未登记为发布成功。");
-  const normalize = (s: string) =>
+  const legacyText = (s: string) =>
     s
       .normalize("NFKC")
       .replace(/^#{1,6}\s+/gm, "")
       .replace(/\s+/g, " ")
       .trim();
-  if (normalize(observation.title) !== normalize(payload.title))
+  const visibleText = (s: string) =>
+    s.normalize("NFKC").replace(/[\s\u200b-\u200d\ufeff]+/g, "");
+  if (visibleText(observation.title) !== visibleText(payload.title))
     return failed("简书文章标题与当前稿件不一致，请确认文章链接和稿件版本。");
-  if (
-    !normalize(payload.text) ||
-    normalize(observation.text) !== normalize(payload.text)
-  )
+  const rich = payload.format === jianshuRichFormat;
+  const observedText = visibleText(observation.text);
+  const matchesRich = [
+    jianshuOfficialArticle(payload.text, payload).plainText,
+    jianshuArticlePlainText(payload.text),
+  ].some(
+    (expected) => !!observedText && visibleText(expected) === observedText,
+  );
+  // Historical deliveries may have been pasted as source text or carried the title inside the body.
+  const oldExpected = rich ? "" : legacyText(payload.text);
+  const matchesLegacy =
+    !!oldExpected &&
+    [oldExpected, legacyText(`${payload.title}\n${payload.text}`)].includes(
+      legacyText(observation.text),
+    );
+  if (!matchesRich && !matchesLegacy)
     return failed("简书正文与当前交付内容不一致或尚未完整加载，请核对原文。");
-  const targets = new Set(
+  const linkedTargets = new Set(
     observation.links.map(unwrapJianshuLink).filter(Boolean),
   );
   const expectedTargets = [
     ...payload.sourceUrls,
     ...(payload.resourceUrl ? [payload.resourceUrl] : []),
-  ]
-    .map(unwrapJianshuLink)
-    .filter(Boolean);
+  ].map(unwrapJianshuLink);
+  const redirectTarget =
+    payload.redirectUrl === undefined
+      ? undefined
+      : unwrapJianshuLink(payload.redirectUrl);
   for (const linked of observation.linkedTexts) {
     const displayed = unwrapJianshuLink(linked.text.trim());
     if (
       displayed &&
-      expectedTargets.includes(displayed) &&
+      (displayed === redirectTarget || expectedTargets.includes(displayed)) &&
       unwrapJianshuLink(linked.url) !== displayed
     )
       return failed("文章链接文字与实际跳转地址不一致，请修正资源或来源入口。");
   }
-  const plainUrls = observation.text.match(/https:\/\/[^\s<>"']+/g) ?? [];
+  if (
+    redirectTarget !== undefined &&
+    (!redirectTarget || !linkedTargets.has(redirectTarget))
+  )
+    return failed("文章中缺少当前稿件的准确资源直达链接，请修正后再核对。");
+  const targets = new Set(linkedTargets);
+  const plainUrls = rich
+    ? []
+    : (observation.text.match(/https:\/\/[^\s<>"']+/g) ?? []);
   for (const value of plainUrls) {
     // A URL-looking anchor label is not a second, plain-text resource entry.
     if (observation.linkedTexts.some((link) => link.text.includes(value)))
@@ -306,11 +335,7 @@ export function checkJianshuArticle(
     const target = unwrapJianshuLink(value.replace(/[，。；、）】》]+$/, ""));
     if (target) targets.add(target);
   }
-  for (const expected of [
-    ...payload.sourceUrls,
-    ...(payload.resourceUrl ? [payload.resourceUrl] : []),
-  ]) {
-    const target = unwrapJianshuLink(expected);
+  for (const target of expectedTargets) {
     if (!target || !targets.has(target))
       return failed("文章中缺少当前稿件的准确来源或资源入口，请修正后再核对。");
   }

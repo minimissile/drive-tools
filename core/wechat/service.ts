@@ -9,10 +9,13 @@ import type { SecretStore } from "../secrets";
 import type { AiService } from "../ai";
 import type { WebsiteAccounts } from "../website-accounts";
 import type {
+  RemoteFile,
   ResourceCopy,
   ResourceInput,
   ShareCheck,
+  ShareInput,
 } from "../../shared/types";
+import { resourceInputSchema } from "../../shared/schemas";
 import { smzdmSourceSchema, type SmzdmResourceLink } from "../../shared/smzdm";
 import type { KeyboardSkinDraftInput } from "../../shared/keyboard-skins";
 import type { CatalogSnapshot } from "../../shared/resource-catalog";
@@ -34,6 +37,8 @@ import {
   type WechatPort,
   type WechatRegenerateImagesInput,
   type WechatRegenerateImagesResult,
+  type WechatResourceTransferResult,
+  type WechatResourceTransferTarget,
   type WechatText,
   type WechatEditionSummary,
   type WechatDeliveryRecord,
@@ -56,6 +61,7 @@ import {
   type WechatReadMoreEntry,
 } from "../../shared/wechat-read-more";
 import type { ResourceLinks } from "../resource-links";
+import type { ResourceCatalogs } from "../resource-catalog";
 import { wechatTypesettingVersion } from "../../shared/wechat-typesetting";
 import {
   currentWechatTemplateId,
@@ -143,12 +149,18 @@ interface Dependencies {
   saveResource(
     input: ResourceInput,
   ): Promise<{ resourceId: string; copyId: string }>;
+  inspectTransfer(accountId: string, source: ShareInput): Promise<{
+    title: string;
+    selectedFiles: RemoteFile[];
+  }>;
+  enqueueTransfer(input: ResourceInput): Promise<{ resourceId: string; copyId: string }>;
   assertOwnCopy(copy: ResourceCopy): unknown;
   checkShare(copyId: string): Promise<ShareCheck>;
   environmentStamp(accountId: string): unknown;
   resourcePublishedUrls?(
     resourceId: string,
   ): ReturnType<ResourceLinks["publishedUrls"]>;
+  catalogs?: Pick<ResourceCatalogs, "wechatSite" | "publishForWechat" | "get">;
   changed(): void;
 }
 const indexKey = "wechat:articles:v1";
@@ -557,6 +569,7 @@ export class WechatArticles {
           ? article
           : { ...article, trafficWords },
       templateSupport: true,
+      resourceTransferSupport: true,
       unifiedCoverSupport: this.d.cropImageToSize ? true : undefined,
       coverModelSelection: this.d.cropImageToSize ? true : undefined,
       coverVariantSelection: this.d.cropImageToSize ? true : undefined,
@@ -564,6 +577,7 @@ export class WechatArticles {
       supportedTemplates: selectableWechatTemplateIds,
       supportedRewriteStyles: wechatRewriteStyleIds,
       readMoreEntries: this.readMoreEntries(article),
+      catalogReadMore: this.catalogReadMore(article),
       editions: this.editionHistory(article, family),
       trafficWordPlan: this.trafficWordPlan(
         article,
@@ -593,6 +607,14 @@ export class WechatArticles {
         let title = "未入库",
           status = "missing",
           message = "先入库，再通过现有资源录入完成文件选择、转存和建链。";
+        const transferJob = link.copyId
+          ? this.d.repo.db.get<
+              NonNullable<WechatDetail["resources"][number]["transferJob"]>
+            >(
+              "SELECT id,stage,error FROM jobs WHERE copy_id=? AND kind='transfer' ORDER BY rowid DESC LIMIT 1",
+              link.copyId,
+            )
+          : undefined;
         if (link.copyId) {
           try {
             const copy = this.d.repo.getCopy(link.copyId);
@@ -623,9 +645,146 @@ export class WechatArticles {
           status,
           message,
           candidates,
+          ...(transferJob ? { transferJob } : {}),
         };
       }),
     };
+  }
+  private catalogPlan(article: WechatArticle) {
+    if (!this.d.catalogs || article.links.length < 2) return;
+    if (article.source.kind === "resource-catalog") {
+      const original = new Set(
+        articleLinks(article.source.body).map(({ url }) => url),
+      );
+      if (
+        original.size === article.links.length &&
+        article.links.every(({ url }) => original.has(url))
+      )
+        return {
+          id: article.source.catalogId,
+          resources: [],
+          complete: true,
+          fromCatalog: true,
+        };
+    }
+    const resources: { id: string; url: string }[] = [];
+    for (const link of article.links) {
+      try {
+        const copyId =
+          link.copyId ??
+          (link.manual
+            ? this.d.repo.db.get<{ id: string }>(
+                "SELECT id FROM copies WHERE share_url=? AND status='ready' LIMIT 1",
+                link.url,
+              )?.id
+            : undefined);
+        if (!copyId) continue;
+        const copy = this.d.repo.getCopy(copyId);
+        this.d.assertOwnCopy(copy);
+        const url = parseShare(copy.shareUrl!).url;
+        if (!link.manual || url === link.url)
+          resources.push({ id: copy.resourceId, url });
+      } catch {
+        // The link is not ready to be included in a public catalog.
+      }
+    }
+    return {
+      id: `catalog_wechat_${createHash("sha256").update(article.id).digest("hex").slice(0, 40)}`,
+      resources,
+      complete: resources.length === article.links.length,
+      fromCatalog: false,
+    };
+  }
+  private catalogReadMore(article: WechatArticle) {
+    const plan = this.catalogPlan(article);
+    if (!plan) return;
+    const { catalog, site } = this.d.catalogs!.wechatSite(plan.id);
+    const publication = site?.publication;
+    const pending = site?.pending === "publish";
+    const resourceIds = [...new Set(plan.resources.map(({ id }) => id))];
+    const matches =
+      plan.fromCatalog ||
+      (publication?.snapshot.items.length === resourceIds.length &&
+        publication.snapshot.items.every(
+          (item, index) => item.resourceId === resourceIds[index],
+        ) &&
+        plan.resources.every(({ id, url }) =>
+          publication.snapshot.items.some(
+            (item) =>
+              item.resourceId === id &&
+              item.links.some((link) => link.url === url),
+          ),
+        ));
+    const canPublish =
+      plan.complete &&
+      !catalog?.archived &&
+      site?.pending !== "withdraw" &&
+      (!plan.fromCatalog || !!catalog);
+    const url =
+      canPublish &&
+      !pending &&
+      publication?.active &&
+      matches &&
+      publication.sourceRevision === catalog?.revision
+        ? publication.url
+        : "";
+    return {
+      url,
+      pending,
+      canPublish,
+      issue: url
+        ? null
+        : !plan.complete
+          ? "请先完成正文资源的转存和本人分享核验。"
+          : catalog?.archived
+            ? "请先在资源清单中恢复维护。"
+            : site?.pending === "withdraw"
+              ? "请先在资源清单中核对待撤下操作。"
+              : plan.fromCatalog && !catalog
+                ? "原资源清单已不存在。"
+                : pending
+                  ? "清单发布结果待核对，可继续重试原发布。"
+                  : publication?.active
+                    ? "正文资源或清单已有变化，请更新并发布资源清单。"
+                    : "发布清单后，文末阅读原文将打开完整资源列表。",
+    };
+  }
+  async publishResourceCatalog(id: string, revision: number) {
+    const article = this.load(id);
+    this.editable(article);
+    this.assertRevision(article, revision);
+    const plan = this.catalogPlan(article);
+    if (!plan?.complete)
+      throw new AppError(
+        "WECHAT_CATALOG_RESOURCES",
+        "请先完成多链接文稿资源的转存和本人分享核验。",
+      );
+    this.active.add(id);
+    try {
+      await this.d.catalogs!.publishForWechat(
+        plan.id,
+        plan.fromCatalog
+          ? undefined
+          : {
+              title: article.title,
+              resourceIds: [...new Set(plan.resources.map(({ id }) => id))],
+            },
+      );
+      const catalog = this.catalogReadMore(article);
+      if (!catalog?.url)
+        throw new AppError(
+          "WECHAT_CATALOG_CHANGED",
+          catalog?.issue || "清单内容已变化，请核对后重新发布。",
+        );
+      if (article.readMore?.kind !== "catalog") {
+        article.readMore = { kind: "catalog" };
+        this.revised(article);
+        this.persist(article);
+      }
+      return this.get(id);
+    } finally {
+      this.active.delete(id);
+    }
   }
   private readMoreEntries(article: WechatArticle): WechatReadMoreEntry[] {
     return article.links.map((link) => {
@@ -1294,6 +1453,150 @@ export class WechatArticles {
       this.active.delete(id);
     }
   }
+  async transferResources(
+    id: string,
+    revision: number,
+    targets: WechatResourceTransferTarget[],
+  ): Promise<WechatResourceTransferResult> {
+    const article = this.load(id);
+    this.editable(article);
+    this.assertRevision(article, revision);
+    const summary = resourceSummary(article.body);
+    let queued = 0,
+      reused = 0;
+    const failed: WechatResourceTransferResult["failed"] = [];
+    const prepared: {
+      link: SmzdmResourceLink;
+      transfer: Awaited<ReturnType<WechatArticles["prepareResourceTransfer"]>>;
+    }[] = [];
+    this.active.add(id);
+    try {
+      for (const target of new Map(
+        targets.map((item) => [item.linkId, item]),
+      ).values()) {
+        const link = article.links.find(({ id }) => id === target.linkId);
+        if (!link || link.manual) {
+          failed.push({
+            linkId: target.linkId,
+            message: "正文链接已变化，请重新选择。",
+          });
+          continue;
+        }
+        try {
+          const transfer = await this.prepareResourceTransfer(
+            link,
+            target,
+            summary,
+          );
+          prepared.push({ link, transfer });
+        } catch (error) {
+          failed.push({ linkId: link.id, message: safeMessage(error) });
+        }
+      }
+      // Read this batch before handing jobs to the queue, whose workers also lock each account.
+      for (const { link, transfer } of prepared) {
+        try {
+          const result =
+            "input" in transfer
+              ? await this.d.enqueueTransfer(transfer.input)
+              : transfer;
+          if (
+            result.copyId !== link.copyId ||
+            result.resourceId !== link.resourceId
+          ) {
+            link.copyId = result.copyId;
+            link.resourceId = result.resourceId;
+            this.revised(article);
+            this.persist(article);
+          }
+          if ("input" in transfer) queued++;
+          else reused++;
+        } catch (error) {
+          failed.push({ linkId: link.id, message: safeMessage(error) });
+        }
+      }
+      return { detail: this.get(id), queued, reused, failed };
+    } finally {
+      this.active.delete(id);
+    }
+  }
+  private async prepareResourceTransfer(
+    link: SmzdmResourceLink,
+    target: WechatResourceTransferTarget,
+    summary: string,
+  ): Promise<
+    { copyId: string; resourceId: string } | { input: ResourceInput }
+  > {
+    const { repo } = this.d;
+    const linked = link.copyId
+      ? repo.db.get<{ id: string }>(
+          "SELECT id FROM copies WHERE id=?",
+          link.copyId,
+        )
+      : undefined;
+    const existingId =
+      linked?.id ||
+      target.copyId ||
+      repo.db.get<{ id: string }>(
+        `SELECT c.id FROM copies c JOIN resources r ON r.id=c.resource_id
+       WHERE r.source_url=? OR c.share_url=? ORDER BY (c.account_id=?) DESC, c.created_at DESC LIMIT 1`,
+        link.url,
+        link.url,
+        target.accountId ?? "",
+      )?.id;
+    const copy = existingId ? repo.getCopy(existingId) : undefined;
+    const resource = copy && repo.getResource(copy.resourceId);
+    if (copy && resource?.sourceUrl !== link.url && copy.shareUrl !== link.url)
+      throw new AppError(
+        "WECHAT_RESOURCE_MISMATCH",
+        "已有副本与原文分享不匹配，请重新选择。",
+      );
+    if (copy && target.accountId && copy.accountId !== target.accountId)
+      throw new AppError(
+        "COPY_MISMATCH",
+        "该资源已入库，请关联已有副本或使用其原账号继续转存。",
+      );
+    if (
+      copy &&
+      (copy.status !== "draft" ||
+        repo.db.get(
+          "SELECT id FROM jobs WHERE copy_id=? AND kind='transfer' LIMIT 1",
+          copy.id,
+        ))
+    )
+      return { copyId: copy.id, resourceId: copy.resourceId };
+    const accountId = copy?.accountId || target.accountId;
+    if (!accountId)
+      throw new AppError(
+        "ACCOUNT_REQUIRED",
+        "请为此链接选择同网盘的目标账号。",
+      );
+    const source = parseShare(link.sourceText, link.code);
+    if (repo.getAccount(accountId).provider !== source.provider)
+      throw new AppError(
+        "CROSS_PROVIDER_UNSUPPORTED",
+        "请使用与来源相同网盘的账号。",
+      );
+    const inspection = await this.d.inspectTransfer(accountId, source);
+    const previousFiles = copy ? repo.selectedFiles(copy.id) : [];
+    const input = resourceInputSchema.parse({
+      id: resource?.id,
+      copyId: copy?.id,
+      title: resource?.category ? resource.title : inspection.title,
+      sourceText: source.url,
+      extractionCode: source.code,
+      category: resource?.category || "其他",
+      tags: resource?.tags ?? [],
+      summary: resource?.category ? resource.summary : summary,
+      accountId,
+      directory: "",
+      selectedFiles: previousFiles.length
+        ? previousFiles
+        : inspection.selectedFiles,
+      enqueue: true,
+    });
+    return { input };
+  }
   bindResource(id: string, linkId: string, copyId: string) {
     const article = this.load(id);
     this.editable(article);
@@ -1502,6 +1805,8 @@ export class WechatArticles {
             },
             [],
             {
+              stream: true,
+              timeoutMs: 120_000,
               retainResponse: true,
               jsonMode: this.d.ai.modelFor("copy").startsWith("qwen/"),
               plainJson:
@@ -1529,7 +1834,22 @@ export class WechatArticles {
                 ["stop", "error"].includes(
                   String(error.details.finishReason),
                 )));
-          if (!retryable) throw error;
+          if (!retryable) {
+            if (
+              error instanceof AppError &&
+              (error.code === "AI_REQUEST_TIMEOUT" ||
+                error.code === "AI_REQUEST_INTERRUPTED")
+            )
+              throw new AppError(
+                error.code,
+                error.code === "AI_REQUEST_TIMEOUT"
+                  ? "AI 在 2 分钟内没能改完，当前草稿已保留。请稍后再点「开始改写」。"
+                  : "和 AI 服务的连接断开了。当前草稿已保留，请稍后再点「开始改写」。",
+                error.uncertain,
+                error.details,
+              );
+            throw error;
+          }
           this.logs.record({
             level: attempt ? "error" : "warning",
             event: "rewrite.response_invalid",
@@ -1896,12 +2216,23 @@ export class WechatArticles {
           "WECHAT_LINK_CHANGED",
           "正文网盘链接或提取码已变化，请重新处理该链接。",
         );
+    const catalog = this.catalogReadMore(article);
     const readMore = resolveWechatReadMore(
       article.body,
       this.readMoreEntries(article),
       article.readMore,
+      catalog,
     );
     if (readMore.issue) throw new AppError("WECHAT_READ_MORE", readMore.issue);
+    if (catalog?.url && readMore.url === catalog.url) {
+      const site = (await this.d.catalogs!.get(this.catalogPlan(article)!.id))
+        .site;
+      if (site.needsUpdate || site.pending || !site.publication?.active)
+        throw new AppError(
+          "WECHAT_CATALOG_CHANGED",
+          "清单资源或分享已变化，请更新并发布资源清单后再保存微信草稿。",
+        );
+    }
     return {
       ...wechatTextInput.parse(article),
       key: `panxu:${article.id}:${article.revision}`,
@@ -2111,6 +2442,7 @@ export class WechatArticles {
         article.body,
         this.readMoreEntries(article),
         article.readMore,
+        this.catalogReadMore(article),
       );
       if (readMore.issue)
         throw new AppError("WECHAT_READ_MORE", readMore.issue);

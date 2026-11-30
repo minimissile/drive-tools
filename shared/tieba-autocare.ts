@@ -49,6 +49,26 @@ export interface TiebaAutocareTarget extends TiebaForumReading {
   syncedAt: string;
   followIntent?: TiebaFollowIntent;
 }
+export interface TiebaFollowedForumSync {
+  accountId: string;
+  uid: string;
+  syncedAt: string;
+  count: number;
+}
+export function tiebaTargetHasIdentityPause(
+  target: Pick<TiebaAutocareTarget, "paused" | "pauseCode" | "pauseReason">,
+) {
+  if (!target.paused) return false;
+  return target.pauseCode
+    ? /^(TIEBA_.*(?:LOGIN|IDENTITY|UID).*|ENVIRONMENT_CHANGED)$/.test(
+        target.pauseCode,
+      )
+    : [
+        "账号环境或登录身份已变化，请重新准备内容后再提交。",
+        "贴吧当前身份已变化，已停止原账号任务，请重新核验账号。",
+        "当前关注列表中已无此吧，请核实后重新同步",
+      ].includes(target.pauseReason ?? "");
+}
 export const tiebaAutocareConfigSchema = z.object({
   actions: z
     .array(z.enum(tiebaCareActions))

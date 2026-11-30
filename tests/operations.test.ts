@@ -188,6 +188,7 @@ test("批量预检只读分享，权利确认后逐份建任务，重复开始�
   try {
     const first = await f.add(false),
       second = await f.add(false, {
+        title: "桌面文档管理指南",
         sourceText: "https://pan.quark.cn/s/second123",
       });
     const batch = (await f.app.invoke("batch.preview", {
@@ -232,6 +233,7 @@ test("批量预检单项登录或文件失败不影响其他项，超量和空�
   try {
     const first = await f.add(false),
       second = await f.add(false, {
+        title: "文件归档操作说明",
         sourceText: "https://pan.quark.cn/s/bad123",
       });
     const original = f.p.inspect;
@@ -549,7 +551,8 @@ test("账号要求人工验证时暂停同账号待执行任务，不修改原�
       rightsConfirmed: true,
     });
     const items = f.app.operations.split(run.id).items;
-    f.p.findOwnShare = async () => {
+    f.p.findOwnShare = async () => assert.fail("首次拆分建链无需读取历史");
+    f.p.createShare = async () => {
       throw new AppError("USER_ACTION_REQUIRED", "账号需要人工验证");
     };
     await f.app.queue.execute(items[0].jobId!);

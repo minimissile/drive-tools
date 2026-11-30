@@ -1,8 +1,6 @@
 import type { z } from "zod";
 import { useId } from "react";
-import type { ZhidaoAccount } from "../../shared/zhidao";
 import {
-  zhidaoAccountLabel,
   zhidaoAnswerAccountLimit,
   zhidaoAnswerPageLimit,
 } from "../../shared/zhidao";
@@ -10,6 +8,7 @@ import { Button, Empty, Field, Status } from "../ui/primitives";
 import { ShieldCheck, Shuffle, UserRound } from "lucide-react";
 import { Select } from "../ui/Select";
 import { answerCategories, answerDraftSchema } from "./answer-draft";
+import type { AnswerAccountChoice } from "./answer-account-choices";
 
 type Draft = z.infer<typeof answerDraftSchema>;
 export function AutoAnswerSettings({
@@ -25,7 +24,7 @@ export function AutoAnswerSettings({
 }: {
   value: Draft;
   update(patch: Partial<Draft>): void;
-  accounts: ZhidaoAccount[] | null;
+  accounts: AnswerAccountChoice[] | null;
   busy: boolean;
   onCheck(id: string): void;
   onLogin(id: string): void;
@@ -35,6 +34,14 @@ export function AutoAnswerSettings({
 }) {
   const selectedAccounts = (accounts ?? []).filter((a) =>
     value.accountIds.includes(a.id),
+  );
+  const order = new Map(
+    (accounts ?? []).map((account, index) => [account.id, index]),
+  );
+  const selectedIds = [...value.accountIds].sort(
+    (a, b) =>
+      (order.get(a) ?? Number.MAX_SAFE_INTEGER) -
+      (order.get(b) ?? Number.MAX_SAFE_INTEGER),
   );
   const id = useId();
   const invalidCount =
@@ -67,7 +74,7 @@ export function AutoAnswerSettings({
           multiple
           placeholder="选择百度知道账号"
           maxSelected={zhidaoAnswerAccountLimit}
-          value={value.accountIds}
+          value={selectedIds}
           disabled={!accounts || busy}
           onValueChange={(accountIds) =>
             update({ accountIds, accountId: accountIds[0] ?? "" })
@@ -83,7 +90,7 @@ export function AutoAnswerSettings({
               })),
             ...(accounts ?? []).map((a) => ({
               value: a.id,
-              label: `${zhidaoAccountLabel(a)}${runningAccounts.has(a.id) ? " · 回答中" : a.status === "connected" ? "" : " · 需登录检查"}`,
+              label: `${a.choiceLabel}${runningAccounts.has(a.id) ? " · 回答中" : a.status === "connected" ? "" : " · 需登录检查"}`,
             })),
           ]}
         />
@@ -102,7 +109,7 @@ export function AutoAnswerSettings({
                     : "需要登录检查"}
               </Status>
               <span title={account.nickname || account.alias}>
-                {zhidaoAccountLabel(account)}
+                {account.choiceLabel}
               </span>
             </div>
             <div className="answer-account-actions">
@@ -189,8 +196,8 @@ export function AutoAnswerSettings({
       </Field>
       <div className="answer-sampling-note">
         <span>
-          <Shuffle size={14} aria-hidden="true" />
-          前{zhidaoAnswerPageLimit}页内采集，打乱抽题
+          <Shuffle size={14} aria-hidden="true" />前{zhidaoAnswerPageLimit}
+          页内采集，打乱抽题
         </span>
         <span>
           <ShieldCheck size={14} aria-hidden="true" />

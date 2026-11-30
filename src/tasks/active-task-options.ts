@@ -1,6 +1,7 @@
 import type { Job } from "../../shared/types";
 import type { DiscoverySummary } from "../../shared/baidu-discovery";
 import type { TiebaDiscoveryTask } from "../../shared/tieba-resource-discovery";
+import type { TelegramActiveTask } from "../../shared/telegram-resources";
 import {
   tiebaAnalysisPage,
   tiebaAnalysisTitle,
@@ -26,13 +27,35 @@ interface ActiveTaskOption {
   focus?: TaskFocus;
 }
 
+const telegramPhaseLabels: Record<TelegramActiveTask["phase"], string> = {
+  collecting: "正在采集",
+  queued: "待转存",
+  transferring: "正在转存",
+  sharing: "正在建分享",
+  classifying: "分类处理中",
+};
+
+export function telegramTaskStatus(task: TelegramActiveTask) {
+  return task.phase === "queued"
+    ? `待转存 ${task.pending} 条`
+    : telegramPhaseLabels[task.phase];
+}
+
 export function activeTaskOptions(
   runs: Omit<OperationRun, "config">[],
   jobs: Job[],
   discovery: DiscoverySummary[] = [],
   tiebaTasks: TiebaDiscoveryTask[] = [],
+  telegramTasks: TelegramActiveTask[] = [],
 ): ActiveTaskOption[] {
+  const telegramJobIds = new Set(telegramTasks.flatMap(({ jobIds }) => jobIds));
   return [
+    ...telegramTasks.map<ActiveTaskOption>((task) => ({
+      value: `telegram:${task.channel}`,
+      label: `电报采集 · ${task.title} · ${telegramTaskStatus(task)}`,
+      page: "telegram-resources",
+      focus: { id: task.channel, kind: "telegram" },
+    })),
     ...tiebaTasks.map<ActiveTaskOption>(({ kind, forum, page }) => ({
       value: `tieba-discovery:${kind}`,
       label: [
@@ -63,7 +86,7 @@ export function activeTaskOptions(
       })),
     ...jobs
       .filter((job) =>
-        [
+        !telegramJobIds.has(job.id) && [
           "queued",
           "preflight",
           "transferring",

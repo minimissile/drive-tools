@@ -109,11 +109,28 @@ export type DistributionFormState = Pick<
   "status" | "message"
 >;
 
+// Also passed into the isolated official-page script used by the Yiso adapter.
+export const distributionServerErrorPattern =
+  /(?:服务器|服务端|系统)(?:内部)?(?:异常|错误|故障|繁忙)|internal server error|service unavailable|bad gateway|gateway timeout/i;
+
+export function distributionHttpServerError(
+  status: number,
+): DistributionSubmitResult | undefined {
+  if (!Number.isInteger(status) || status < 500 || status >= 600) return;
+  return {
+    status: "server_error",
+    message: `平台服务器返回错误（HTTP ${status}）。`,
+    receipt: "",
+  };
+}
+
 /** A 2xx HTTP response alone is not acceptance. Unknown envelopes remain uncertain. */
 export function distributionReceipt(
   httpStatus: number,
   body: string,
 ): DistributionSubmitResult {
+  const httpError = distributionHttpServerError(httpStatus);
+  if (httpError) return httpError;
   let value: unknown;
   try {
     value = JSON.parse(body);
@@ -159,8 +176,11 @@ export function distributionReceipt(
           ? "login_required"
           : /验证码|人机验证|安全验证/.test(message)
             ? "verification_required"
-            : "rejected",
-      message: message || `平台拒绝提交（${data.code}），已暂停。`,
+            : (data.code >= 500 && data.code < 600) ||
+                distributionServerErrorPattern.test(message)
+              ? "server_error"
+              : "rejected",
+      message: message || `平台返回提交错误（${data.code}）。`,
       receipt: "",
     };
   return {

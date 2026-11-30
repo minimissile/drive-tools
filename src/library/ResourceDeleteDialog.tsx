@@ -156,7 +156,7 @@ export function ResourceDeleteDialog({
             {progress
               ? progress.message
               : mode === "local"
-                ? `删除本地资源、${preview.data.copies.length}个账号副本记录及${preview.data.draftCount}份关联草稿。网盘文件保留。`
+                ? `删除本地资源、${preview.data.copies.length}个账号副本记录及${preview.data.draftCount}份关联草稿。${preview.data.discardableTransfers ? "待核对的转存任务也会移除，之后可在网盘原目录查看结果。" : ""}网盘文件保留。`
                 : "删除以下所有账号副本对应的网盘文件，再删除本地记录。文件夹包含其中全部内容；此操作不能在盘序内撤销。"}
           </Notice>
           {progress ? (

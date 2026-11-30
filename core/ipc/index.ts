@@ -16,6 +16,7 @@ import { createResourceCatalogHandlers } from "./resource-catalog";
 import { createResourceAnswerHandlers } from "./resource-answers";
 import { createResourceDeletionHandlers } from "./resource-deletion";
 import { createShareCreationHandlers } from "./share-creation";
+import { createShareBackfillHandlers } from "./share-backfill";
 import { createResourceLinksHandlers } from "./resource-links";
 import { createResourceLandingHandlers } from "./resource-landing";
 import { createJianshuHandlers } from "./jianshu";
@@ -25,6 +26,7 @@ import { createWechatHandlers } from "./wechat";
 import { createDriveFilesHandlers } from "./drive-files";
 import { createDriveBrowserHandlers } from "./drive-browser";
 import { createDistributionHandlers } from "./distribution";
+import { createTelegramHandlers } from "./telegram-resources";
 import { createPipixHandlers } from "./pipix";
 import { createContentSupplyHandlers } from "./content-supply";
 import { createZhihuHandlers } from "./zhihu";
@@ -93,6 +95,7 @@ export function createApplicationHandlers(services: HandlerServices) {
     createResourceCatalogHandlers(services),
     createResourceDeletionHandlers(services),
     createShareCreationHandlers(services),
+    createShareBackfillHandlers(services),
     createSmzdmHandlers(services),
     createJianshuHandlers(services),
     createJianshuDeliveryHandlers(services),
@@ -103,6 +106,7 @@ export function createApplicationHandlers(services: HandlerServices) {
     createZhihuHandlers(services),
     createZhihuParticipationHandlers(services),
     createPipixHandlers(services),
+    createTelegramHandlers(services),
     createBrowserEnvironmentHandlers(services),
     createBitBrowserHandlers(services),
     createResourceAnswerHandlers(services),

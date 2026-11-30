@@ -60,8 +60,9 @@ export function IntakeOptionField({
           aria-required={kind === "category"}
           value={value}
           disabled={disabled}
+          showAllOnOpen={kind === "category"}
           maxLength={kind === "category" ? 60 : 500}
-          items={[...new Set([value, ...items])]
+          items={[...new Set(kind === "category" ? [...items, value] : [value, ...items])]
             .filter(Boolean)
             .map((value) => ({ value, label: value }))}
           onValueChange={onValueChange}

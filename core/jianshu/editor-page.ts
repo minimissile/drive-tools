@@ -11,6 +11,8 @@ export function jianshuEditorPage(input: {
     | "verify";
   title?: string;
   html?: string;
+  plainText?: string;
+  checkFormat?: boolean;
   name?: string;
   mimeType?: string;
   base64?: string;
@@ -18,6 +20,7 @@ export function jianshuEditorPage(input: {
   expectedNotebookId?: string;
   expectedTitle?: string;
   expectedText?: string;
+  expectedFormatSignature?: string;
   expectedImages?: { url: string; name: string }[];
   expectedRemoteImages?: string[];
 }) {
@@ -42,12 +45,114 @@ export function jianshuEditorPage(input: {
   );
   const normalize = (text: string) =>
     text.normalize("NFKC").replace(/[\s\u200b-\u200d\ufeff]+/g, "");
+  const imageContainers = ".image-package,figure,figcaption,.image-caption";
   const contentText = (node: Element) => {
     const copy = node.cloneNode(true) as Element;
-    copy
-      .querySelectorAll(".image-package,figure,figcaption,.image-caption")
-      .forEach((item) => item.remove());
+    copy.querySelectorAll(imageContainers).forEach((item) => item.remove());
     return normalize(copy.textContent ?? "");
+  };
+  const linkTarget = (raw: string) => {
+    if (!raw) return "";
+    try {
+      let url = new URL(raw, location.origin);
+      if (url.origin === "https://links.jianshu.com" && url.pathname === "/go")
+        url = new URL(url.searchParams.get("to") ?? "");
+      return ["http:", "https:"].includes(url.protocol) &&
+        !url.username &&
+        !url.password &&
+        !url.port
+        ? url.href
+        : "";
+    } catch {
+      return "";
+    }
+  };
+  // Text offsets identify the formatted occurrence even when its label repeats.
+  // Image locations and upload identity are checked separately.
+  const formatSignature = (root: Element) => {
+    type Mark = [kind: string, start: number, end: number, detail?: string];
+    const marks: Mark[] = [];
+    const inline = new Map<string, [number, number][]>();
+    const inlineTags: Record<string, string> = {
+      b: "bold",
+      strong: "bold",
+      em: "italic",
+      i: "italic",
+      del: "strike",
+      s: "strike",
+      strike: "strike",
+      u: "u",
+      code: "code",
+      sub: "sub",
+      sup: "sup",
+    };
+    let offset = 0;
+    const visit = (node: Node): boolean => {
+      if (node.nodeType === 3) {
+        offset += normalize(node.textContent ?? "").length;
+        return false;
+      }
+      if (node.nodeType !== 1) return false;
+      const element = node as Element;
+      const tag = element.tagName.toLowerCase();
+      if (tag === "img" || element.matches(imageContainers)) return false;
+      const start = offset;
+      let hasBlocks = false;
+      for (const child of element.childNodes) {
+        if (visit(child)) hasBlocks = true;
+      }
+      const block = /^(?:p|div|blockquote|ul|ol|li|pre|h[1-6]|hr)$/.test(tag);
+      if (tag === "hr") marks.push([tag, start, offset]);
+      if (tag === "a" && element.hasAttribute("href"))
+        marks.push([
+          tag,
+          start,
+          offset,
+          linkTarget(element.getAttribute("href") ?? ""),
+        ]);
+      if (offset === start) return hasBlocks || tag === "hr";
+      if (tag === "p" || tag === "div") {
+        if (!hasBlocks) marks.push(["p", start, offset]);
+      } else if (/^h[1-6]$/.test(tag)) {
+        marks.push(["heading", start, offset]);
+      } else if (tag === "blockquote" || tag === "li") {
+        marks.push([tag, start, offset]);
+        if (!hasBlocks) marks.push(["p", start, offset]);
+      } else if (tag === "ol") {
+        marks.push([
+          tag,
+          start,
+          offset,
+          String(Number(element.getAttribute("start")) || 1),
+        ]);
+      } else if (tag === "ul" || tag === "pre") {
+        marks.push([tag, start, offset]);
+      }
+      const kind = Object.hasOwn(inlineTags, tag) ? inlineTags[tag] : null;
+      if (kind) {
+        const ranges = inline.get(kind) ?? [];
+        ranges.push([start, offset]);
+        inline.set(kind, ranges);
+      }
+      return block || hasBlocks;
+    };
+    for (const child of root.childNodes) visit(child);
+    for (const [kind, ranges] of inline) {
+      ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      const merged: [number, number][] = [];
+      for (const range of ranges) {
+        const previous = merged.at(-1);
+        if (previous && range[0] <= previous[1])
+          previous[1] = Math.max(previous[1], range[1]);
+        else merged.push(range);
+      }
+      for (const [start, end] of merged) marks.push([kind, start, end]);
+    }
+    return JSON.stringify(
+      marks.sort(
+        (a, b) => a[1] - b[1] || a[2] - b[2] || a[0].localeCompare(b[0], "en"),
+      ),
+    );
   };
   const images = () =>
     body
@@ -80,6 +185,12 @@ export function jianshuEditorPage(input: {
       title: title?.value ?? "",
       text: body ? contentText(body) : "",
       expectedText: contentText(desired),
+      ...(input.checkFormat
+        ? {
+            formatSignature: body ? formatSignature(body) : "[]",
+            expectedFormatSignature: formatSignature(desired),
+          }
+        : {}),
       images: images(),
       saved:
         document.querySelector("p._3-3KB")?.textContent?.trim() === "已保存",
@@ -172,6 +283,8 @@ export function jianshuEditorPage(input: {
       (expectedTitle !== undefined && title.value !== expectedTitle) ||
       (input.expectedText !== undefined &&
         contentText(body) !== input.expectedText) ||
+      (input.expectedFormatSignature !== undefined &&
+        formatSignature(body) !== input.expectedFormatSignature) ||
       (input.expectedImages !== undefined &&
         JSON.stringify(images().map(({ url, name }) => ({ url, name }))) !==
           JSON.stringify(input.expectedImages))
@@ -219,26 +332,15 @@ export function jianshuEditorPage(input: {
         return false;
       const remote = document.createElement("div");
       remote.innerHTML = data.content;
+      const remoteFormat =
+        input.checkFormat || input.expectedFormatSignature !== undefined
+          ? formatSignature(remote)
+          : undefined;
       if (input.html) {
         const desired = document.createElement("div");
         desired.innerHTML = input.html;
-        const linkTarget = (raw: string) => {
-          try {
-            let url = new URL(raw, location.origin);
-            if (
-              url.origin === "https://links.jianshu.com" &&
-              url.pathname === "/go"
-            )
-              url = new URL(url.searchParams.get("to") ?? "");
-            return ["http:", "https:"].includes(url.protocol) &&
-              !url.username &&
-              !url.password
-              ? url.href
-              : "";
-          } catch {
-            return "";
-          }
-        };
+        if (input.checkFormat && remoteFormat !== formatSignature(desired))
+          return false;
         const links = [...remote.querySelectorAll("a[href]")].map((item) =>
           linkTarget(item.getAttribute("href") ?? ""),
         );
@@ -265,6 +367,8 @@ export function jianshuEditorPage(input: {
       return (
         location.href === input.expectedEditorUrl &&
         contentText(remote) === input.expectedText &&
+        (input.expectedFormatSignature === undefined ||
+          remoteFormat === input.expectedFormatSignature) &&
         JSON.stringify(actualImages) === JSON.stringify(expectedImages)
       );
     })();
@@ -295,11 +399,18 @@ export function jianshuEditorPage(input: {
       if (!body.isConnected) throw Error("简书编辑器已重新加载，请继续原稿。");
       const transfer = new DataTransfer();
       transfer.setData("text/html", input.html ?? "");
-      transfer.setData(
-        "text/plain",
-        new DOMParser().parseFromString(input.html ?? "", "text/html").body
-          .textContent ?? "",
-      );
+      let plainText = input.plainText;
+      if (plainText === undefined) {
+        const parsed = new DOMParser().parseFromString(
+          input.html ?? "",
+          "text/html",
+        ).body;
+        parsed
+          .querySelectorAll("br,p,div,li,blockquote,pre,h1,h2,h3,h4,h5,h6,hr")
+          .forEach((element) => element.after("\n"));
+        plainText = parsed.textContent ?? "";
+      }
+      transfer.setData("text/plain", plainText);
       const paste = new ClipboardEvent("paste", {
         bubbles: true,
         cancelable: true,

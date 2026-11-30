@@ -172,6 +172,28 @@ test("其他网盘保留原复制格式，也不联网预检", async () => {
   }
 });
 
+test("复制移动云盘本人分享使用官网自动填充路由，兼容旧公开链接", async () => {
+  const f = await fixture();
+  try {
+    const saved = await f.add(false);
+    const ownUrl = "https://yun.139.com/shareweb/#/w/i/own-link";
+    f.app.db.run("UPDATE accounts SET provider='cmcc' WHERE id=?", f.account.id);
+    f.app.db.run(
+      "UPDATE resources SET provider='cmcc',source_url=? WHERE id=?",
+      "https://yun.139.com/shareweb/#/w/i/original",
+      saved.resourceId,
+    );
+    f.app.db.run("UPDATE copies SET share_url=? WHERE id=?", ownUrl, saved.copyId);
+    f.provider.verifyShare = async () => { throw Error("复制不应联网核验"); };
+    const copy = () => f.app.invoke("copy.link", { copyId: saved.copyId });
+    assert.deepEqual(await copy(), { text: ownUrl });
+    await f.app.secrets.set(`share:${saved.copyId}`, "Ab12");
+    assert.deepEqual(await copy(), { text: `${ownUrl}&pwd=Ab12` });
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("百度导出仍显式核验，链接列和提取码列保持分离", async () => {
   const f = await savedBaidu();
   let checks = 0,

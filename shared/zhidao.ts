@@ -160,9 +160,11 @@ export const collectionInput = z
     pansou: z.boolean(),
     pansoo: z.boolean().default(false),
     haisou: z.boolean().default(false),
+    melost: z.boolean().default(false),
+    haisouApi: z.boolean().default(false),
   })
   .refine(
-    (v) => v.zhidao || v.pansou || v.pansoo || v.haisou,
+    (v) => v.zhidao || v.pansou || v.pansoo || v.haisou || v.melost || v.haisouApi,
     "请至少选择一个采集来源",
   )
   .refine(
@@ -262,6 +264,7 @@ export const runStartInput = z.discriminatedUnion("kind", [
     kind: z.literal("collect"),
     input: collectionInput,
     authorized: z.literal(true),
+    haisouApiConfirmed: z.boolean().optional(),
   }),
   z.object({
     kind: z.literal("answer"),
@@ -292,6 +295,7 @@ export const operationItemReview = operationItemEdit
   .extend({ confirmed: z.literal(true) });
 export interface ZhidaoSettings {
   pansouUrl: string;
+  haisouApiConfigured: boolean;
 }
 export interface DriveShareResult {
   urls: string[];

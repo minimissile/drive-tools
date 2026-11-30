@@ -1,4 +1,4 @@
-export type ResourceKind = "archive" | "file" | "document";
+export type ResourceKind = "folder" | "archive" | "file" | "document";
 
 const archiveExtension =
   /\.(?:zipx?|rar|7z|tar|t[bgx]z|gz|bz2|xz|lzma|zst|cab)(?:\.\d{3})?$/i;
@@ -16,12 +16,12 @@ function nameKind(name: string): ResourceKind {
   return "file";
 }
 
-/** A directory or a mixed collection stays a generic file resource. */
 export function resourceKind(
   files: readonly { name: string; isDirectory: boolean }[],
   title = "",
 ): ResourceKind {
   if (files.length) {
+    if (files.every((file) => file.isDirectory)) return "folder";
     if (files.some((file) => file.isDirectory)) return "file";
     const kinds = files.map((file) => nameKind(file.name));
     return kinds.every((kind) => kind === kinds[0]) ? kinds[0] : "file";

@@ -179,7 +179,7 @@ export class OperationsStore {
     const items = this.db.all<AnswerLogEntry>(
       "SELECT id,level,message,created_at AS createdAt FROM zhidao_answer_logs WHERE run_id=? ORDER BY id DESC LIMIT ? OFFSET ?",
       runId, pageSize, (currentPage - 1) * pageSize,
-    ).reverse();
+    );
     return { runId, items, total, page: currentPage, pageSize };
   }
   config(runId: string, config: Record<string, unknown>) {

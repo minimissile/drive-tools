@@ -26,6 +26,7 @@ import {
   tiebaAutocareFollowSchema,
   tiebaAutocareAddSchema,
   tiebaAutocareStartSchema,
+  tiebaTargetHasIdentityPause,
   type TiebaAutocareSnapshot,
   type TiebaForumReading,
   type tiebaAutocareSaveSchema,
@@ -573,16 +574,7 @@ export class TiebaAutocare {
           if (target.paused) {
             // Recover only identity/login failures proven resolved by the fresh sync.
             // Manual pauses and rate/security blocks retain their original reason.
-            const recoverable = target.pauseCode
-              ? /^(TIEBA_.*(?:LOGIN|IDENTITY|UID).*|ENVIRONMENT_CHANGED)$/.test(
-                  target.pauseCode,
-                )
-              : [
-                  "账号环境或登录身份已变化，请重新准备内容后再提交。",
-                  "贴吧当前身份已变化，已停止原账号任务，请重新核验账号。",
-                  "当前关注列表中已无此吧，请核实后重新同步",
-                ].includes(target.pauseReason ?? "");
-            if (!recoverable) return false;
+            if (!tiebaTargetHasIdentityPause(target)) return false;
             target.paused = false;
             target.pauseReason = null;
             target.pauseCode = undefined;
@@ -695,6 +687,7 @@ export class TiebaAutocare {
           "同步期间账号身份已变化，请重新同步。",
         );
       const existing = this.store.targets();
+      const syncedAt = this.now();
       this.d.db.transaction(() => {
         for (const reading of readings) {
           const previous = existing.find(
@@ -713,7 +706,7 @@ export class TiebaAutocare {
             paused: previous?.paused ?? false,
             pauseReason: previous?.pauseReason ?? null,
             stamp,
-            syncedAt: this.now(),
+            syncedAt,
             ...(previous?.followIntent
               ? {
                   followIntent: {
@@ -740,6 +733,12 @@ export class TiebaAutocare {
           target.followed = false;
           this.store.saveTarget(target);
         }
+        this.store.saveFollowedSync({
+          accountId: current.id,
+          uid: checked.uid!,
+          syncedAt,
+          count: readings.length,
+        });
       });
       this.event(
         "forums.synced",

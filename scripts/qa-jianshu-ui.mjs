@@ -3,6 +3,9 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const redirectUrl = "https://resources.example.org/go/english-fixture";
+const resourceUrl = "https://pan.quark.cn/s/ownenglish1?pwd=ABCD";
+
 export async function openNewDraftSettings(scope) {
   const toggle = scope.getByRole("button", { name: "新稿设置", exact: true });
   await toggle.waitFor();
@@ -157,9 +160,12 @@ export async function run({ page, checkpoint, windowId }) {
         exact: false,
       })
       .waitFor();
-    const copied = (await helper("clipboard")).text;
+    const { text: copied, html: copiedHtml } = await helper("clipboard");
     assert.ok(copied.includes(original));
     assert.ok(copied.includes("https://source.example.org/english"));
+    assert.ok(!copied.includes(redirectUrl));
+    assert.ok(!copiedHtml.includes(redirectUrl));
+    assert.doesNotMatch(copied, /直达链接：/);
     await click("导出文章与配图");
     await frame.getByText("文章与配图已导出。", { exact: false }).waitFor();
     assert.equal((await helper("exports")).length, 1);
@@ -324,7 +330,10 @@ export async function run({ page, checkpoint, windowId }) {
       fullPage: true,
     });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await fill("简书文章正文", second.body);
+    const boldText = "英语词汇整理";
+    assert.match(second.body, /^## 资料介绍\n\S/);
+    assert.ok(second.body.includes(boldText));
+    await fill("简书文章正文", second.body.replace(boldText, `**${boldText}**`));
     checks.push(
       "可搜索文章列表、键盘打开文章、当前行状态、切换和筛选保留未提交输入；1440×900 正文主列及 1366×768 操作可达",
     );
@@ -335,59 +344,80 @@ export async function run({ page, checkpoint, windowId }) {
     await click("预览最终文章");
     await frame.locator(".jianshu-article-preview").waitFor();
     const preview = await frame.locator(".jianshu-article-preview").innerText();
-    assert.ok(preview.includes("https://pan.quark.cn/s/ownenglish1?pwd=ABCD"));
+    assert.ok(preview.includes(resourceUrl));
     assert.ok(!preview.includes("https://source.example.org/english"));
     assert.ok(!preview.includes("##"));
+    assert.ok(!preview.includes("**"));
     const previewBody = frame.locator(".jianshu-preview-body");
-    await previewBody
-      .getByRole("heading", { name: "资料介绍", exact: true })
-      .waitFor();
-    await previewBody
-      .getByRole("heading", { name: "资料获取", exact: true })
-      .waitFor();
-    const resourceLink = previewBody.getByRole("link", {
-      name: "https://pan.quark.cn/s/ownenglish1?pwd=ABCD",
+    assert.equal(await previewBody.getByRole("heading").count(), 0);
+    const opening = previewBody.locator(":scope > p");
+    assert.equal(
+      await opening.nth(0).locator(":scope > strong").innerText(),
+      "资料介绍",
+    );
+    assert.equal(await opening.nth(1).locator("strong").innerText(), boldText);
+    const resourceBlock = previewBody.locator("blockquote");
+    assert.equal(
+      await resourceBlock.locator("p > strong").innerText(),
+      "资料获取",
+    );
+    await resourceBlock.getByText(second.title, { exact: true }).waitFor();
+    const resourceLink = resourceBlock.getByRole("link", {
+      name: resourceUrl,
       exact: true,
     });
-    assert.equal(
-      await resourceLink.getAttribute("href"),
-      "https://pan.quark.cn/s/ownenglish1?pwd=ABCD",
+    const directLink = resourceBlock.getByRole("link", {
+      name: redirectUrl,
+      exact: true,
+    });
+    await directLink.waitFor();
+    assert.match(await resourceBlock.innerText(), /直达链接：/);
+    assert.match(await resourceBlock.innerText(), /网盘链接：/);
+    assert.equal(await resourceLink.getAttribute("href"), resourceUrl);
+    assert.equal(await directLink.getAttribute("href"), redirectUrl);
+    assert.deepEqual(
+      await resourceBlock
+        .getByRole("link")
+        .evaluateAll((links) => links.map((link) => link.href)),
+      [redirectUrl, resourceUrl],
     );
+    if ((await button("关闭提示").count()) === 1) await click("关闭提示");
+    await previewBody.screenshot({ path: join(evidence, "rich-text-preview.png") });
     const pageUrl = page.url();
     const frameUrl = await main.evaluate(() => location.href);
     const currentArticle = await helper("latest");
     const externalBefore = await count("system.external");
     await resourceLink.dispatchEvent("click");
-    assert.equal(await count("system.external"), externalBefore + 1);
+    await directLink.dispatchEvent("click");
+    assert.equal(await count("system.external"), externalBefore + 2);
     assert.deepEqual(
       (await helper("events"))
         .filter((event) => event.method === "system.external")
-        .at(-1).args,
-      { url: "https://pan.quark.cn/s/ownenglish1?pwd=ABCD" },
+        .slice(externalBefore)
+        .map(({ args }) => args),
+      [{ url: resourceUrl }, { url: redirectUrl }],
     );
     assert.equal(page.url(), pageUrl);
     assert.equal(await main.evaluate(() => location.href), frameUrl);
     assert.deepEqual(await helper("latest"), currentArticle);
-    await previewBody
-      .getByRole("heading", { name: "资料获取", exact: true })
-      .waitFor();
+    await resourceBlock.locator("p > strong").waitFor();
     await click("复制正文");
     await frame
       .getByText("正文已复制，包含资料入口与来源；配图可单独导出。", {
         exact: false,
       })
       .waitFor();
-    assert.ok(
-      (await helper("clipboard")).text.includes(
-        "https://pan.quark.cn/s/ownenglish1?pwd=ABCD",
-      ),
-    );
+    const resourceClipboard = await helper("clipboard");
+    for (const link of [resourceUrl, redirectUrl]) {
+      assert.ok(resourceClipboard.text.includes(link));
+      assert.ok(resourceClipboard.html.includes(`href="${link}"`));
+    }
     await page.screenshot({
       path: join(evidence, "02-resource-delivery-1440.png"),
       fullPage: true,
     });
     checks.push(
-      "资源库稿件的准确本人分享和提取信息进入最终预览与复制正文，无前篇来源串入",
+      "小标题与行内加粗按富文本预览，资料获取含本人网盘分享和直达链接，预览可打开两种链接、复制保留地址",
     );
 
     await helper("prepareMode", "legacy");
@@ -740,6 +770,15 @@ async function runTiebaSource({ page, checkpoint, windowId }) {
     const preview = await frame.locator(".jianshu-article-preview").innerText();
     assert.ok(preview.includes(canonicalUrl));
     assert.ok(!preview.includes("123pan.com"));
+    assert.ok(!preview.includes(redirectUrl));
+    assert.doesNotMatch(preview, /直达链接：/);
+    assert.equal(
+      await frame
+        .locator(".jianshu-preview-body")
+        .getByRole("link", { name: canonicalUrl, exact: true })
+        .getAttribute("href"),
+      canonicalUrl,
+    );
     assert.equal((await events("jianshu.generate")).length, 0);
     assert.deepEqual(pageErrors, []);
     await checkpoint();

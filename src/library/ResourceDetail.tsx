@@ -232,7 +232,9 @@ export function ResourceDetail({
             <CreateShare key={copy.id} copy={copy} />
           </div>
           <div className="link-box">
-            {copy.shareUrl ?? "转存与核验完成后，生成本人分享链接。"}
+            {copy.shareUrl ?? (share.canCreate && copy.status === "recorded"
+              ? "可按需创建本人分享。"
+              : "转存与核验完成后可生成本人分享链接。")}
           </div>
           {copy.shareId &&
           copy.shareUrl &&
@@ -301,6 +303,11 @@ export function ResourceDetail({
               ? copy.files.map((file) => file.name).join("、")
               : sourceUrl}
           </p>
+          {resource.telegramPostUrl && (
+            <Button quiet size="compact" onClick={() => void command("system.external", { url: resource.telegramPostUrl! })}>
+              打开电报原帖
+            </Button>
+          )}
           <small>保存目录</small>
           <p>
             {sourceKind === "owned" &&

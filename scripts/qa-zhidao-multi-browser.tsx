@@ -2,7 +2,11 @@
 import { createRoot } from "react-dom/client";
 import { AppProvider, useAppData } from "../src/state";
 import Answers from "../src/zhidao/Answers";
-import type { OperationRun, ZhidaoAccount } from "../shared/zhidao";
+import type {
+  OperationRun,
+  ZhidaoAccount,
+  AnswerLogEntry,
+} from "../shared/zhidao";
 import { windowStorage } from "../src/storage/window-storage";
 import { answerLanguageSample } from "../src/zhidao/answer-language-samples";
 import { zhidaoAnswerLanguage } from "../shared/zhidao-answer-language";
@@ -40,6 +44,9 @@ if (params.get("frame") !== "1") {
       runs: [],
       calls: [],
       answers: {},
+      environments: [],
+      profiles: null,
+      logs: [],
       accounts: [
         {
           id: "zd_one",
@@ -83,12 +90,17 @@ if (params.get("frame") !== "1") {
     calls: any[];
     answers: Record<string, string>;
     accounts: ZhidaoAccount[];
+    environments: any[];
+    profiles: any;
+    logs: AnswerLogEntry[];
   };
   const changed = new Set<() => void>();
   const emit = () => setTimeout(() => changed.forEach((fn) => fn()), 0);
   const invoke = async (method: string, args: any) => {
     if (method === "snapshot") return state.snapshot;
     if (method === "zhidao.accounts") return state.accounts;
+    if (method === "environments.list") return state.environments;
+    if (method === "bit.profiles") return state.profiles;
     if (method === "zhidao.answer.sessions")
       return state.runs.filter(
         (run) =>
@@ -127,6 +139,21 @@ if (params.get("frame") !== "1") {
         pageSize: 25,
         answerAttention: [],
       };
+    if (method === "zhidao.answer.logs" && state.logs.length) {
+      const page = Math.min(
+        args.page ?? 1,
+        Math.max(1, Math.ceil(state.logs.length / 100)),
+      );
+      return {
+        runId: args.id,
+        items: [...state.logs]
+          .sort((a, b) => b.id - a.id)
+          .slice((page - 1) * 100, page * 100),
+        total: state.logs.length,
+        page,
+        pageSize: 100,
+      };
+    }
     if (method === "zhidao.answer.logs")
       return {
         runId: args.id,
@@ -223,6 +250,53 @@ if (params.get("frame") !== "1") {
     );
   }
   Object.assign(window, { __qaState: () => state });
+  if (params.get("ordering") === "1" && !state.runs.length) {
+    const connector = "http://127.0.0.1:54345";
+    state.snapshot.settings.bitUrl = connector;
+    state.environments = [
+      ["zd_one", "p10"],
+      ["zd_two", "p2"],
+      ["zd_long", "p100"],
+      ["zd_expired", "gone"],
+    ].map(([accountId, profileId]) => ({
+      id: `env_${profileId}`,
+      engine: "bitbrowser",
+      profileId,
+      connectorKey: connector,
+      accounts: [{ kind: "zhidao", id: accountId }],
+    }));
+    state.profiles = {
+      connectorKey: connector,
+      checkedAt: new Date().toISOString(),
+      statusError: "",
+      windows: [
+        { id: "p100", seq: 100 },
+        { id: "p2", seq: 2 },
+        { id: "p10", seq: 10 },
+      ],
+    };
+    const now = new Date().toISOString();
+    state.runs = [
+      {
+        id: "run-zd_one",
+        kind: "answer",
+        title: "自动回答 · 西桥",
+        status: "running",
+        config: { mode: "auto", accountId: "zd_one", count: 30 },
+        total: 30,
+        done: 0,
+        message: "正在读取题目",
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    state.logs = Array.from({ length: 205 }, (_, i) => ({
+      id: i + 1,
+      level: "info",
+      message: `执行日志${i + 1}：正在读取题目并保留当前回答进度。`,
+      createdAt: now,
+    }));
+  }
   if (params.get("progress") === "1" && !state.runs.length) {
     const today = answerProgressDay().start;
     const yesterday = new Date(Date.parse(today) - 1).toISOString();
@@ -256,6 +330,16 @@ if (params.get("frame") !== "1") {
   Object.assign(window, {
     __qaSetRuns: (runs: OperationRun[]) => {
       state.runs = runs;
+      emit();
+    },
+    __qaAppendLog: () => {
+      const id = state.logs.length + 1;
+      state.logs.push({
+        id,
+        level: "success",
+        message: `最新执行日志${id}`,
+        createdAt: new Date().toISOString(),
+      });
       emit();
     },
   });

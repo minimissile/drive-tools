@@ -8,6 +8,10 @@ import { Database } from "../core/database";
 import { saveContentImage } from "../core/content-assets";
 import { fileHash, inspectBackup, stageRestore } from "../core/backups";
 import type { JianshuArticle, JianshuSource } from "../shared/jianshu";
+import {
+  jianshuArticleHtml,
+  jianshuRichFormat,
+} from "../shared/jianshu-markup";
 
 const body =
   "这是一篇用于备份恢复验证的资料说明文章，包含已知资料的适用范围与使用建议。恢复时需要保留正文、素材来源和旧版本配图。";
@@ -183,6 +187,7 @@ test("备份恢复保留具体官网草稿、归属线索和填写检查点，�
       totalImages: 1,
       titleHash: "a".repeat(64),
       textHash: "b".repeat(64),
+      formatHash: "c".repeat(64),
       pendingImageSha256: f.image.sha256,
       uploadedImageRefs: [
         {
@@ -191,12 +196,24 @@ test("备份恢复保留具体官网草稿、归属线索和填写检查点，�
         },
       ],
     };
+    const resourceUrl = "https://pan.quark.cn/s/own123";
+    const redirectUrl = "https://panxu.site/go/jianshu123";
+    const text = `## 正文小节\n\n## 资料获取\n${resourceUrl}\n直达链接：${redirectUrl}`;
+    const preparedDelivery = {
+      text,
+      html: jianshuArticleHtml(text),
+      format: jianshuRichFormat,
+      resourceUrl,
+      redirectUrl,
+      sourceUrls: [],
+    };
     await editBackupDatabase(f.backup, (db) =>
       db.setSetting(`jianshu:article:v1:${f.article.id}`, {
         ...f.article,
         images: [f.image],
         editorUrl,
         preparedFill: checkpoint,
+        preparedDelivery,
       }),
     );
     const inspected = await inspectBackup(f.backup);
@@ -213,6 +230,7 @@ test("备份恢复保留具体官网草稿、归属线索和填写检查点，�
     assert.equal(article.stage, "uncertain");
     assert.equal(article.editorUrl, editorUrl);
     assert.deepEqual(article.preparedFill, checkpoint);
+    assert.deepEqual(article.preparedDelivery, preparedDelivery);
     assert.equal(
       article.preparedUid,
       "old_user",

@@ -19,6 +19,7 @@ export interface ResourceDeletePreview {
   draftCount: number;
   blockers: string[];
   remoteBlockers: string[];
+  discardableTransfers?: number;
   pending: ResourceDeleteResult | null;
 }
 

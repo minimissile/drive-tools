@@ -9,7 +9,7 @@ import type { OperationKind } from "../../shared/zhidao";
 import { stableContext } from "../lib/stable-context";
 export interface TaskFocus {
   id: string;
-  kind: OperationKind | "job" | "baidu-discovery";
+  kind: OperationKind | "job" | "baidu-discovery" | "telegram";
 }
 const Context = stableContext<{
   focus: TaskFocus | null;

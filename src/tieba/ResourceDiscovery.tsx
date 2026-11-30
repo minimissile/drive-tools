@@ -14,6 +14,7 @@ import {
   tiebaDiscoveryRulesSchema,
   tiebaResourceSeedsSchema,
   type TiebaDiscoverySnapshot,
+  type TiebaTrafficPost,
 } from "../../shared/tieba-resource-discovery";
 import {
   tiebaForumHomeUrl,
@@ -50,6 +51,7 @@ import { formatDiscoveryResource } from "./discovery-resource-label";
 import { DiscoveryPageRefresh } from "./DiscoveryPageRefresh";
 import { FilterAuditResults } from "./FilterAuditResults";
 import { RecycledResults } from "./RecycledResults";
+import { RepostWorkflow, repostPostSchema } from "./RepostWorkflow";
 import "./resource-discovery.css";
 
 const maxSeedInputLength = 10_004;
@@ -196,6 +198,12 @@ export function ResourceDiscovery({
   );
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const repost = useLocalDraft(
+    `tieba-traffic-repost-page:${workspace}`,
+    { post: null as z.infer<typeof repostPostSchema> | null },
+    z.object({ post: repostPostSchema.nullable() }).parse,
+  );
+  const listScroll = useRef(0);
   const [settingsOpen, setSettingsOpen] = useState(
     () => draft.value.seeds !== null || draft.value.rules !== null,
   );
@@ -246,7 +254,26 @@ export function ResourceDiscovery({
   }
 
   return (
-    <div className="tieba-analysis-content tieba-resource-discovery">
+    <div className="tieba-analysis-content tieba-resource-discovery" data-reposting={repost.value.post ? true : undefined}>
+      {repost.value.post ? (
+        <RepostWorkflow
+          key={repost.value.post.id}
+          post={repost.value.post}
+          workspace={workspace}
+          onRecorded={() => {
+            if (repost.value.post) repost.update({ post: { ...repost.value.post, resourceRecorded: true } });
+          }}
+          onBack={() => {
+            const id = repost.value.post?.id;
+            repost.update({ post: null });
+            requestAnimationFrame(() => {
+              const main = document.getElementById("main-content");
+              if (main) main.scrollTop = listScroll.current;
+              document.getElementById(`tieba-repost-${id}`)?.focus({ preventScroll: true });
+            });
+          }}
+        />
+      ) : null}
       <QueryError
         error={updateRequired(snapshot.error)}
         loading={snapshot.loading}
@@ -497,6 +524,15 @@ export function ResourceDiscovery({
           <DiscoveryResults
             workspace={workspace}
             state={state}
+            onRepost={(post) => {
+              listScroll.current = document.getElementById("main-content")?.scrollTop ?? 0;
+              repost.update({ post: repostPostSchema.parse(post) });
+              requestAnimationFrame(() => {
+                const main = document.getElementById("main-content");
+                if (main) main.scrollTop = 0;
+                document.getElementById("tieba-repost-heading")?.focus({ preventScroll: true });
+              });
+            }}
             scanDisabled={
               !monitoringRulesReady || state.busy || pending || draft.value.seeds !== null
             }
@@ -527,6 +563,7 @@ function DiscoveryResults({
   scanOldDisabled,
   refreshSnapshot,
   refreshingSnapshot,
+  onRepost,
 }: {
   workspace: string;
   state: TiebaDiscoverySnapshot;
@@ -539,6 +576,7 @@ function DiscoveryResults({
   scanOldDisabled: boolean;
   refreshSnapshot: () => void;
   refreshingSnapshot: boolean;
+  onRepost(post: TiebaTrafficPost): void;
 }) {
   const { command } = useAppActions();
   const view = useLocalDraft<ResultsView>(
@@ -637,6 +675,7 @@ function DiscoveryResults({
             scanDisabled={scanOldDisabled}
             onScan={onScanOld}
             onStop={state.auto ? undefined : onStopOld}
+            onRepost={onRepost}
           />
         </TabPanel>
         <TabPanel value="recycled">

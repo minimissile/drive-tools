@@ -5,8 +5,6 @@ import {
   type WechatReader,
   type WechatReaderContext,
 } from "./wechat-readers";
-import { lookup } from "node:dns/promises";
-import { request as httpsRequest } from "node:https";
 import type {
   WebsiteAccount,
   WebsiteSessionState,
@@ -26,12 +24,8 @@ import {
   assertWechatImagePixels,
   wechatComparisonImageBytes,
 } from "./wechat-image-content";
-import {
-  normalizeWechatRemoteImageUrl,
-  isPublicWechatImageAddress,
-  assertWechatPreviewBytes,
-  wechatRemoteImageReferer,
-} from "./wechat-image-policy";
+import { assertWechatPreviewBytes } from "./wechat-image-policy";
+import { downloadWechatImage } from "./wechat-image-network";
 import {
   decodeWechatImageReceipt,
   describeWechatImageReceipt,
@@ -48,102 +42,6 @@ import {
 
 type Context = WechatReaderContext;
 type Identity = NonNullable<ReturnType<typeof readWechatIdentity>>;
-
-async function imageTarget(value: string) {
-  const url = normalizeWechatRemoteImageUrl(value);
-  const addresses = await lookup(url.hostname, { all: true });
-  if (
-    !addresses.length ||
-    addresses.some((a) => !isPublicWechatImageAddress(a.address))
-  )
-    throw new AppError(
-      "WECHAT_IMAGE_URL",
-      "图片地址不能指向本机或内网，请上传本地图片。",
-    );
-  return {
-    url,
-    address: addresses.find((address) => address.family === 4) ?? addresses[0],
-  };
-}
-
-/** Pin the checked public IP for this request; DNS is not resolved again by Chromium. */
-async function downloadImage(value: string): Promise<Buffer> {
-  let next = value;
-  for (let redirects = 0; redirects <= 3; redirects++) {
-    const { url, address } = await imageTarget(next);
-    const result = await new Promise<{ location?: string; bytes?: Buffer }>(
-      (resolve, reject) => {
-        const request = httpsRequest(
-          url,
-          {
-            method: "GET",
-            family: address.family,
-            lookup: (_hostname, _options, callback) =>
-              callback(null, address.address, address.family),
-            signal: AbortSignal.timeout(30000),
-            headers: {
-              Referer: wechatRemoteImageReferer(url),
-              "Accept-Encoding": "identity",
-            },
-          },
-          (response) => {
-            if ([301, 302, 303, 307, 308].includes(response.statusCode ?? 0)) {
-              const location = response.headers.location;
-              response.destroy();
-              if (!location)
-                reject(
-                  new AppError(
-                    "WECHAT_IMAGE_DOWNLOAD",
-                    "图片重定向地址无效，请上传本地图片。",
-                  ),
-                );
-              else resolve({ location });
-              return;
-            }
-            if (response.statusCode !== 200) {
-              response.destroy();
-              reject(
-                new AppError(
-                  [404, 410].includes(response.statusCode ?? 0)
-                    ? "WECHAT_IMAGE_MISSING"
-                    : "WECHAT_IMAGE_DOWNLOAD",
-                  `图片读取失败（HTTP ${response.statusCode ?? "未知"}），请上传本地图片后重试。`,
-                ),
-              );
-              return;
-            }
-            const chunks: Buffer[] = [];
-            let length = 0;
-            response.on("data", (chunk: Buffer) => {
-              length += chunk.length;
-              if (length > 10 * 1024 * 1024) {
-                request.destroy(
-                  new AppError(
-                    "WECHAT_IMAGE_DOWNLOAD",
-                    "图片超过 10MB，请压缩后上传。",
-                  ),
-                );
-                return;
-              }
-              chunks.push(chunk);
-            });
-            response.on("end", () => resolve({ bytes: Buffer.concat(chunks) }));
-            response.on("error", reject);
-          },
-        );
-        request.on("error", reject);
-        request.end();
-      },
-    );
-    if (result.bytes) return result.bytes;
-    if (!result.location || redirects === 3) break;
-    next = new URL(result.location, url).href;
-  }
-  throw new AppError(
-    "WECHAT_IMAGE_DOWNLOAD",
-    "图片重定向过多，请上传本地图片后重试。",
-  );
-}
 
 export function createWechatSession(
   context: (account: WebsiteAccount) => NativeWechatContext,
@@ -171,7 +69,7 @@ export function createWechatBrowserSession(
   context: (account: WebsiteAccount) => WechatReaderContext,
   workspace: () => string,
   readArticle: WechatPort["readArticle"],
-  readRemoteImage: (url: string) => Promise<Buffer> = downloadImage,
+  readRemoteImage: (url: string) => Promise<Buffer> = downloadWechatImage,
 ) {
   const states = new WeakMap<Context, WebsiteSessionState>();
   const pending = new WeakMap<Context, Promise<WebsiteSessionState>>();
@@ -614,9 +512,7 @@ export function createWechatBrowserSession(
     verify,
     async readPreviewImage(raw: string) {
       // This path has no account/session cookies and never reads local media.
-      const bytes = await downloadImage(
-        normalizeWechatRemoteImageUrl(raw).href,
-      );
+      const bytes = await downloadWechatImage(raw);
       assertWechatPreviewBytes(bytes);
       const picture = nativeImage.createFromBuffer(bytes),
         dimensions = picture.getSize();

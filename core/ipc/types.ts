@@ -63,12 +63,14 @@ export interface HandlerServices {
   resourceLanding: import("../resource-landing").ResourceLanding;
   resourceCatalogs: import("../resource-catalog").ResourceCatalogs;
   shareCreation: import("../share-creation").ShareCreation;
+  shareBackfill: import("../share-backfill").ShareBackfill;
   resourceDeletion: import("../resource-deletion").ResourceDeletion;
   jianshu: import("../jianshu/service").JianshuArticles;
   smzdm: import("../smzdm/service").SmzdmArticles;
   wechat: import("../wechat/service").WechatArticles;
   distribution: import("../distribution").Distribution;
   pipix: import("../pipix/service").PipixSources;
+  telegram: import("../telegram/service").TelegramResources;
   zhihu: import("../zhihu/service").ZhihuOperations;
   zhihuParticipation: import("../zhihu-participation/service").ZhihuParticipation;
   environments: import("../browser-environments").BrowserEnvironments;

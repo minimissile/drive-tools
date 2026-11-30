@@ -239,6 +239,7 @@ export interface IpcCommands {
     Draft
   >;
   "job.cancel": Contract<Id>;
+  "job.abandonTransfer": Contract<Id & { confirmed: true }, { resourceId: string; copyId: string }>;
   "job.retry": Contract<Id>;
   "notes.export": Contract<CopyId>;
   "notes.open": Contract<CopyId>;

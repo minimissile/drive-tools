@@ -36,7 +36,8 @@ export default function TiebaPublishingWorkflow() {
   const snapshot = useIpcQuery("tieba.publishing.snapshot", undefined, {
     keepPrevious: true,
   });
-  const current = snapshot.data?.drafts.find(
+  const drafts = snapshot.data?.drafts.filter((draft) => !draft.sourceThreadId) ?? [];
+  const current = drafts.find(
     (draft) => draft.id === selection.value.id,
   );
   const unavailable = !!selection.value.id && !!snapshot.data && !current;
@@ -119,12 +120,12 @@ export default function TiebaPublishingWorkflow() {
                     </Button>
                   }
                 >
-                  {snapshot.data.drafts.length ? (
+                  {drafts.length ? (
                     <div
                       className="tieba-publishing-draft-list"
                       aria-label="资源发帖记录"
                     >
-                      {snapshot.data.drafts.map((draft) => (
+                      {drafts.map((draft) => (
                         <button
                           type="button"
                           key={draft.id}

@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import {
+  distributionPlatform,
   distributionStatusLabels,
   type DistributionPlatformId,
   type DistributionStatus,
   type DistributionTask,
 } from "../../shared/distribution";
+import { ipc } from "../api/client";
 import { useIpcQuery } from "../api/useIpcQuery";
 import {
   Button,
@@ -23,6 +25,12 @@ import { providerSpecs } from "../../shared/providers";
 import type { Provider } from "../../shared/types";
 import { ResolveDialog } from "./ResolveDialog";
 import type { DistributionModel } from "./useDistribution";
+
+function statusLabel(status: DistributionStatus, manualSubmission?: boolean) {
+  return manualSubmission && status === "waiting_verification"
+    ? "等待官网提交"
+    : distributionStatusLabels[status];
+}
 
 export function TaskBoard({
   model,
@@ -45,6 +53,7 @@ export function TaskBoard({
 }) {
   const [resolving, setResolving] = useState<DistributionTask | null>(null);
   const { tasks } = model;
+  const platform = distributionPlatform(platformId);
   const data = tasks.data?.platformId === platformId ? tasks.data : null;
   return (
     <Panel
@@ -86,7 +95,7 @@ export function TaskBoard({
               ]),
             ).map((value) => ({
               value,
-              label: distributionStatusLabels[value],
+              label: statusLabel(value, platform.manualSubmission),
             })),
           ]}
           onValueChange={(value) =>
@@ -106,13 +115,51 @@ export function TaskBoard({
         <>
           {data.items.length ? (
             <div className="distribution-records">
-              {data.items.map((task) => (
-                <TaskRow
-                  key={task.id}
-                  task={task}
-                  onResolve={() => setResolving(task)}
-                />
-              ))}
+              {data.items.map((task) => {
+                const manualReady =
+                  platform.submission === "manual" && task.status === "ready";
+                const canCopy =
+                  manualReady || (platform.submission === "assisted" && task.status === "uncertain");
+                return (
+                  <TaskRow
+                    key={task.id}
+                    task={task}
+                    onResolve={() => {
+                      if (manualReady) {
+                        void model.run(
+                          () => ipc("distribution.resolve", {
+                            taskId: task.id,
+                            status: "submitted",
+                            note: "用户确认已在官网提交。",
+                          }),
+                          "已登记为已提交。",
+                        );
+                      } else {
+                        setResolving(task);
+                      }
+                    }}
+                    onCopy={
+                      canCopy
+                        ? () =>
+                            void model.run(async () => {
+                              const text = await ipc(
+                                "distribution.copySubmissionDraft",
+                                { taskId: task.id },
+                              );
+                              await ipc("system.copyText", { text });
+                            }, manualReady ? "分享链接已复制" : "投稿资料已复制")
+                        : undefined
+                    }
+                    onFill={manualReady
+                      ? () => void model.run(
+                          () => ipc("distribution.fillManualDraft", { taskId: task.id }),
+                          `这条链接已准备好，请在官网点击「${platform.manualSubmitLabel ?? "开始提交"}」。`,
+                        )
+                      : undefined}
+                    busy={model.busy}
+                  />
+                );
+              })}
             </div>
           ) : !tasks.error ? (
             <Empty
@@ -150,9 +197,15 @@ export function TaskBoard({
 function TaskRow({
   task,
   onResolve,
+  onCopy,
+  onFill,
+  busy,
 }: {
   task: DistributionTask;
   onResolve(): void;
+  onCopy?(): void;
+  onFill?(): void;
+  busy: boolean;
 }) {
   const [expanded, setExpanded] = useState(false),
     [page, setPage] = useState(1);
@@ -175,6 +228,9 @@ function TaskRow({
             ].includes(task.status)
           ? "warning"
           : "normal";
+  const platform = distributionPlatform(task.platformId);
+  const manualSubmission = platform.manualSubmission;
+  const manualReady = platform.submission === "manual" && task.status === "ready";
   return (
     <article className="distribution-record">
       <div className="distribution-record-top">
@@ -185,7 +241,7 @@ function TaskRow({
             {formatTime(task.updatedAt)}
           </p>
         </div>
-        <Status kind={tone}>{distributionStatusLabels[task.status]}</Status>
+        <Status kind={tone}>{statusLabel(task.status, manualSubmission)}</Status>
       </div>
       {["failed", "rejected", "blocked"].includes(task.status) ? (
         <p className="distribution-record-message">{task.message}</p>
@@ -213,7 +269,7 @@ function TaskRow({
                     {history.data.items.map((event) => (
                       <li key={event.id}>
                         <strong>
-                          {distributionStatusLabels[event.status]}
+                          {statusLabel(event.status, manualSubmission)}
                         </strong>
                         <time>{formatTime(event.at)}</time>
                         <p>{event.note}</p>
@@ -239,7 +295,7 @@ function TaskRow({
             </>
           ) : null}
         </details>
-        {[
+        {manualReady || [
           "submitted",
           "processing",
           "reviewing",
@@ -249,9 +305,21 @@ function TaskRow({
           "rejected",
           "skipped",
         ].includes(task.status) ? (
-          <Button quiet size="compact" onClick={onResolve}>
-            核对结果
-          </Button>
+          <div className="row">
+            {onFill ? (
+              <Button quiet size="compact" onClick={onFill} disabled={busy}>
+                填入官网
+              </Button>
+            ) : null}
+            {onCopy ? (
+              <Button quiet size="compact" onClick={onCopy} disabled={busy}>
+                {manualReady ? "复制分享链接" : "复制投稿资料"}
+              </Button>
+            ) : null}
+            <Button quiet size="compact" onClick={onResolve} disabled={manualReady && busy}>
+              {manualReady ? "登记已提交" : "核对结果"}
+            </Button>
+          </div>
         ) : null}
       </div>
     </article>
@@ -263,6 +331,7 @@ export function BatchHistory({
   platformId: DistributionPlatformId;
 }) {
   const [page, setPage] = useState(1);
+  const manualSubmission = distributionPlatform(platformId).manualSubmission;
   const query = useIpcQuery(
     "distribution.batches",
     { platformId, page },
@@ -294,16 +363,16 @@ export function BatchHistory({
                             : "normal"
                       }
                     >
-                      {distributionStatusLabels[
-                        batch.status as DistributionStatus
-                      ] ??
+                      {statusLabel(batch.status as DistributionStatus, manualSubmission) ??
                         (batch.status === "preparing"
                           ? "准备中"
                           : batch.status === "paused"
                             ? "已暂停"
                             : batch.status === "checked"
                               ? "已核对"
-                              : batch.status)}
+                              : batch.status === "partial"
+                                ? "部分完成"
+                                : batch.status)}
                     </Status>
                   </div>
                   <small>{formatTime(batch.createdAt)}</small>
@@ -319,7 +388,7 @@ export function BatchHistory({
             </div>
           ) : (
             <Empty title="还没有提交批次">
-              开始当前平台的自动分发后，会按批保存记录和回执。
+              开始分发后，会按批保存提交记录和回执。
             </Empty>
           )}
           <Pagination

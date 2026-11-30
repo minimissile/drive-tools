@@ -13,6 +13,7 @@ import type { fetchJson } from "../core/http";
 import { TestProvider, file } from "./helpers";
 import type { IpcArgs, IpcMethod, IpcValue } from "../shared/ipc";
 import type { SmzdmSource } from "../shared/smzdm";
+import { catalogLandingWriteSchema, type RemoteCatalogLanding } from "../shared/catalog-landing";
 import type {
   WechatArticle,
   WechatDetail,
@@ -93,6 +94,8 @@ async function fixture(
       retainResponse: boolean;
       jsonMode: boolean;
       plainJson: boolean;
+      timeoutMs?: number;
+      stream?: boolean;
     }[],
     payloads: [] as WechatDraftPayload[],
     opened: [] as { accountId: string; url?: string }[],
@@ -249,6 +252,8 @@ async function fixture(
       retainResponse?: boolean;
       jsonMode?: boolean;
       plainJson?: boolean;
+      timeoutMs?: number;
+      stream?: boolean;
     } = {},
   ) => {
     if (_name === "wechat_article_titles") {
@@ -267,6 +272,8 @@ async function fixture(
       retainResponse: options.retainResponse === true,
       jsonMode: options.jsonMode === true,
       plainJson: options.plainJson === true,
+      timeoutMs: options.timeoutMs,
+      stream: options.stream,
     });
     if (control.aiError) throw control.aiError;
     return schema.parse(control.aiReply(input));
@@ -621,6 +628,137 @@ test("阅读原文：三种地址随稿保存、同稿更新，重存相同选�
         .readMore?.kind,
       "redirect",
     );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("多链接文稿复用资源清单发布与重试，阅读原文使用公开清单地址", async () => {
+  const links = [sourceShare, "https://pan.quark.cn/s/catalog-outline"];
+  const f = await fixture(links.map((url) => `[附件](${url})`).join("\n\n"));
+  try {
+    const publicUrl = "https://panxu.site/c/examresource";
+    let remote: RemoteCatalogLanding | null = null;
+    const attempts: string[] = [];
+    const settings = f.app.resourceLinks.settings.bind(f.app.resourceLinks);
+    f.app.resourceLinks.settings = async () => ({
+      ...(await settings()),
+      baseUrl: "https://panxu.site",
+      configured: true,
+    });
+    f.app.resourceLinks.catalogCloud = async (
+      _base,
+      catalogId,
+      method,
+      input,
+    ) => {
+      if (method === "GET") return remote;
+      assert.equal(method, "PUT");
+      const write = catalogLandingWriteSchema.parse(input);
+      attempts.push(write.operationId);
+      if (remote?.lastOperationId === write.operationId) return remote;
+      const stamp = new Date().toISOString();
+      remote = {
+        id: catalogId,
+        url: publicUrl,
+        slug: "examresource",
+        active: true,
+        sourceRevision: write.sourceRevision,
+        snapshot: write.snapshot,
+        version: write.expectedVersion + 1,
+        lastOperationId: write.operationId,
+        publishedAt: stamp,
+        updatedAt: stamp,
+      };
+      if (attempts.length === 1) throw new Error("站点回执连接中断");
+      return remote;
+    };
+    let current = await f.imported();
+    const publish = () =>
+      f.invoke("wechat.publishResourceCatalog", {
+        id: current.article.id,
+        revision: current.article.revision,
+      });
+    assert.equal(current.catalogReadMore?.canPublish, false);
+    await assert.rejects(publish(), /转存和本人分享核验/);
+    assert.equal(attempts.length, 0);
+    const title = "职位表与考试大纲";
+    const savedIds: string[] = [];
+    for (const [i, url] of links.entries()) {
+      const saved = await f.invoke("resource.save", {
+        accountId: f.account.id,
+        sourceText: url,
+        title: ["职位表", "考试大纲"][i],
+        category: "学习资料",
+        tags: [],
+        summary: "本地资源说明",
+        directory: "",
+        enqueue: false,
+      });
+      const stamp = new Date().toISOString();
+      f.app.db.run(
+        `UPDATE copies SET status='ready',files=?,owner_uid=?,verified_at=?,share_id=?,share_url=?,share_owner_uid=?,share_verified_at=? WHERE id=?`,
+        JSON.stringify([file]),
+        f.account.uid,
+        stamp,
+        `catalog-${i}`,
+        `https://pan.quark.cn/s/my-catalog-${i}`,
+        f.account.uid,
+        stamp,
+        saved.copyId,
+      );
+      await f.app.secrets.set(`share:${saved.copyId}`, "test");
+      savedIds.push(saved.resourceId);
+      current = await f.invoke("wechat.bindResource", {
+        id: current.article.id,
+        linkId: current.article.links[i].id,
+        copyId: saved.copyId,
+      });
+    }
+    current = await f.save(current, { title, coverUrl: sourceImage });
+    current = await f.invoke("wechat.syncLinks", { id: current.article.id });
+    const body = current.article.body;
+    assert.equal(current.catalogReadMore?.canPublish, true);
+    assert.equal(current.catalogReadMore?.url, "");
+    await assert.rejects(publish(), /站点回执连接中断/);
+    current = f.app.wechat.get(current.article.id);
+    assert.equal(current.catalogReadMore?.pending, true);
+    assert.equal(current.catalogReadMore?.url, "");
+    current = await publish();
+    assert.equal(current.catalogReadMore?.url, publicUrl);
+    assert.equal(current.article.readMore?.kind, "catalog");
+    assert.equal(current.article.body, body);
+    assert.equal(attempts.length, 2);
+    assert.equal(attempts[0], attempts[1]);
+    assert.equal((await f.invoke("resourceCatalog.list")).length, 1);
+    const published = remote as RemoteCatalogLanding | null;
+    assert.deepEqual(
+      published?.snapshot.items.map(({ resourceId }) => resourceId),
+      savedIds,
+    );
+    assert.equal(published?.snapshot.title, title);
+    assert.doesNotMatch(JSON.stringify(published), /本地资源说明|source123/);
+    current = await publish();
+    assert.equal(attempts.length, 2);
+    current = await f.send(current);
+    assert.equal(f.control.payloads.at(-1)?.sourceUrl, publicUrl);
+    assert.doesNotMatch(
+      f.control.payloads.at(-1)!.html,
+      /点击文末“阅读原文”打开资源/,
+    );
+    current = await f.save(current, {
+      body: body.split("\n\n").reverse().join("\n\n"),
+    });
+    assert.equal(current.catalogReadMore?.url, "");
+    current = await publish();
+    assert.equal(current.catalogReadMore?.url, publicUrl);
+    assert.deepEqual(
+      (remote as RemoteCatalogLanding | null)?.snapshot.items.map(
+        ({ resourceId }) => resourceId,
+      ),
+      [...savedIds].reverse(),
+    );
+    assert.equal((await f.invoke("resourceCatalog.list")).length, 1);
   } finally {
     await f.cleanup();
   }
@@ -1689,6 +1827,8 @@ test("公众号 Qwen 改写使用JSON兼容模式，本地段落与内容校验�
     await f.invoke("wechat.rewrite", { id: current.article.id });
     assert.equal(f.control.aiCalls.at(-1)!.jsonMode, true);
     assert.equal(f.control.aiCalls.at(-1)!.plainJson, true);
+    assert.equal(f.control.aiCalls.at(-1)!.timeoutMs, 120_000);
+    assert.equal(f.control.aiCalls.at(-1)!.stream, true);
     f.control.aiReply = (input) => ({
       title: input.title,
       digest: "摘要",
@@ -1699,6 +1839,27 @@ test("公众号 Qwen 改写使用JSON兼容模式，本地段落与内容校验�
       code: "WECHAT_REWRITE",
     });
     assert.deepEqual(f.app.wechat.get(before.id).article, before);
+    const attempts = f.control.aiCalls.length;
+    f.control.aiError = new AppError(
+      "AI_REQUEST_TIMEOUT",
+      "等待模型响应超时。",
+      true,
+      { timeoutMs: 120_000 },
+    );
+    await assert.rejects(f.invoke("wechat.rewrite", { id: before.id }), {
+      code: "AI_REQUEST_TIMEOUT",
+      message: "AI 在 2 分钟内没能改完，当前草稿已保留。请稍后再点「开始改写」。",
+      uncertain: true,
+      details: { timeoutMs: 120_000 },
+    });
+    f.control.aiError = new AppError("AI_REQUEST_INTERRUPTED", "请求中断。", true);
+    await assert.rejects(f.invoke("wechat.rewrite", { id: before.id }), {
+      code: "AI_REQUEST_INTERRUPTED",
+      message: "和 AI 服务的连接断开了。当前草稿已保留，请稍后再点「开始改写」。",
+    });
+    assert.equal(f.control.aiCalls.length, attempts + 2);
+    assert.deepEqual(f.app.wechat.get(before.id).article, before);
+    f.control.aiError = null;
     f.app.db.setSetting("aiModels", { copy: "other/copy-model" });
     f.control.aiReply = (input) => ({
       title: input.title,
@@ -2827,6 +2988,81 @@ test("公众号资源：入库不自动转存，完成选文件转存后替换�
     const edited = await f.save(current, { digest: "同步链接后继续编辑" });
     assert.equal(edited.article.links[0].id, linkId);
     assert.equal(edited.article.links[0].copyId, saved.copyId);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("公众号一键转存按分享名入库，继续处理其余链接并复用任务", async () => {
+  const second = "https://pan.quark.cn/s/exam-outline";
+  const unavailable = "https://pan.quark.cn/s/expired-share";
+  const f = await fixture(
+    `[职位表](${sourceShare}?pwd=orig)\n\n[大纲](${second})\n\n[补充材料](${unavailable})`,
+  );
+  try {
+    f.app.queue.stop();
+    const imported = await f.imported();
+    assert.equal(imported.resourceTransferSupport, true);
+    const [first, next, missing] = imported.article.links;
+    const prior = await f.invoke("wechat.resource", {
+      id: imported.article.id,
+      linkId: first.id,
+      accountId: f.account.id,
+    });
+    let accessRestored = false;
+    const inspect = f.drive.inspect.bind(f.drive);
+    f.drive.inspect = async (account, source, parentId, page) => {
+      if (source.url === unavailable && !accessRestored)
+        throw new Error("分享已失效");
+      if (source.url === sourceShare) assert.equal(source.code, "orig");
+      const result = await inspect(account, source, parentId, page);
+      return {
+        ...result,
+        title:
+          source.url === sourceShare
+            ? "职位表完整版"
+            : source.url === second
+              ? "公共科目考试大纲"
+              : "补充材料",
+      };
+    };
+    const transfer = (detail: WechatDetail) =>
+      f.invoke("wechat.transferResources", {
+        id: detail.article.id,
+        revision: detail.article.revision,
+        targets: [first, missing, next].map(({ id }) => ({
+          linkId: id,
+          accountId: f.account.id,
+        })),
+      });
+    await assert.rejects(transfer(imported), /已在其他窗口更新/);
+    const result = await transfer(f.app.wechat.get(imported.article.id));
+    assert.equal(result.queued, 2);
+    assert.deepEqual(result.failed, [
+      { linkId: missing.id, message: "分享已失效" },
+    ]);
+    assert.equal(result.detail.article.body, imported.article.body);
+    assert.equal(result.detail.article.links[0].copyId, prior.copyId);
+    assert.deepEqual(
+      result.detail.resources.map(({ title }) => title),
+      ["职位表完整版", "公共科目考试大纲", "未入库"],
+    );
+    const job = result.detail.resources[0].transferJob!;
+    assert.equal(job.stage, "queued");
+    assert.equal(f.app.repo.getResource(prior.resourceId).category, "其他");
+    await f.app.queue.execute(job.id);
+    const ready = f.app.wechat.get(imported.article.id);
+    assert.equal(ready.resources[0].status, "ready");
+    assert.equal(f.drive.transfers, 1);
+    accessRestored = true;
+    const retried = await transfer(ready);
+    assert.equal(retried.queued, 1);
+    assert.equal(retried.reused, 2);
+    assert.equal(retried.failed.length, 0);
+    assert.equal(
+      f.app.repo.jobs().filter(({ kind }) => kind === "transfer").length,
+      3,
+    );
   } finally {
     await f.cleanup();
   }

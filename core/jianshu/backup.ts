@@ -8,9 +8,11 @@ import {
   jianshuDraftUrl,
   jianshuFillCheckpointSchema,
   jianshuIdSchema,
+  jianshuResourceRedirectUrl,
   jianshuTemplateSchema,
 } from "../../shared/jianshu";
 import { jianshuSourceSchema } from "./service";
+import { jianshuRichFormat } from "../../shared/jianshu-markup";
 import { AppError } from "../errors";
 
 const image = contentImageSchema.refine((value) =>
@@ -33,7 +35,13 @@ const version = z.object({
 const delivery = z.object({
   text: z.string().max(200000),
   html: z.string().max(2000000),
+  format: z.literal(jianshuRichFormat).optional(),
   resourceUrl: z.string().max(4000).nullable(),
+  redirectUrl: z
+    .string()
+    .max(4000)
+    .refine((url) => jianshuResourceRedirectUrl(url) === url)
+    .optional(),
   sourceUrls: z.array(z.string().max(4000)).max(20),
 });
 const article = z.object({

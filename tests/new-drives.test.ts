@@ -403,9 +403,23 @@ test("Thunder confirms wrapped folder creation and carries share cursors through
   d.state.wrappedFolderResponse = true;
   const json = d.transport.json.bind(d.transport);
   let secondPages = 0;
+  let requestsDuringCopy = 0;
+  let copying = false;
   d.transport.json = async (id, text, init) => {
+    if (copying) requestsDuringCopy++;
     const url = new URL(text);
     const data = await json(id, text, init);
+    if (url.pathname === "/drive/v1/share" && init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.share_to, "copy");
+      assert.equal(body.params.WithPassCodeInLink, "true");
+      assert.equal(body.pass_code, undefined);
+      return {
+        ...data,
+        share_url: `${data.share_url}?pwd=${data.pass_code}`,
+        pass_code: undefined,
+      };
+    }
     if (
       url.pathname === "/drive/v1/share" &&
       init?.method === "GET" &&
@@ -435,11 +449,44 @@ test("Thunder confirms wrapped folder creation and carries share cursors through
     assert.ok(secondPages >= 2);
     assert.equal(d.state.folderCreates, 2);
     assert.equal(d.state.transfers, 1);
+    copying = true;
+    assert.deepEqual(await f.app.invoke("copy.link", { copyId: saved.copyId }), {
+      text: "https://pan.xunlei.com/s/mine1?pwd=a123",
+    });
+    copying = false;
+    assert.equal(requestsDuringCopy, 0);
     await d.provider.ensureFolder(
       a,
       f.app.repo.getCopy(saved.copyId).directory,
     );
     assert.equal(d.state.folderCreates, 2);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("复制迅雷已保存的分享会带上本地提取码，公开链接保留原地址", async () => {
+  const f = await fixture();
+  try {
+    const account = (await f.app.invoke("account.add", {
+      provider: "xunlei",
+      alias: "迅雷本人",
+    })) as Account;
+    await f.app.invoke("account.check", { id: account.id });
+    const url = "https://pan.xunlei.com/s/owned";
+    const saved = await f.add(false, {
+      accountId: account.id,
+      sourceText: url,
+      extractionCode: "z7j2",
+      isOwnResource: true,
+    });
+    assert.deepEqual(await f.app.invoke("copy.link", { copyId: saved.copyId }), {
+      text: `${url}?pwd=z7j2`,
+    });
+    await f.app.secrets.set(`share:${saved.copyId}`, "");
+    assert.deepEqual(await f.app.invoke("copy.link", { copyId: saved.copyId }), {
+      text: url,
+    });
   } finally {
     await f.cleanup();
   }

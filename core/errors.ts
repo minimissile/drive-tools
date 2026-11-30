@@ -48,7 +48,7 @@ export function safeMessage(error: unknown): string {
     .replace(/\bBasic\s+[A-Za-z0-9+/=]+/gi, "Basic [已隐藏]")
     .replace(/\bsk-or-v1-[a-zA-Z0-9_-]{8,}\b/g, "[已隐藏Key]")
     .replace(
-      /(authorization|cookie|access_token|refresh_token|captcha_token|pass_code_token|bdstoken|stoken|api_?key)["']?\s*[:=]\s*["']?[^\s,;"'}]+/gi,
+      /(authorization|cookie|access_token|refresh_token|captcha_token|pass_code_token|bdstoken|stoken|sekey|randsk|api_?key)["']?\s*[:=]\s*["']?[^\s,;"'}]+/gi,
       "$1=[已隐藏]",
     )
     .slice(0, 600);

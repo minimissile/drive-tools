@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   parseShare,
+  shareUrlWithCode,
   validateEditorUrl,
   validateLoopback,
   validateOutgoingLinks,
@@ -46,6 +47,17 @@ test("安全解析分享链接、提取码和百度surl", () => {
       ),
     { code: "CHANNEL_LINK_BLOCKED" },
   );
+});
+test("移动云盘自动填充码保留在分享页路由中，旧输入仍可解析", () => {
+  const url = "https://yun.139.com/shareweb/#/w/i/own-link";
+  const direct = shareUrlWithCode(url, "Ab12");
+  assert.equal(direct, `${url}&pwd=Ab12`);
+  for (const link of [direct, `${url}&code=Ab12`, `${url}?pwd=Ab12`, `${url} 提取码：Ab12`]) {
+    assert.deepEqual(parseShare(link), {
+      provider: "cmcc", shareKey: "own-link", url, code: "Ab12",
+    });
+  }
+  assert.equal(shareUrlWithCode(url, ""), url);
 });
 test("比特接口限定本机，编辑器域名按平台验证", () => {
   assert.equal(

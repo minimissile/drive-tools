@@ -7,6 +7,8 @@ export interface ShareSource {
   copyId: string;
   splitItemId: string | null;
   title: string;
+  category: string;
+  tagsJson: string;
   provider: string;
   shareUrl: string | null;
   shareId: string | null;
@@ -33,14 +35,14 @@ export function shareSourcePage(
   return kind === "copy"
     ? db.all<ShareSource>(
         `SELECT c.rowid sourceRow,'copy:'||c.id shareRecordId,c.resource_id resourceId,c.id copyId,
-      NULL splitItemId,r.title title,r.provider provider,c.share_url shareUrl,c.share_id shareId,c.share_version shareVersion,
+      NULL splitItemId,r.title title,r.category category,r.tags tagsJson,r.provider provider,c.share_url shareUrl,c.share_id shareId,c.share_version shareVersion,
       (${copyEligible}) eligible FROM copies c ${joins} WHERE c.rowid>? AND c.rowid<=? ORDER BY c.rowid LIMIT 250`,
         after,
         ceiling,
       )
     : db.all<ShareSource>(
         `SELECT s.rowid sourceRow,'split:'||s.id shareRecordId,c.resource_id resourceId,c.id copyId,
-      s.id splitItemId,COALESCE(json_extract(s.file,'$.name'),r.title) title,r.provider provider,
+      s.id splitItemId,COALESCE(json_extract(s.file,'$.name'),r.title) title,r.category category,r.tags tagsJson,r.provider provider,
       s.share_url shareUrl,s.share_id shareId,s.share_version shareVersion,(${splitEligible}) eligible
       FROM split_items s JOIN copies c ON c.id=s.copy_id ${joins} WHERE s.rowid>? AND s.rowid<=? ORDER BY s.rowid LIMIT 250`,
         after,
@@ -61,6 +63,27 @@ export function shareSource(
     ? shareSourcePage(db, kind, row.rowid - 1, row.rowid)[0]
     : undefined;
 }
+
+// Only exclude a file when the local manifest explicitly identifies it as one.
+export function singleFileShareSql(copyId: string, splitItemId: string) {
+  return `CASE WHEN ${splitItemId} IS NULL THEN EXISTS(
+    SELECT 1 FROM copies WHERE id=${copyId} AND CASE WHEN json_valid(files)
+      THEN json_array_length(files)=1 AND json_type(files,'$[0].isDirectory')='false' END
+  ) ELSE EXISTS(
+    SELECT 1 FROM split_items WHERE id=${splitItemId} AND CASE WHEN json_valid(file)
+      THEN json_type(file,'$.isDirectory')='false' END
+  ) END`;
+}
+
+export function isSingleFileShare(db: Database, source: ShareSource) {
+  return db.get<{ singleFile: number }>(
+    `WITH source(copy_id,split_item_id) AS (VALUES(?,?))
+     SELECT ${singleFileShareSql("source.copy_id", "source.split_item_id")} singleFile FROM source`,
+    source.copyId,
+    source.splitItemId,
+  )?.singleFile === 1;
+}
+
 export function libraryShareCounts(db: Database) {
   const readySql = `SELECT c.resource_id resource_id FROM copies c ${joins} WHERE ${copyEligible}
     UNION ALL SELECT c.resource_id FROM split_items s JOIN copies c ON c.id=s.copy_id ${joins} WHERE ${splitEligible}`;

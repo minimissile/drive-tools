@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowDownToLine, RefreshCw, ScrollText } from "lucide-react";
+import { ArrowUpToLine, RefreshCw, ScrollText } from "lucide-react";
 import { useIpcQuery } from "../api/useIpcQuery";
 import { Button, Empty, LoadingState, Panel } from "../ui/primitives";
 import { Pagination } from "../ui/Pagination";
@@ -33,11 +33,11 @@ export function AnswerLogs({
     },
   );
   const data = logs.data?.runId === runId ? logs.data : null;
-  const lastId = data?.items.at(-1)?.id;
+  const latestId = data?.items[0]?.id;
   useEffect(() => {
     if (!follow || page !== 1 || !viewport.current) return;
-    viewport.current.scrollTop = viewport.current.scrollHeight;
-  }, [lastId, follow, page]);
+    viewport.current.scrollTop = 0;
+  }, [latestId, follow, page]);
   return (
     <Panel
       title="回答日志"
@@ -64,7 +64,7 @@ export function AnswerLogs({
               setFollow(true);
             }}
           >
-            <ArrowDownToLine size={14} />
+            <ArrowUpToLine size={14} />
             {follow && page === 1 ? "跟随最新" : "回到最新"}
           </Button>
         </div>
@@ -86,10 +86,7 @@ export function AnswerLogs({
         tabIndex={0}
         onScroll={(event) => {
           const node = event.currentTarget;
-          if (page === 1)
-            setFollow(
-              node.scrollHeight - node.scrollTop - node.clientHeight < 40,
-            );
+          if (page === 1) setFollow(node.scrollTop < 40);
         }}
       >
         {!runId ? (
@@ -123,7 +120,7 @@ export function AnswerLogs({
       </div>
       {data && data.total > 0 ? (
         <div className="answer-log-footer">
-          <small>共{data.total}条 · 最新日志在第1页</small>
+          <small>共{data.total}条 · 最新日志在最上方</small>
           {data.total > data.pageSize ? (
             <Pagination
               page={data.page}

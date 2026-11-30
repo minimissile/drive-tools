@@ -1,16 +1,26 @@
 import type { DistributionSubmitResult } from "../shared/distribution";
+import {
+  distributionHttpServerError,
+  distributionServerErrorPattern,
+} from "./distribution-page";
+
+export type PikasooFormCheck =
+  { status: "ready" | "needs_form" } | { status: "invalid"; message: string };
 
 /** No CAPTCHA recognition or token extraction; the user types directly into the official form. */
 function pikasooPage(
-  action: "open" | "inspect" | "fill" | "check" | "submit" | "reset",
+  action: "open" | "inspect" | "fill" | "check" | "lock" | "reset",
   text: string,
   previous: string,
 ) {
   if (
     location.protocol !== "https:" ||
     !["www.pikasoo.top", "pikasoo.top"].includes(location.hostname)
-  )
+  ) {
+    if (action === "check")
+      return { status: "invalid", message: "当前页面不属于皮卡搜索官网。" };
     throw new Error("当前页面不属于皮卡搜索官网。");
+  }
   const visible = (element: Element) => {
     const rect = element.getBoundingClientRect();
     return (
@@ -50,6 +60,12 @@ function pikasooPage(
     button = document.querySelector<HTMLButtonElement>(
       "#submit-share-feedback",
     );
+  const managed =
+    input?.readOnly && document.getElementById("panxu-pikasoo-instruction");
+  if (action === "lock") {
+    if (managed && input?.value === text && button) button.inert = true;
+    return null;
+  }
   if (
     !input ||
     !captcha ||
@@ -59,7 +75,8 @@ function pikasooPage(
     !visible(captcha) ||
     !visible(button)
   ) {
-    if (["fill", "check", "submit"].includes(action))
+    if (action === "check") return { status: "needs_form" };
+    if (action === "fill")
       throw new Error("皮卡搜索投稿表单已变化，请暂停后重新准备。");
     return {
       status: "unavailable",
@@ -67,20 +84,17 @@ function pikasooPage(
     };
   }
   if (action === "inspect")
-    return input.value.trim()
+    return input.value.trim() && !(input.value === text && managed)
       ? {
           status: "unavailable",
           message: "官网有未提交内容，请先处理或关闭官网窗口，避免覆盖。",
         }
       : {
           status: "ready",
-          message: "皮卡搜索支持整批多行链接；运行后每批由你手动输入验证码。",
+          message: "盘序会填写本批链接。请在官网输入验证码并提交。",
         };
   if (action === "fill") {
-    const owned =
-      input.readOnly &&
-      input.value === previous &&
-      document.getElementById("panxu-pikasoo-instruction");
+    const owned = managed && input.value === previous;
     if (
       (input.value.trim() && !owned) ||
       button.textContent?.trim() !== "立即提交"
@@ -98,7 +112,8 @@ function pikasooPage(
     captcha.value = "";
     captcha.readOnly = false;
     captcha.autocomplete = "off";
-    button.disabled = true;
+    button.inert = false;
+    button.disabled = false;
     let notice = document.getElementById("panxu-pikasoo-instruction");
     if (!notice) {
       notice = document.createElement("p");
@@ -107,32 +122,19 @@ function pikasooPage(
       notice.style.fontWeight = "600";
       button.before(notice);
     }
-    notice.textContent = `本批 ${text.split("\n").length} 条链接已由盘序填写。请在上方手动输入验证码，再回盘序点击“提交本批”；需要时可点击验证码图片刷新。`;
+    notice.textContent = `盘序已填好本批 ${text.split("\n").length} 条链接。请手动输入验证码，点击下方“立即提交”。`;
     captcha.focus();
     return null;
   }
-  if (action === "check" || action === "submit") {
-    if (
-      input.value !== text ||
-      !input.readOnly ||
-      !document.getElementById("panxu-pikasoo-instruction")
-    )
-      throw new Error("本批链接或官网页面已变化，请暂停后重新准备。");
-    if (!image.complete || image.naturalWidth === 0)
-      throw new Error("验证码图片尚未加载，请在官网刷新图片后输入。");
-    if (!captcha.value.trim())
-      throw new Error("请先在官网窗口手动输入验证码。");
-    if (button.textContent?.trim() !== "立即提交")
-      throw new Error("官网仍在处理提交，请等待结果。");
-    if (action === "submit") {
-      captcha.readOnly = true;
-      button.disabled = false;
-      button.click();
-      // The official jQuery callback updates its text; keep manual clicks disabled until a new checkpoint.
-      button.disabled = true;
-    }
-    return true;
-  }
+  if (action === "check")
+    return input.value === text && managed
+      ? { status: "ready" }
+      : !input.value.trim()
+        ? { status: "needs_form" }
+        : {
+            status: "invalid",
+            message: "官网表单已有其他内容，请先处理后再打开验证码窗口。",
+          };
   return null;
 }
 export const pikasooPageScript = (
@@ -147,14 +149,17 @@ export function pikasooReceipt(
   status: number,
   body: string,
 ): DistributionSubmitResult {
+  const httpError = distributionHttpServerError(status);
+  if (httpError) return httpError;
   let value: unknown;
   try {
     value = JSON.parse(body);
   } catch {}
-  const code =
+  const result =
     value && typeof value === "object"
-      ? (value as Record<string, unknown>).code
+      ? (value as Record<string, unknown>)
       : undefined;
+  const code = result?.code;
   if (
     status >= 200 &&
     status < 300 &&
@@ -168,12 +173,22 @@ export function pikasooReceipt(
         message: "验证码未通过，官网未接受本批投稿；请重新手动输入新验证码。",
         receipt: "",
       };
-    if (code < 0)
+    if (code < 0) {
+      if (
+        typeof result?.msg === "string" &&
+        distributionServerErrorPattern.test(result.msg)
+      )
+        return {
+          status: "server_error",
+          message: `皮卡搜索返回服务器错误（${code}）。`,
+          receipt: "",
+        };
       return {
         status: "rejected",
         message: `皮卡搜索拒绝本批投稿（${code}），请打开官网查看原因。`,
         receipt: "",
       };
+    }
     return {
       status: "accepted",
       message:

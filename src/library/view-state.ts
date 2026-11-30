@@ -1,4 +1,5 @@
 import { providerIds } from "../../shared/providers";
+import { normalizeResourceCategory } from "../../shared/resource-categories";
 import type { Provider } from "../../shared/types";
 
 export interface LibraryView {
@@ -27,7 +28,7 @@ export function readLibraryView(
       typeof value === "string" && value.length <= max ? value : fallback;
     return {
       query: text(raw.query, 200, ""),
-      category: text(raw.category, 200, "all"),
+      category: normalizeResourceCategory(text(raw.category, 200, "all")) || "all",
       provider: providerIds.includes(raw.provider) ? raw.provider : "all",
       accountId: text(raw.accountId, 100, "all"),
       page:

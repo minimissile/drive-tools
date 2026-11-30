@@ -1,5 +1,10 @@
+import { TelegramResources, type ArchiveTransferAdmission } from "./telegram/service";
+import { classifyTelegramTitles } from "./telegram/classification";
 import { baiduMembershipParserRevision } from "../shared/drive-membership";
 import { indexedOwnSource } from "./drive-sync-resource";
+import { migrateResourceCategories } from "./resource-category-migration";
+import { normalizeResourceCategory } from "../shared/resource-categories";
+import { assertResourceStudioAllowed, sharedTitleFromText } from "./resource-studio-policy";
 import { DriveSync } from "./drive-sync";
 import { AccountBatches } from "./account-batches";
 import { providerSpecs } from "../shared/providers";
@@ -53,6 +58,7 @@ import { AccountDeletion } from "./account-deletion";
 import { completeAccountAlias } from "./account-alias";
 import { queryMethods } from "../shared/ipc";
 import { ShareCreation } from "./share-creation";
+import { ShareBackfill } from "./share-backfill";
 import { ResourceLinks } from "./resource-links";
 import { ResourceLanding } from "./resource-landing";
 import { readLandingFolder } from "./landing-directory";
@@ -125,6 +131,8 @@ import { driveCapacitySchema } from "../shared/drive-capacity";
 import { parseShare, validateOutgoingLinks } from "./links";
 import { normalizedDirectory, type DriveProvider } from "./providers/provider";
 import { resourceTransferDirectory } from "./resource-records";
+import { inspectDriveTransferRoot } from "./drive-transfer-inspection";
+import { saveTiebaRepostImages } from "./tieba-publishing/repost-images";
 import { copySource } from "./resource-drive-links";
 import type {
   Account,
@@ -145,6 +153,7 @@ export class AppService {
   readonly resourceLinks: ResourceLinks;
   readonly resourceLanding: ResourceLanding;
   readonly shareCreation: ShareCreation;
+  readonly shareBackfill: ShareBackfill;
   readonly zhidaoWorkflow: ZhidaoPublishingWorkflow;
   readonly resourceDeletion: ResourceDeletion;
   readonly smzdm: SmzdmArticles;
@@ -165,6 +174,7 @@ export class AppService {
   readonly zhihuParticipation: ZhihuParticipation;
   readonly intelligentOps: IntelligentOperations;
   readonly pipix: PipixSources;
+  readonly telegram: TelegramResources;
   readonly contentSupply: ContentSupply;
   readonly weiboPosts: WeiboPosts;
   readonly weiboStatistics: WeiboStatistics;
@@ -217,6 +227,7 @@ export class AppService {
     dbPath = join(dataPath, "panxu.db"),
   ) {
     this.db = new Database(dbPath);
+    this.db.transaction(() => migrateResourceCategories(this.db.db));
     this.systemLogs = new SystemLogs(this.db, dataPath);
     this.repo = new Repository(this.db);
     this.baiduDiscovery = new BaiduDiscovery(this.db, ports, changed);
@@ -291,6 +302,19 @@ export class AppService {
     );
     this.ai = new AiService(this.repo, this.secrets, changed,
       openRouterJsonRequest(browserPorts.openrouterFetch), fetchJson);
+    this.telegram = new TelegramResources({
+      db: this.db,
+      secrets: this.secrets,
+      changed,
+      fetchPage: (url, init) => this.ports.telegramFetch
+        ? this.ports.telegramFetch(url, init)
+        : Promise.reject(new AppError("TELEGRAM_UNAVAILABLE", "当前环境无法访问 Telegram。")),
+      webSession: this.ports.telegramWebSession,
+      enqueue: (input, admission) => this.saveResource(input, undefined, admission),
+      createShare: (copyId) => this.invoke("copy.createShare", { copyId }),
+      classify: (entries, beforeRequest) => classifyTelegramTitles(this.ai, entries, beforeRequest),
+    });
+    this.queue.onSettled = (jobId) => this.telegram.transferSettled(jobId);
     this.jianshu = new JianshuArticles({
       repo: this.repo,
       accounts: this.websiteAccounts,
@@ -303,6 +327,7 @@ export class AppService {
         return saveContentImage(dataPath,await browserPorts.normalizeCover(cover.bytes),`${resource.title} · 封面`);
       },
       port: jianshuHandoff(browserPorts.jianshu, browserPorts),
+      resourcePublishedUrls: (resourceId) => this.resourceLinks.publishedUrls(resourceId),
       assertOwnCopy: copy => this.assertOwnCopy(copy),
       assertTarget: copyId => this.search.assertTarget(copyId, null),
       environmentStamp: accountId => this.environments.stamp({kind:"website",id:accountId}),
@@ -345,10 +370,20 @@ export class AppService {
         this.studio.generateThemeImage(prompt, size, model, styleReference),
       cropImageToSize: browserPorts.cropImageToSize,
       saveResource: (input) => this.saveResource(input, "local-draft"),
+      inspectTransfer: (accountId, source) =>
+        this.authenticated(accountId, (account, provider) =>
+          inspectDriveTransferRoot(account, provider, source),
+        ),
+      enqueueTransfer: (input) => this.saveResource(input),
       assertOwnCopy: (copy) => this.assertOwnCopy(copy),
       checkShare: (copyId) => this.checkShare(copyId),
       resourcePublishedUrls: (resourceId) =>
         this.resourceLinks.publishedUrls(resourceId),
+      catalogs: {
+        wechatSite: (catalogId) => this.resourceCatalogs.wechatSite(catalogId),
+        publishForWechat: (catalogId, definition) => this.resourceCatalogs.publishForWechat(catalogId, definition),
+        get: (catalogId) => this.resourceCatalogs.get(catalogId),
+      },
       environmentStamp: (accountId) =>
         this.environments.stamp({ kind: "website", id: accountId }),
       changed,
@@ -633,7 +668,7 @@ export class AppService {
     this.resourceDeletion = new ResourceDeletion({
       repo: this.repo,
       driveFiles: this.driveFiles,
-      hasRunningJobs: () => this.hasRunningJobs(),
+      hasRunningJobs: () => this.queue.isBusy || this.hasRunningJobs(),
       changed,
     });
     this.resourceLinks = new ResourceLinks({
@@ -702,6 +737,18 @@ export class AppService {
       repo: this.repo,
       store: this.zhidao.store,
       shares: this.shareCreation,
+      changed,
+    });
+    this.shareBackfill = new ShareBackfill({
+      repo: this.repo,
+      secrets: this.secrets,
+      authenticated: (accountId, action) => this.authenticated(accountId, action),
+      assertIdle: (accountId) => this.assertNoActiveJobs(accountId, false, true),
+      assertMutable: (resourceId) => this.resourceDeletion.assertMutable(resourceId),
+      afterSaved: async (copyId) => {
+        this.notes.enqueue(copyId);
+        await this.notes.flush();
+      },
       changed,
     });
     this.zhidaoWorkflow = new ZhidaoPublishingWorkflow({
@@ -828,6 +875,29 @@ export class AppService {
       queue: this.environmentQueue,
       ports: browserPorts,
       secrets: this.secrets,
+      repostTransfer: {
+        inspect: (accountId, source) =>
+          this.authenticated(accountId, (account, provider) =>
+            inspectDriveTransferRoot(account, provider, source),
+          ),
+        enqueue: (input) => this.saveResource(input),
+      },
+      saveRepostImages: async (resourceId, urls) => {
+        const result = await saveTiebaRepostImages(resourceId, urls, {
+          db: this.db,
+          repo: this.repo,
+          dataPath,
+          ports: browserPorts,
+          assertMutable: (id) => this.resourceDeletion.assertMutable(id),
+        });
+        if (result.added) {
+          for (const copy of this.repo.getResource(resourceId).copies) {
+            if (copy.status === "ready") this.notes.enqueue(copy.id);
+          }
+          await this.notes.flush();
+        }
+        return result;
+      },
       dataPath,
       changed,
     });
@@ -930,12 +1000,14 @@ export class AppService {
       resourceCatalogs: this.resourceCatalogs,
       shareCreation: this.shareCreation,
       resourceDeletion: this.resourceDeletion,
+      shareBackfill: this.shareBackfill,
       smzdm: this.smzdm,
       jianshu: this.jianshu,
       wechat: this.wechat,
       distribution: this.distribution,
       zhihu: this.zhihu,
       pipix: this.pipix,
+      telegram: this.telegram,
       weiboStatistics: this.weiboStatistics,
       bitManagement: this.bitManagement,
       environments: this.environments,
@@ -993,17 +1065,20 @@ export class AppService {
         this.tiebaAutomation.start(!switching);
         this.tiebaInsights.start(!switching);
         this.music.start(!switching);
+        this.telegram.scheduler(!switching);
         this.switchingWorkspace = switching;
       },
       invoke: (method, raw) => this.invoke(method, raw),
     });
     this.tiebaAutocare.scheduler(true);
     this.music.start();
+    this.telegram.scheduler(true);
   }
   snapshot(resourceId?: string) {
     return {
       ...this.repo.snapshot((key) => this.secrets.has(key), this.dataPath, resourceId),
       tiebaDiscoveryTasks: this.tiebaResourceDiscovery.activeTasks(),
+      telegramTasks: this.telegram.activeTasks(),
     };
   }
   assertUpdateIdle(activeOperations = 0) {
@@ -1226,7 +1301,16 @@ export class AppService {
     }
   }
 
-  private assertNoActiveJobs(accountId: string, allowShareCreation = false) {
+  private assertNoActiveJobs(
+    accountId: string,
+    allowShareCreation = false,
+    allowShareBackfill = false,
+  ) {
+    if (!allowShareBackfill && this.shareBackfill?.busyAccount(accountId))
+      throw new AppError(
+        "ACTIVE_JOBS",
+        "此夸克账号正在补录分享，请先暂停并等待核对完成。",
+      );
     if (
       !allowShareCreation &&
       this.baiduDiscoveryQuestions?.busyAccount(accountId)
@@ -1255,7 +1339,12 @@ export class AppService {
         "此账号有正在执行的任务，请先停止等待并核对远端结果。",
       );
   }
-  async saveResource(input: ResourceInput, mode?: "local-draft") {
+  async saveResource(
+    input: ResourceInput,
+    mode?: "local-draft",
+    archiveTransfer?: ArchiveTransferAdmission,
+  ) {
+    input = { ...input, category: normalizeResourceCategory(input.category, input.title) };
     if (
       mode === "local-draft" &&
       (input.enqueue ||
@@ -1283,7 +1372,7 @@ export class AppService {
         "CROSS_PROVIDER_UNSUPPORTED",
         "来源与目标账号网盘类型不同，首版仅支持同网盘转存。",
       );
-    if (input.enqueue && !input.selectedFiles?.length)
+    if (input.enqueue && !archiveTransfer && !input.selectedFiles?.length)
       throw new AppError(
         "SELECTION_REQUIRED",
         "开始转存前，请读取并选择需要保存的文件。",
@@ -1299,19 +1388,36 @@ export class AppService {
     const editedResource = input.id
       ? this.repo.getResource(input.id)
       : undefined;
-    if (editedResource && (attachedCopy?.source?.url ?? editedResource.sourceUrl) !== source.url)
+    const replacingSource = !!editedResource &&
+      (attachedCopy?.source?.url ?? editedResource.sourceUrl) !== source.url;
+    const reopened = !input.isOwnResource && editedResource?.sourceKind === "share" &&
+      editedResource.copies.length === 1 && attachedCopy?.resourceId === resourceId &&
+      attachedCopy.reopenedTransfer;
+    if (replacingSource && !reopened)
       throw new AppError(
         "SOURCE_IMMUTABLE",
         "已有资源的来源链接不能直接更换，请新建资源。",
+      );
+    if (
+      !editedResource ||
+      input.enqueue ||
+      replacingSource ||
+      input.title !== editedResource.title ||
+      (input.isOwnResource && editedResource.sourceKind !== "owned")
+    )
+      assertResourceStudioAllowed(
+        [input.title, sharedTitleFromText(input.sourceText)],
+        input.selectedFiles,
       );
     const uniqueness = {
       resourceId,
       sourceUrl: source.url,
       title: input.title,
       provider: account.provider,
-      accountId: account.id,
+      accountId: reopened && attachedCopy ? attachedCopy.accountId : account.id,
       copyId: input.copyId,
       provisionalTitle: mode === "local-draft" && input.category === "",
+      changingProvider: !!reopened && editedResource?.provider !== source.provider,
     };
     assertResourceUnique(this.db, uniqueness);
     const previousImageIds = editedResource?.imageIds ?? [];
@@ -1331,21 +1437,11 @@ export class AppService {
         );
     if (changedImageIds && input.images === undefined)
       changedImageIds.push(...previousImageIds.slice(1));
-    if (source.code && !attachedCopy?.source)
-      await this.secrets.set(`source:${resourceId}`, source.code);
-    const resourceExists = !!existing || !!input.id;
-    const editedCopy = input.copyId
-      ? this.repo.getCopy(input.copyId)
+    const saveSourceCode = !attachedCopy?.source && (source.code || replacingSource)
+      ? await this.secrets.prepareSet(`source:${resourceId}`, source.code)
       : undefined;
-    if (
-      editedCopy &&
-      (editedCopy.resourceId !== resourceId ||
-        editedCopy.accountId !== account.id)
-    )
-      throw new AppError(
-        "COPY_MISMATCH",
-        "编辑资料时不能改绑已有账号，请打开原账号的资源记录编辑。",
-      );
+    const resourceExists = !!existing || !!input.id;
+    const editedCopy = attachedCopy;
     const completingDraft =
       !!input.title.trim() &&
       !!input.category.trim() &&
@@ -1359,8 +1455,17 @@ export class AppService {
         : undefined;
     const parentDirectory =
       draftParent ?? (input.directory || account.defaultDirectory);
-    const directory =
-      editedCopy && !draftParent
+    const changingAccount = !!reopened && editedCopy?.accountId !== account.id;
+    const previousParent = editedCopy && reopened
+      ? normalizedDirectory(editedCopy.directory.slice(0, editedCopy.directory.lastIndexOf("/")))
+      : "";
+    const newParent = reopened && input.directory !== editedCopy?.directory
+      ? normalizedDirectory(parentDirectory)
+      : previousParent;
+    const changingDestination = !!reopened && (changingAccount || previousParent !== newParent);
+    const directory = changingDestination
+      ? resourceTransferDirectory(newParent, input.title, id("retry"))
+      : editedCopy && !draftParent
         ? editedCopy.directory
         : input.isOwnResource
           ? normalizedDirectory(input.directory || "/")
@@ -1440,7 +1545,29 @@ export class AppService {
     let jobId: string | null = null;
     this.resourceDeletion.assertMutable(resourceId);
     this.db.transaction(() => {
+      if (archiveTransfer) {
+        archiveTransfer.beforeWrite();
+        if (this.account(account.id).uid !== archiveTransfer.expectedUid)
+          throw new AppError("ACCOUNT_UID_MISMATCH", "目标账号已变化，请核对网盘登录。");
+        if (existing)
+          throw duplicateResourceError(existing.title, account.provider);
+      }
       assertResourceUnique(this.db, uniqueness);
+      const current = editedResource && this.repo.getResource(resourceId);
+      if (current && current.sourceUrl !== editedResource?.sourceUrl)
+        throw new AppError("RESOURCE_CHANGED", "来源链接已在其他窗口修改，请重新打开资料。");
+      if (reopened && current && editedCopy) {
+        if (current.revision !== editedResource?.revision || current.copies.length !== 1 ||
+            !current.copies.find((copy) => copy.id === editedCopy.id)?.reopenedTransfer)
+          throw new AppError("RESOURCE_CHANGED", "原转存状态已变化，请重新打开资料。");
+        // The account may have been disabled while assets and the source code were prepared.
+        this.account(account.id);
+      }
+      if (
+        input.enqueue && priorCopy &&
+        this.repo.getCopy(priorCopy.id).status !== "draft"
+      )
+        throw new AppError("COPY_EXISTS", "该副本已创建转存任务，请查看原任务进度。");
       if (editedResource && changedImageIds &&
         JSON.stringify(this.repo.getResource(editedResource.id).imageIds) !== JSON.stringify(previousImageIds))
         throw new AppError("RESOURCE_IMAGE_CHANGED", "图片资源已在其他窗口更新，请重新打开资料后再保存。");
@@ -1468,6 +1595,12 @@ export class AppService {
           time,
           resourceId,
         );
+      if (replacingSource)
+        this.db.run(
+          "UPDATE resources SET source_url=?,source_key=?,provider=? WHERE id=?",
+          source.url, source.shareKey, source.provider, resourceId,
+        );
+      saveSourceCode?.();
       if ((!resourceExists || input.id) && changedImageIds !== undefined)
         this.db.run(
           "UPDATE resources SET cover_id=?,additional_image_ids=? WHERE id=?",
@@ -1499,7 +1632,17 @@ export class AppService {
           JSON.stringify(input.selectedFiles),
           copyId,
         );
-      if (draftParent)
+      if (changingDestination && editedCopy) {
+        if (changingAccount)
+          this.db.run(
+            "UPDATE jobs SET metadata=json_insert(metadata,'$.originalAccountId',?) WHERE copy_id=? AND stage='cancelled'",
+            editedCopy.accountId, copyId,
+          );
+        this.db.run(
+          "UPDATE copies SET account_id=?,directory=?,updated_at=? WHERE id=?",
+          account.id, directory, time, copyId,
+        );
+      } else if (draftParent)
         this.db.run(
           "UPDATE copies SET directory=? WHERE id=?",
           directory,
@@ -1521,14 +1664,18 @@ export class AppService {
       if (input.enqueue) {
         jobId = id("job");
         this.db.run(
-          "INSERT INTO jobs(id,copy_id,stage,created_at,updated_at) VALUES(?,?,?,?,?)",
+          "INSERT INTO jobs(id,copy_id,stage,created_at,updated_at,metadata) VALUES(?,?,?,?,?,?)",
           jobId,
           copyId,
           account.uid ? "queued" : "waiting_login",
           time,
           time,
+          archiveTransfer
+            ? JSON.stringify({ archiveOnly: true, expectedUid: archiveTransfer.expectedUid, createArchiveFolder: true })
+            : "{}",
         );
         this.db.run("UPDATE copies SET status=? WHERE id=?", "queued", copyId);
+        archiveTransfer?.enqueued({ resourceId, copyId, jobId });
       }
       if (input.id) {
         for (const copy of this.repo.getResource(resourceId).copies) {
@@ -1544,10 +1691,7 @@ export class AppService {
       await this.resourceLinks.afterResourceSaved(resourceId);
     if (input.id) await this.notes.flush();
     this.changed();
-    if (input.enqueue) {
-      await this.ports.closeAccountWindow(account.id);
-      void this.queue.pump();
-    }
+    if (input.enqueue) void this.queue.pump();
     return { resourceId, copyId, jobId };
   }
 
@@ -1610,6 +1754,7 @@ export class AppService {
       this.resourceLinks?.isBusy ||
       this.resourceLanding?.isBusy ||
       this.shareCreation?.isBusy ||
+      this.shareBackfill?.isBusy ||
       this.smzdm.isBusy ||
       this.jianshu.isBusy ||
       this.wechat.isBusy ||
@@ -1636,6 +1781,7 @@ export class AppService {
       this.zhihuParticipation?.isBusy ||
       this.intelligentOps?.isBusy ||
       this.pipix.isBusy ||
+      this.telegram.isBusy ||
       this.contentSupply?.isBusy ||
       this.csdn.isBusy ||
       this.zhidao.isBusy ||
@@ -2002,6 +2148,7 @@ export class AppService {
     this.wechat.close();
     this.distribution.close();
     this.pipix.close();
+    this.telegram.scheduler(false);
     this.contentSupply.close();
     this.zhihuParticipation.close();
     this.zhihu.close();
@@ -2011,6 +2158,7 @@ export class AppService {
     this.zhidaoPages.close();
     this.queue.stop();
     this.driveSync.close();
+    this.shareBackfill.close();
     this.accountBatches.close();
     this.environmentQueue.close();
     this.db.close();

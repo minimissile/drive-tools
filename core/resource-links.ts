@@ -4,7 +4,7 @@ import { z } from "zod";
 import { providerSchema } from "../shared/schemas";
 import { now } from "./database";
 import { AppError } from "./errors";
-import { resourceLinkNetworkError } from "./resource-link-errors";
+import { resourceLinkNetworkError, catalogServiceErrorMessage } from "./resource-link-errors";
 import { readLimited } from "./http";
 import { parseShare } from "./links";
 import { hasVerifiedShare } from "../shared/share-status";
@@ -445,7 +445,7 @@ export class ResourceLinks {
       return null;
     if (!response.ok) {
       const failure = z
-        .object({ error: z.object({ code: z.string() }) })
+        .object({ error: z.object({ code: z.string().regex(/^[A-Z][A-Z0-9_]{0,79}$/) }) })
         .safeParse(value);
       const rejectedBeforeWrite =
         (method === "PUT" || method === "DELETE") &&
@@ -470,7 +470,9 @@ export class ResourceLinks {
         PAGE_VERSION_CONFLICT: "资源或页面的云端版本已变化，请读取云端状态后再发布。",
         INVALID_PAGE: "落地页内容结构不符合服务要求，请重新生成或检查编辑内容。",
       } as Record<string,string>)[failure.data.error.code] : undefined;
-      const message = pageMessage ?? (
+      const catalogMessage = failure.success && path.startsWith("/api/catalogs/")
+        ? catalogServiceErrorMessage(failure.data.error.code) : undefined;
+      const message = catalogMessage ?? pageMessage ?? (
         response.status === 401 || response.status === 403
           ? "管理令牌未通过验证，请检查服务配置和本机保存的令牌。"
           : response.status === 409
@@ -486,6 +488,7 @@ export class ResourceLinks {
             : "RESOURCE_LINK_HTTP",
         message,
         method !== "GET" && !rejectedBeforeWrite,
+        { status: response.status, serviceCode: failure.success ? failure.data.error.code : "UNKNOWN", requestMethod: method },
       );
     }
     return value;

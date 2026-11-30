@@ -8,6 +8,10 @@ export function wechatRemoteImageReferer(url: URL) {
     : "https://mp.weixin.qq.com/";
 }
 
+export function isWechatImageFakeAddress(address: string) {
+  return isIP(address) === 4 && /^198\.(?:18|19)\./.test(address);
+}
+
 export function isPublicWechatImageAddress(address: string) {
   const text = address.toLowerCase();
   if (isIP(text) === 4) {
@@ -21,7 +25,7 @@ export function isPublicWechatImageAddress(address: string) {
       !(a === 172 && b >= 16 && b <= 31) &&
       !(a === 192 && b === 168) &&
       !(a === 100 && b >= 64 && b <= 127) &&
-      !(a === 198 && (b === 18 || b === 19))
+      !isWechatImageFakeAddress(text)
     );
   }
   return isIP(text) === 6 && /^[23][0-9a-f]{0,3}:/.test(text);

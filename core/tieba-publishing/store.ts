@@ -1,6 +1,7 @@
 import type { Database } from "../database";
 import type { EnvironmentStamp } from "../../shared/browser-environments";
 import type { TiebaPublishingDraft } from "../../shared/tieba-publishing";
+import type { TiebaTopicReceipt } from "../../shared/tieba-topics";
 export const tiebaPublishingIndexKey = "tieba-publishing:index:v1";
 const key = (id: string) => `tieba-publishing:draft:v1:${id}`;
 export interface TiebaPublishingRecord extends TiebaPublishingDraft {
@@ -8,6 +9,7 @@ export interface TiebaPublishingRecord extends TiebaPublishingDraft {
   payloadHash: string;
   lastMutationAt: string | null;
   keyboardRequestHash?: string;
+  repostImageUploads?: TiebaTopicReceipt["images"];
 }
 export class TiebaPublishingStore {
   constructor(private db: Database) {}

@@ -54,12 +54,18 @@ export async function fetchJson(
   timeout = 30_000,
   onResponse?: (text: string, status: number) => void,
   request: (url: string, init: RequestInit) => Promise<Response> = fetch,
+  decode?: (response: Response) => Promise<Record<string, any>> | undefined,
 ): Promise<Record<string, any>> {
   const response = await request(url, {
     ...init,
     signal: init.signal ?? AbortSignal.timeout(timeout),
     redirect: "error",
   });
+  const decoded = response.ok ? decode?.(response) : undefined;
+  if (decoded) {
+    onResponse?.("", response.status);
+    return decoded;
+  }
   const text = await readLimited(response);
   onResponse?.(text, response.status);
   let value: Record<string, any>;

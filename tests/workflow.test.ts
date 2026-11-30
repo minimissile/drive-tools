@@ -4,6 +4,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fixture } from "./helpers";
 import { Database } from "../core/database";
+import { abandonedTransferCheckpoint } from "../shared/transfer-recovery";
+import type { Account } from "../shared/types";
 test("明确请求重新建链时先复用有效本人分享，不重复转存或重复建链", async () => {
   const f = await fixture();
   try {
@@ -102,9 +104,145 @@ test("创建分享响应丢失后查本人记录，绝不重复建链", async ()
     await f.app.queue.execute(saved.jobId);
     assert.equal(f.app.repo.getJob(saved.jobId).checkpoint, "share_requested");
     assert.equal(f.app.repo.getJob(saved.jobId).stage, "needs_review");
+    assert.match(f.app.resourceDeletion.preview(saved.resourceId).blockers.join(" "), /建链结果仍待核对/);
+    await assert.rejects(
+      f.app.invoke("job.abandonTransfer", { id: saved.jobId, confirmed: true }),
+      { code: "TRANSFER_CANNOT_ABANDON" },
+    );
     await f.app.queue.execute(saved.jobId);
     assert.equal(f.app.repo.getCopy(saved.copyId).status, "ready");
     assert.equal(f.provider.shares, 1);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("转存应答丢失且目标为空时，只删本地记录会保留网盘并清理任务", async () => {
+  const f = await fixture();
+  try {
+    const saved = await f.add();
+    f.provider.failTransfer = true;
+    await f.app.queue.execute(saved.jobId);
+    f.provider.actual = [];
+    await f.app.queue.execute(saved.jobId);
+    assert.match(f.app.repo.getJob(saved.jobId).error!, /当前目录为空/);
+    const preview = f.app.resourceDeletion.preview(saved.resourceId);
+    assert.deepEqual(preview.blockers, []);
+    assert.equal(preview.discardableTransfers, 1);
+    await assert.rejects(f.app.invoke("resource.remove", {
+      token: preview.token, mode: "remote", confirmed: true,
+    }), /仍待核对/);
+    const result = await f.app.resourceDeletion.remove({
+      token: preview.token, mode: "local", confirmed: true,
+    });
+    assert.equal(result.state, "deleted");
+    assert.throws(() => f.app.repo.getJob(saved.jobId), /不存在/);
+    assert.throws(() => f.app.repo.getResource(saved.resourceId), /不存在/);
+    assert.equal(f.provider.transfers, 1);
+    assert.equal(f.provider.shares, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("放弃原转存后可更换同网盘来源，旧任务不可恢复，新转存使用独立目录", async () => {
+  const f = await fixture();
+  try {
+    const saved = await f.add(true, { extractionCode: "old1" });
+    const originalCopy = f.app.repo.getCopy(saved.copyId);
+    f.provider.failTransfer = true;
+    await f.app.queue.execute(saved.jobId);
+    const edit = { id: saved.resourceId, copyId: saved.copyId, sourceText: "https://pan.quark.cn/s/fixed123" };
+    await assert.rejects(f.add(false, edit), /来源链接不能直接更换/);
+    await f.app.invoke("job.abandonTransfer", { id: saved.jobId, confirmed: true });
+    const originalJob = f.app.repo.getJob(saved.jobId);
+    assert.equal(originalJob.checkpoint, abandonedTransferCheckpoint);
+    assert.ok(originalJob.logs.at(-1)?.message.includes(originalCopy.directory));
+    await assert.rejects(f.app.invoke("job.retry", { id: saved.jobId }), /已放弃/);
+    const draft = f.app.repo.getCopy(saved.copyId);
+    assert.equal(draft.status, "draft");
+    assert.equal(draft.folderId, null);
+    assert.notEqual(draft.directory, originalCopy.directory);
+    assert.deepEqual(f.app.repo.selectedFiles(saved.copyId), []);
+    const next = await f.add(true, { ...edit, title: "修正后的练习清单" });
+    assert.equal(next.resourceId, saved.resourceId);
+    assert.equal(f.app.repo.getResource(saved.resourceId).sourceUrl, edit.sourceText);
+    assert.equal(await f.app.secrets.get(`source:${saved.resourceId}`), null);
+    assert.equal(f.provider.transfers, 1);
+    f.provider.actual = [];
+    f.provider.failTransfer = false;
+    await f.app.queue.execute(next.jobId);
+    assert.equal(f.app.repo.getJob(next.jobId).stage, "completed");
+    assert.equal(f.provider.transfers, 2);
+    assert.equal(f.app.repo.getCopy(saved.copyId).directory, draft.directory);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("放弃待核对的转存后可改选同网盘账号及目录，历史任务仍归原账号", async () => {
+  const f = await fixture();
+  try {
+    const saved = await f.add(true, { extractionCode: "old1" });
+    const oldPath = f.app.repo.getCopy(saved.copyId).directory;
+    f.provider.failTransfer = true;
+    await f.app.queue.execute(saved.jobId);
+    const alternate = await f.app.invoke("account.add", {
+      provider: "quark", alias: "备用网盘",
+    }) as Account;
+    const destination = { id: saved.resourceId, copyId: saved.copyId, accountId: alternate.id, directory: "/备用资料" };
+    await assert.rejects(f.add(false, destination), { code: "COPY_MISMATCH" });
+    await f.app.invoke("job.abandonTransfer", { id: saved.jobId, confirmed: true });
+    assert.equal(f.app.repo.getCopy(saved.copyId).reopenedTransfer, true);
+    // Older builds did not retain the historical account when abandoning.
+    f.app.db.run("UPDATE jobs SET metadata='{}' WHERE id=?", saved.jobId);
+    await f.add(false, destination);
+    const draft = f.app.repo.getCopy(saved.copyId);
+    assert.equal(draft.accountId, alternate.id);
+    assert.match(draft.directory, /^\/备用资料\//);
+    assert.notEqual(draft.directory, oldPath);
+    assert.equal(draft.reopenedTransfer, true);
+    assert.equal(f.app.repo.getJob(saved.jobId).accountId, f.account.id);
+    assert.equal(await f.app.secrets.get(`source:${saved.resourceId}`), "old1");
+
+    f.provider.uid = "owner-alternate";
+    await f.app.invoke("account.check", { id: alternate.id });
+    const next = await f.add(true, destination);
+    assert.equal(next.copyId, saved.copyId);
+    assert.equal(f.app.repo.getJob(next.jobId).accountId, alternate.id);
+    assert.equal(f.app.repo.getCopy(saved.copyId).reopenedTransfer, undefined);
+    f.provider.actual = [];
+    f.provider.failTransfer = false;
+    await f.app.queue.execute(next.jobId);
+    assert.equal(f.app.repo.getJob(next.jobId).stage, "completed");
+    assert.equal(f.app.repo.getCopy(saved.copyId).ownerUid, f.provider.uid);
+    assert.equal(f.app.repo.getJob(saved.jobId).accountId, f.account.id);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("放弃转存后换网盘类型须更换匹配的来源，仍检查新网盘的同名资源", async () => {
+  const f = await fixture();
+  try {
+    const original = await f.add(true, { extractionCode: "old1" });
+    const baidu = await f.app.invoke("account.add", { provider: "baidu", alias: "本人百度" }) as Account;
+    await f.app.invoke("job.cancel", { id: original.jobId });
+    await f.app.invoke("job.abandonTransfer", { id: original.jobId, confirmed: true });
+    const change = { id: original.resourceId, copyId: original.copyId, accountId: baidu.id, directory: "/百度资料" };
+    await assert.rejects(f.add(false, change), { code: "CROSS_PROVIDER_UNSUPPORTED" });
+    await f.add(false, { accountId: baidu.id, sourceText: "https://pan.baidu.com/s/1other345" });
+    const sourceText = "https://pan.baidu.com/s/1fixed678";
+    await assert.rejects(f.add(false, { ...change, sourceText }), { code: "RESOURCE_PROVIDER_EXISTS" });
+    const result = await f.add(true, { ...change, sourceText, title: "改用百度的练习资料" });
+    const updated = f.app.repo.getResource(result.resourceId);
+    assert.equal(updated.provider, "baidu");
+    assert.equal(updated.sourceUrl, sourceText);
+    assert.equal(updated.copies.length, 1);
+    assert.equal(updated.copies[0].accountId, baidu.id);
+    assert.equal(f.app.repo.getJob(result.jobId).accountId, baidu.id);
+    assert.equal(f.app.repo.getJob(original.jobId).accountId, f.account.id);
+    assert.equal(await f.app.secrets.get(`source:${original.resourceId}`), null);
   } finally {
     await f.cleanup();
   }

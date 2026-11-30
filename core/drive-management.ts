@@ -166,7 +166,7 @@ export class DriveManagement {
       "此网盘尚未提供该文件管理能力，请使用官方窗口处理。",
     );
   }
-  private invalidate(accountId: string, path: string) {
+  private invalidate(accountId: string, paths: string[]) {
     // A folder share includes descendants; any overlapping path loses its old proof.
     const copies = this.db.all<{ id: string; directory: string }>(
       "SELECT id,directory FROM copies WHERE account_id=?",
@@ -174,14 +174,11 @@ export class DriveManagement {
     );
     this.db.transaction(() => {
       for (const copy of copies) {
-        if (
-          path !== "/" &&
-          copy.directory !== "/" &&
-          copy.directory !== path &&
-          !path.startsWith(copy.directory + "/") &&
-          !copy.directory.startsWith(path + "/")
-        )
-          continue;
+        const overlaps = paths.some((path) =>
+          path === "/" || copy.directory === "/" || copy.directory === path ||
+          path.startsWith(copy.directory + "/") || copy.directory.startsWith(path + "/"),
+        );
+        if (!overlaps) continue;
         this.db.run(
           "UPDATE copies SET verified_at=NULL,share_verified_at=NULL,share_version=share_version+1,error='本人网盘内容已变更，请重新核验资料与分享' WHERE id=?",
           copy.id,
@@ -231,7 +228,10 @@ export class DriveManagement {
         const { record, submit } = await prepare(a, p, directory);
         record.fingerprint = this.fingerprint(input);
         this.store(a.id, record);
-        this.invalidate(a.id, directory.path);
+        const paths = record.receipt.action === "delete"
+          ? record.expected.map((file) => `${directory.path.replace(/\/$/, "")}/${file.name}`)
+          : [directory.path];
+        this.invalidate(a.id, paths);
         let failure: unknown;
         let confirmed = false;
         try {

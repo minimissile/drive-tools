@@ -3,9 +3,11 @@ import { removeResourceDriveLinkCodes } from "./resource-drive-links";
 import { normalizedDirectory } from "./providers/provider";
 import type { Resource, ResourceCopy } from "../shared/types";
 
+export const copyShareRequestKey = (copyId: string) => `copy-share-request:${copyId}`;
+
 export function resourceTransferDirectory(parent: string, title: string, resourceId: string) {
   const name = title.replace(/[\\/:*?"<>|\x00-\x1f]/g, " ").trim().slice(0, 40);
-  return `${normalizedDirectory(parent)}/${name}__${resourceId.slice(-8)}`;
+  return `${normalizedDirectory(parent).replace(/\/$/, "")}/${name}__${resourceId.slice(-8)}`;
 }
 
 /** Local cleanup only. Callers validate references and own the surrounding transaction. */
@@ -82,6 +84,7 @@ export function removeResourceRecords(
     db.run("DELETE FROM note_exports WHERE copy_id=?", copy.id);
     db.run("DELETE FROM share_checks WHERE copy_id=?", copy.id);
     db.run("DELETE FROM jobs WHERE copy_id=?", copy.id);
+    db.run("DELETE FROM settings WHERE key=?", copyShareRequestKey(copy.id));
     db.run("DELETE FROM secrets WHERE key=?", `share:${copy.id}`);
     db.run(
       "DELETE FROM secrets WHERE key=?",

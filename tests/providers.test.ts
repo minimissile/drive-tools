@@ -28,6 +28,42 @@ test("网盘文件类型兼容数值和字符串标记，不将字符串0误判�
     );
   }
 });
+
+test("百度异步转存保留 task_id，使用分享专用查询并识别任务内错误", async () => {
+  let taskErrno = 0;
+  const provider = new BaiduProvider({
+    text: async () => 'locals.mset({"shareid":9988,"share_uk":777,"loginstate":1});',
+    json: async (_id, url, init) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname === "/api/gettemplatevariable")
+        return { errno: 0, result: { uk: 867, bdstoken: "token" } };
+      if (pathname === "/share/transfer") {
+        assert.equal(searchParams.has("sekey"), false, "公开分享使用自己的请求参数");
+        assert.equal(new URLSearchParams(String(init?.body)).get("fsidlist"), "[9223372036854775807]");
+        return { errno: 0, task_id: "3456789" };
+      }
+      if (pathname === "/share/taskquery") {
+        assert.equal(searchParams.get("taskid"), "3456789");
+        return { errno: 0, task_errno: taskErrno, status: "success" };
+      }
+      throw Error(`Unexpected path ${pathname}`);
+    },
+  });
+  const f = await fixture();
+  try {
+    const account = { ...f.account, provider: "baidu" as const, uid: "867" };
+    const result = await provider.transfer(account, parseShare("https://pan.baidu.com/s/1fixture"),
+      [{ ...file, id: "9223372036854775807" }], "/folder", "/folder");
+    assert.deepEqual(result, { taskId: "3456789" });
+    assert.equal(await provider.pollTransfer(account, result.taskId!), true);
+    taskErrno = -30;
+    await assert.rejects(provider.pollTransfer(account, result.taskId!), {
+      code: "REMOTE_TASK_FAILED", uncertain: true, message: /目标文件已存在/,
+    });
+  } finally {
+    await f.cleanup();
+  }
+});
 test("夸克实名限制明确交给本人处理，HTTP拒绝与业务拒绝均不重复建链", async () => {
   const f = await fixture();
   try {

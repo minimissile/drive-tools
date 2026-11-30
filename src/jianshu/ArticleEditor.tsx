@@ -30,7 +30,7 @@ import {
   type JianshuTemplate,
 } from "../../shared/jianshu";
 import type { WebsiteAccountView } from "../../shared/website-accounts";
-import { articleHtml } from "../../shared/article-markup";
+import { jianshuArticleHtml } from "../../shared/jianshu-markup";
 import { stageLabels, jianshuAccountLabel, localServiceError } from "./labels";
 import { AccountStatus } from "./AccountStatus";
 import "./article-editor.css";
@@ -386,7 +386,7 @@ export function ArticleEditor({
                 <div
                   className="jianshu-preview-body"
                   dangerouslySetInnerHTML={{
-                    __html: articleHtml(detail.delivery.text, () => false),
+                    __html: jianshuArticleHtml(detail.delivery.text),
                   }}
                   onClick={(event) => {
                     const link = (event.target as Element).closest?.("a[href]");
@@ -714,7 +714,17 @@ export function ArticleEditor({
                 <small className="muted">保存草稿后更新资料入口。</small>
               ) : detail.delivery.resourceUrl ? (
                 <>
-                  <strong>资料获取入口</strong>
+                  {detail.delivery.redirectUrl ? (
+                    <>
+                      <strong>直达链接</strong>
+                      <span>{detail.delivery.redirectUrl}</span>
+                    </>
+                  ) : editable ? (
+                    <small>
+                      当前使用网盘链接。固定入口同步后会同时加入直达链接。
+                    </small>
+                  ) : null}
+                  <strong>网盘链接</strong>
                   <span>{detail.delivery.resourceUrl}</span>
                 </>
               ) : (

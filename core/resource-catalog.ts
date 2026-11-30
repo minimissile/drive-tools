@@ -755,11 +755,101 @@ export class ResourceCatalogs {
   get(catalogId: string) {
     return this.read(() => this.detail(this.load(catalogId)));
   }
-  async save(raw: unknown) {
+  wechatSite(catalogId: string) {
+    const stored = this.repo.db.setting<StoredCatalog | null>(
+      catalogKey(catalogId),
+      null,
+    );
+    return { catalog: stored?.catalog, site: this.site?.state(catalogId) };
+  }
+  async publishForWechat(
+    catalogId: string,
+    definition?: { title: string; resourceIds: string[] },
+  ) {
+    const existing = this.wechatSite(catalogId);
+    if (existing.catalog?.archived)
+      throw new AppError("CATALOG_ARCHIVED", "请先在资源清单中恢复维护。");
+    if (existing.site?.pending === "withdraw")
+      throw new AppError(
+        "CATALOG_SITE_PENDING",
+        "请先在资源清单中核对待处理的撤下操作。",
+      );
+    if (existing.site?.pending === "publish") {
+      const state = await this.siteRead(catalogId, true);
+      if (state.pending || state.error)
+        throw new AppError(
+          "CATALOG_SITE_PENDING",
+          state.error || "资源清单发布结果待核对。",
+        );
+    }
+    let current = existing.catalog ? await this.get(catalogId) : undefined;
+    if (definition) {
+      const catalog = current?.catalog;
+      const existingEntries = catalog?.entries ?? [];
+      if (
+        !catalog ||
+        catalog.selectionMode !== "manual" ||
+        catalog.sort !== "manual" ||
+        JSON.stringify(existingEntries.map(({ resourceId }) => resourceId)) !==
+          JSON.stringify(definition.resourceIds)
+      ) {
+        const entriesById = new Map(
+          existingEntries.map((entry) => [entry.resourceId, entry]),
+        );
+        current = await this.save(
+          {
+            ...(catalog ?? {
+              title: definition.title,
+              category: "all",
+              includeSummary: false,
+              includeTags: false,
+            }),
+            id: catalog?.id,
+            expectedRevision: catalog?.revision,
+            sort: "manual",
+            selectionMode: "manual",
+            entries: definition.resourceIds.map(
+              (resourceId) => entriesById.get(resourceId) ?? { resourceId },
+            ),
+          },
+          catalogId,
+        );
+      }
+    }
+    if (!current)
+      throw new AppError("CATALOG_NOT_FOUND", "原资源清单已不存在。");
+    if (current.catalog.archived)
+      throw new AppError("CATALOG_ARCHIVED", "请先在资源清单中恢复维护。");
+    if (
+      !current.current.items.length ||
+      (definition && current.current.excluded.length)
+    )
+      throw new AppError(
+        "CATALOG_WECHAT_RESOURCES",
+        "有资源缺少可公开的本人分享，请完成核验后再发布清单。",
+      );
+    if (current.site.publication?.active && !current.site.needsUpdate) return;
+    const site = await this.sitePublish({
+      id: current.catalog.id,
+      expectedRevision: current.catalog.revision,
+      expectedHash: current.current.hash,
+    });
+    if (site.error || site.pending || !site.publication?.active)
+      throw new AppError(
+        "CATALOG_SITE_PENDING",
+        site.error || "资源清单发布结果待核对。",
+      );
+  }
+  async save(raw: unknown, newCatalogId?: string) {
     const input = catalogSaveSchema.parse(raw);
-    const catalogId = input.id ?? id("catalog");
+    const catalogId = input.id ?? newCatalogId ?? id("catalog");
     return this.exclusive(catalogId, async () => {
       const existing = input.id ? this.load(catalogId) : null;
+      if (!existing && newCatalogId && this.wechatSite(catalogId).catalog)
+        throw new AppError(
+          "CATALOG_CONFLICT",
+          "此清单已创建，请重新读取后再操作。",
+        );
       if (existing) {
         this.assertRevision(existing, input.expectedRevision);
         this.assertMutable(existing);

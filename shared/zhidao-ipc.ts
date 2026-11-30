@@ -34,7 +34,14 @@ export interface ZhidaoContract {
   "zhidao.account.check": Contract<{ id: string }, ZhidaoAccount>;
   "zhidao.account.remove": Contract<{ id: string; confirmed: true }, boolean>;
   "zhidao.settings": Contract<undefined, ZhidaoSettings>;
-  "zhidao.settings.save": Contract<ZhidaoSettings, ZhidaoSettings>;
+  "zhidao.settings.save": Contract<
+    Pick<ZhidaoSettings, "pansouUrl">,
+    ZhidaoSettings
+  >;
+  "zhidao.collection.saveHaisouApiKey": Contract<
+    { value: string },
+    ZhidaoSettings
+  >;
   "zhidao.collection.openSource": Contract<
     { source: CollectionWebSource },
     boolean
@@ -48,11 +55,17 @@ export interface ZhidaoContract {
     OperationDetail
   >;
   "zhidao.answer.logs": Contract<{ id: string; page?: number }, AnswerLogPage>;
-  "zhidao.answer.startMany": Contract<import("./zhidao").AutoAnswersStart, OperationRun[]>;
+  "zhidao.answer.startMany": Contract<
+    import("./zhidao").AutoAnswersStart,
+    OperationRun[]
+  >;
   "zhidao.answer.sessions": Contract<undefined, OperationRun[]>;
   "zhidao.start": Contract<RunStartInput, OperationRun>;
   "zhidao.pause": Contract<{ id: string }, OperationRun>;
-  "zhidao.resume": Contract<{ id: string; authorized: true }, OperationRun>;
+  "zhidao.resume": Contract<
+    { id: string; authorized: true; haisouApiConfirmed?: boolean },
+    OperationRun
+  >;
   "zhidao.publish.open": Contract<{ id: string }, boolean>;
   "zhidao.publish.sync": Contract<{ id: string }, OperationRun>;
   "zhidao.publish.preview": Contract<

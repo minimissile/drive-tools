@@ -8,8 +8,10 @@ import {
   queryTiebaAnalysisWithContext,
   queryTiebaAnalysisThread,
   readTiebaOldResource,
+  readTiebaRepostMaterials,
   readTiebaThreadSource,
 } from "../core/tieba/analysis";
+import { readTiebaRepostSource } from "../core/tieba-publishing/repost-source";
 import {
   encodeTiebaFields,
   tiebaFields,
@@ -28,6 +30,48 @@ async function requestPayload(init?: RequestInit) {
     tiebaFields(Buffer.from(await file.arrayBuffer())).bytes(1)!,
   );
 }
+
+test("转帖读取正文和最近 20 条评论，包含其他用户和楼中楼，按来源保留提取码", async () => {
+  const baidu = "https://pan.baidu.com/s/1RepostFixture";
+  const quark = "https://pan.quark.cn/s/repostfixture";
+  const nested = "https://pan.baidu.com/s/1Nested";
+  const image = "https://tiebapic.baidu.com/forum/pic/item/material.jpg";
+  const outbound = `https://tieba.baidu.com/mo/q/checkurl?url=${encodeURIComponent(baidu)}`;
+  const header = encode([[1, BigInt(tid)], [4, 2n], [56, BigInt(uid)]]);
+  const send = async (_url: unknown, init?: RequestInit) => {
+    if ((await requestPayload(init)).integer(13) === 21n)
+      return response(encode([
+        [8, header],
+        [6, encode([[3, 2n], [4, 1n], [6, BigInt(uid)], [5, encode([[2, Buffer.from("https://pan.baidu.com/s/1OutsideWindow")]])]])],
+        [6, encode([[3, 3n], [4, 100n], [6, 222n], [5, encode([[2, Buffer.from(`${quark} 提取码 q222`)]])]])],
+        ...Array.from({ length: 20 }, (_, index) => [6, encode([
+          [3, BigInt(index + 4)], [4, BigInt(index + 2)], [5, encode([[2, Buffer.from("评论")]])],
+          ...(index === 0 ? [[15, encode([[2, encode([[3, 200n], [2, encode([[3, Buffer.from(nested)]])]])]])]] as const : []),
+        ])] as const),
+      ]));
+    return response(encode([
+      [8, header],
+      [6, encode([
+        [3, 1n],
+        [5, encode([[2, Buffer.from("正文说明。\n")]])],
+        [5, encode([[1, 1n], [2, Buffer.from("网页链接")], [3, Buffer.from(outbound)]])],
+        [5, encode([[2, Buffer.from(" 提取码：b111")]])],
+        [5, encode([[1, 3n], [25, Buffer.from(image.replace("https:", "http:"))]])],
+      ])],
+    ]));
+  };
+  const result = await readTiebaRepostSource(tid, (id) => readTiebaRepostMaterials(id, send));
+  assert.deepEqual(result.links.map(({ url, code, location }) => [url, code, location]), [
+    [baidu, "b111", "正文"],
+    [nested, "", "评论"],
+    [quark, "q222", "评论"],
+  ]);
+  assert.equal(result.repliesRead, true);
+  assert.equal(result.repliesCount, 20);
+  assert.deepEqual(result.images, [image]);
+  assert.match(result.body, /正文说明/);
+  assert.doesNotMatch(result.body, /提取码|b111/);
+});
 
 test("老帖扫描接受贴吧标记仍有下一页的空页", async () => {
   const send = async () => response(encode([
@@ -59,6 +103,7 @@ test("贴吧资源扫描在近期和历史两种模式都识别列表摘要里�
 test("老帖资源检查从正文、回复和楼中楼区分链接与关键词", async () => {
   const text = (value: string) => encode([[2, Buffer.from(value)]]);
   const link = (value: string) => encode([[3, Buffer.from(value)]]);
+  const wrap = (value: string) => `https://tieba.baidu.com/mo/q/checkurl?url=${encodeURIComponent(value)}`;
   const result = await readTiebaOldResource(tid, async (_, init) => {
     const request = await requestPayload(init);
     assert.equal(request.integer(13), 21n);
@@ -66,12 +111,12 @@ test("老帖资源检查从正文、回复和楼中楼区分链接与关键词",
     assert.equal(request.integer(8), 1n);
     return response(encode([
       [8, encode([[1, BigInt(tid)], [3, Buffer.from("求资源链接")]])],
-      [6, encode([[3, 1n], [5, text("百度 网盘")], [5, link("https://pan.baidu.com/s/1demo")]])],
+      [6, encode([[3, 1n], [5, text("百度 网盘")], [5, link(wrap("https://pan.baidu.com/s/1demo"))]])],
       [6, encode([
         [3, 2n],
         [4, 1n],
         [5, link("https://example.org/s/unrelated")],
-        [15, encode([[2, encode([[2, text("夸克")], [2, link("https://pan.quark.cn/s/demo")], [3, 30n]])]])],
+        [15, encode([[2, encode([[2, text("夸克")], [2, link(wrap("https://pan.quark.cn/s/demo"))], [3, 30n]])]])],
       ])],
       ...Array.from({ length: 19 }, (_, index) => [6, encode([
         [3, BigInt(index + 3)], [4, BigInt(index + 2)], [5, text("谢谢分享")],

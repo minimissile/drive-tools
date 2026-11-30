@@ -4,6 +4,48 @@ import { fixture } from "./helpers";
 import { providerIds } from "../shared/providers";
 import type { Account, ResourcePage } from "../shared/types";
 import { readLibraryView, saveLibraryView } from "../src/library/view-state";
+import { migrateResourceCategories } from "../core/resource-category-migration";
+import { defaultResourceCategories } from "../shared/resource-categories";
+
+test("合并旧资源分类及自定义选项，保留不明测试条目待分类", async () => {
+  const f = await fixture();
+  try {
+    const examples = [
+      { previous: "影视资源", title: "独立制作的电影", category: "影视" },
+      { previous: "学习资料", title: "法语阅读练习", category: "学习与考试" },
+      { previous: "测试", title: "两人趣味问卷", category: "游戏与互动" },
+      { previous: "测试", title: "内容待核对的记录", category: "待分类" },
+      { previous: "未分类", title: "已登记的古籍资料", category: "待分类" },
+    ];
+    for (const [index, entry] of examples.entries()) {
+      const resource = await f.add(false, {
+        title: entry.title,
+        sourceText: `https://pan.quark.cn/s/old-category-${index}`,
+      });
+      f.app.db.run("UPDATE resources SET category=? WHERE id=?", entry.previous, resource.resourceId);
+    }
+    f.app.db.setSetting("intake:categories", ["影视资源", "影视", "内部资料"]);
+    for (let i = 0; i < 2; i++)
+      f.app.db.transaction(() => migrateResourceCategories(f.app.db.db));
+    const migrated = f.app.db.all<{ title: string; category: string }>(
+      "SELECT title,category FROM resources ORDER BY rowid",
+    );
+    assert.deepEqual(
+      migrated.map(({ title, category }) => ({ title, category })),
+      examples.map(({ title, category }) => ({ title, category })),
+    );
+    const options = f.app.repo.resourceCategories();
+    assert.deepEqual(options.filter((category) => category !== "内部资料"), defaultResourceCategories);
+    assert.equal(options.at(-1), "待分类");
+    assert.ok(options.includes("内部资料"));
+    const [film] = f.app.repo.resourcePage({
+      query: "", category: "影视资源", accountId: "all", page: 1, pageSize: 25,
+    }).items;
+    assert.equal(film.title, examples[0].title);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test("网盘筛选作用于全库分页与计数，并可组合分类、账号和搜索", async () => {
   const f = await fixture();

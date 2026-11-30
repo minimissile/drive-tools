@@ -5,7 +5,9 @@ const slugPattern = /^[A-Za-z0-9_-]{8,32}$/;
 const operationPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const controls = /[\u0000-\u001f\u007f]/;
-const hosts: Readonly<Record<string, Provider>> = {
+/** Catalogs can link CMCC shares without extending the fixed-link database enum. */
+export type ShareProvider = Provider | "cmcc";
+const hosts: Readonly<Record<string, ShareProvider>> = {
   "pan.quark.cn": "quark",
   "pan.baidu.com": "baidu",
   "yun.baidu.com": "baidu",
@@ -16,6 +18,7 @@ const hosts: Readonly<Record<string, Provider>> = {
   "guangyapan.com": "guangya",
   "www.guangyapan.com": "guangya",
   "mypikpak.com": "pikpak",
+  "yun.139.com": "cmcc",
 };
 
 function invalid(message: string): never {
@@ -33,7 +36,7 @@ export function validSlug(value: string): boolean {
 /** Accept only a single official share URL, never an arbitrary redirect target. */
 export function shareTarget(
   value: string,
-  provider: Provider,
+  provider: ShareProvider,
   code: string,
   origin: string,
 ): URL {
@@ -51,7 +54,7 @@ export function shareTarget(
     url.username ||
     url.password ||
     url.port ||
-    url.hash ||
+    (provider !== "cmcc" && url.hash) ||
     url.origin === origin ||
     hosts[url.hostname] !== provider ||
     value.includes("\\")
@@ -60,17 +63,33 @@ export function shareTarget(
       "目标必须是所选网盘的官方 HTTPS 分享链接，不能包含凭据、端口或片段。",
     );
   }
+  const cmccShare =
+    provider === "cmcc"
+      ? /^#\/w\/i\/[A-Za-z0-9_-]{1,256}\/?(?:\?([^#]*))?$/.exec(url.hash)
+      : null;
+  if (provider === "cmcc" && (url.pathname !== "/shareweb/" || !cmccShare))
+    return invalid("移动云盘仅支持官方 shareweb 分享页面地址。");
   const baiduInit = provider === "baidu" && url.pathname === "/share/init";
-  if (!/^\/s\/[A-Za-z0-9_-]{1,256}\/?$/.test(url.pathname) && !baiduInit) {
+  if (
+    provider !== "cmcc" &&
+    !/^\/s\/[A-Za-z0-9_-]{1,256}\/?$/.test(url.pathname) &&
+    !baiduInit
+  ) {
     return invalid("仅支持网盘的分享页面地址。");
   }
   const allowed = baiduInit
     ? ["surl", "pwd"]
-    : provider === "guangya"
-      ? ["code", "pwd"]
-      : ["pwd"];
+    : provider === "cmcc"
+      ? ["pwd", "password"]
+      : provider === "guangya"
+        ? ["code", "pwd"]
+        : ["pwd"];
   const seen = new Set<string>();
-  for (const [key, item] of url.searchParams) {
+  const params = [
+    ...url.searchParams,
+    ...new URLSearchParams(cmccShare?.[1] ?? ""),
+  ];
+  for (const [key, item] of params) {
     if (
       !allowed.includes(key) ||
       seen.has(key) ||
@@ -88,9 +107,10 @@ export function shareTarget(
     return invalid("百度分享链接缺少有效的分享 ID。");
   }
   const embeddedCodes = [
-    url.searchParams.get("pwd"),
-    url.searchParams.get("code"),
-  ].filter((item) => item !== null);
+    ...params
+      .filter(([key]) => ["pwd", "code", "password"].includes(key))
+      .map(([, value]) => value),
+  ];
   if (embeddedCodes.length > 1 || embeddedCodes.some((item) => item !== code)) {
     return invalid("链接中的提取码与单独填写的提取码不一致。");
   }

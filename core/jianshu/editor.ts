@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import type { ContentImage } from "../../shared/content-sources";
 import {
+  jianshuOfficialArticle,
+  jianshuRichFormat,
+} from "../../shared/jianshu-markup";
+import {
   jianshuDraftUrl,
   type JianshuFillCheckpoint,
   type JianshuPayload,
@@ -85,6 +89,8 @@ type Observation = {
   title: string;
   text: string;
   expectedText: string;
+  formatSignature?: string;
+  expectedFormatSignature?: string;
   images: { url: string; name: string; loaded: boolean }[];
   saved: boolean;
   uploadOpen: boolean;
@@ -93,6 +99,8 @@ const normalized = (text: string) =>
   text.normalize("NFKC").replace(/[\s\u200b-\u200d\ufeff]+/g, "");
 const hash = (text: string) =>
   createHash("sha256").update(normalized(text)).digest("hex");
+const formatHash = (signature: string) =>
+  createHash("sha256").update(signature).digest("hex");
 const imageKey = (raw: string) => {
   try {
     const url = new URL(raw);
@@ -155,8 +163,35 @@ export async function fillJianshuEditor(
   );
   const invoke = <T>(input: Parameters<typeof jianshuEditorPage>[0]) =>
     driver.evaluate<T>(jianshuEditorScript(input));
-  const read = () =>
-    invoke<Observation>({ action: "read", html: payload.html });
+  const checkFormat =
+    payload.format === jianshuRichFormat ||
+    !!payload.fillCheckpoint?.formatHash;
+  const official =
+    payload.format === jianshuRichFormat
+      ? jianshuOfficialArticle(payload.text, payload)
+      : { html: payload.html, plainText: undefined };
+  const read = async () => {
+    const value = await invoke<Observation>({
+      action: "read",
+      html: official.html,
+      checkFormat,
+    });
+    if (
+      checkFormat &&
+      (typeof value.formatSignature !== "string" ||
+        typeof value.expectedFormatSignature !== "string")
+    )
+      throw new AppError(
+        "JIANSHU_EDITOR_FORMAT",
+        "未能读取简书编辑器的排版。请检查原草稿后继续。",
+        true,
+      );
+    return value;
+  };
+  const matchesFormat = (value: Observation) =>
+    !checkFormat ||
+    (value.formatSignature !== undefined &&
+      value.formatSignature === value.expectedFormatSignature);
   const wait = async (
     predicate: (value: Observation) => boolean,
     message: string,
@@ -217,6 +252,7 @@ export async function fillJianshuEditor(
         value.ready &&
         value.unpublished &&
         !value.text &&
+        (!checkFormat || value.formatSignature === "[]") &&
         value.images.length === 0,
       "简书新草稿尚未就绪或已出现内容，已保留准确地址，请检查官网后继续。",
     );
@@ -237,6 +273,11 @@ export async function fillJianshuEditor(
   assertDraft(observation);
   const baselineTitleHash = checkpoint?.titleHash ?? hash(observation.title);
   const baselineTextHash = checkpoint?.textHash ?? hash(observation.text);
+  const currentFormatHash =
+    observation.formatSignature === undefined
+      ? undefined
+      : formatHash(observation.formatSignature);
+  const baselineFormatHash = checkpoint?.formatHash ?? currentFormatHash;
   const refs = [...(checkpoint?.uploadedImageRefs ?? [])];
   const wantedHashes = new Set(files.map(({ image }) => image.sha256));
   const knownImage = (image: Observation["images"][number]) =>
@@ -294,6 +335,7 @@ export async function fillJianshuEditor(
   const titleMatches =
     normalized(observation.title) === normalized(payload.title);
   const textMatches = observation.text === observation.expectedText;
+  const bodyMatches = textMatches && matchesFormat(observation);
   const titleSafe =
     titleMatches ||
     (checkpoint?.titleHash &&
@@ -301,11 +343,12 @@ export async function fillJianshuEditor(
     (!checkpoint?.titleHash &&
       !observation.text &&
       /^\d{4}-\d{2}-\d{2}$/.test(observation.title));
-  const textSafe =
-    textMatches ||
-    (!checkpoint?.textHash && !observation.text) ||
-    (checkpoint?.textHash && hash(observation.text) === checkpoint.textHash);
-  if (!titleSafe || !textSafe)
+  const priorBodyMatches = checkpoint?.textHash
+    ? hash(observation.text) === checkpoint.textHash &&
+      (!checkpoint.formatHash || currentFormatHash === checkpoint.formatHash)
+    : !observation.text &&
+      (!checkFormat || observation.formatSignature === "[]");
+  if (!titleSafe || (!bodyMatches && !priorBodyMatches))
     throw new AppError(
       "JIANSHU_REMOTE_EDITED",
       "官网草稿已被手动修改，已停止自动覆盖。请先保留官网修改，或新建本地文章后填写。",
@@ -319,6 +362,14 @@ export async function fillJianshuEditor(
       pendingImageSha256,
       titleHash: filled ? hash(value.title) : baselineTitleHash,
       textHash: filled ? hash(value.text) : baselineTextHash,
+      ...(baselineFormatHash === undefined
+        ? {}
+        : {
+            formatHash:
+              filled && value.formatSignature !== undefined
+                ? formatHash(value.formatSignature)
+                : baselineFormatHash,
+          }),
       uploadedImageRefs: refs.filter(
         (ref) =>
           wantedHashes.has(ref.sha256) &&
@@ -351,12 +402,13 @@ export async function fillJianshuEditor(
   });
   const requiresWrite =
     !titleMatches ||
-    !textMatches ||
+    !bodyMatches ||
     observation.images.length !== existing.length;
   const guard = (value: Observation) => ({
     expectedEditorUrl: editorUrl,
     expectedTitle: value.title,
     expectedText: value.text,
+    expectedFormatSignature: checkFormat ? value.formatSignature : undefined,
     expectedImages: value.images.map(({ url, name }) => ({ url, name })),
   });
   const verifySaved = async (
@@ -371,6 +423,7 @@ export async function fillJianshuEditor(
           action: "verify",
           title,
           html,
+          checkFormat,
           expectedRemoteImages: imageUrls,
           ...guard(value),
         })) === true
@@ -408,14 +461,16 @@ export async function fillJianshuEditor(
     await invoke({
       action: "write",
       title: payload.title,
-      html: payload.html + imageHtml,
+      html: official.html + imageHtml,
+      plainText: official.plainText,
       ...guard(observation),
     });
     observation = await wait(
       (value) =>
         normalized(value.title) === normalized(payload.title) &&
-        value.text === value.expectedText,
-      "简书尚未接受完整标题和正文，请检查原草稿后继续。",
+        value.text === value.expectedText &&
+        matchesFormat(value),
+      "简书尚未接受完整标题、正文或排版，请检查原草稿后继续。",
     );
   }
   await persist(observation, false);
@@ -489,6 +544,7 @@ export async function fillJianshuEditor(
     value.images.length === files.length &&
     normalized(value.title) === normalized(payload.title) &&
     value.text === value.expectedText &&
+    matchesFormat(value) &&
     files.every(({ image }) =>
       refs.some(
         (ref) =>
@@ -511,7 +567,7 @@ export async function fillJianshuEditor(
       files.map(
         ({ image }) => refs.find((ref) => ref.sha256 === image.sha256)!.url,
       ),
-      payload.html,
+      official.html,
     );
     if (verified) break;
     if (attempt === 0 && changed)
@@ -521,7 +577,7 @@ export async function fillJianshuEditor(
   if (!verified)
     throw new AppError(
       "JIANSHU_SAVE_UNCERTAIN",
-      "标题正文已填写，但官网保存结果尚未核实；原稿地址与上传记录已保留，请检查后继续。",
+      "标题正文已填写，但官网保存结果尚未核实。原稿地址与上传记录已保留，请检查排版后继续。",
       true,
     );
   observation = await read();

@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "../core/database";
+import { AppError } from "../core/errors";
 import { Repository } from "../core/repository";
 import { SearchOperations } from "../core/search";
 import type { Operations } from "../core/operations";
@@ -14,6 +15,8 @@ import { BrowserEnvironments } from "../core/browser-environments";
 import { BrowserEnvironmentQueue } from "../core/browser-environment-queue";
 import { TiebaAutocareStore } from "../core/tieba-autocare/store";
 import { TiebaPublishing } from "../core/tieba-publishing/service";
+import { saveTiebaRepostImages } from "../core/tieba-publishing/repost-images";
+import { readResourceCover } from "../core/cover-assets";
 import { checkResourcePost } from "../core/tieba-publishing/policy";
 import {
   stopTiebaPublishingForBackup,
@@ -23,15 +26,183 @@ import type { TiebaPublishingRecord } from "../core/tieba-publishing/store";
 import { fixture as applicationFixture } from "./helpers";
 import { queryMethods } from "../shared/ipc";
 import {
+  tiebaRepostSaveSchema,
   tiebaPublishingSaveSchema,
   tiebaPublishingSubmitSchema,
   tiebaKeyboardSkinDraftSchema,
+  type TiebaPublishingSnapshot,
 } from "../shared/tieba-publishing";
 import type { AppPorts } from "../core/ports";
 import type { TiebaTopicPayload } from "../core/tieba/topic-types";
 import type { TiebaTopicReceipt } from "../shared/tieba-topics";
+import { tiebaThreadUrl } from "../core/tieba/participation-page";
 
-async function fixture() {
+test("身份重新核实后，转帖可用已关注的身份暂停目标，保留养号暂停", async () => {
+  const f = await fixture();
+  try {
+    const target = f.targets.targets()[0];
+    const verify = f.ports.websiteSessions!.verify!;
+    const blocked = {
+      ...target,
+      followed: true,
+      paused: true,
+      pauseCode: "TIEBA_IDENTITY_FAILED",
+      pauseReason: "贴吧身份检查未完成",
+    };
+    f.targets.saveTarget(blocked);
+    f.ports.websiteSessions!.verify = async () => ({
+      hasSession: false,
+      uid: null,
+      windowOpen: false,
+      error: "身份尚未核实",
+      unverified: true,
+    });
+    await assert.rejects(f.accounts.verify(f.account.id), /身份尚未核实/);
+    const input = tiebaRepostSaveSchema.parse({ ...f.input(), threadId: "900" });
+    assert.deepEqual(f.service.snapshot().repostTargetIds, []);
+    await assert.rejects(f.service.saveRepost(input), /贴吧身份检查未完成/);
+
+    f.ports.websiteSessions!.verify = verify;
+    await f.accounts.verify(f.account.id);
+    const saved = await f.service.saveRepost(input);
+    assert.deepEqual(saved.repostTargetIds, [target.id]);
+    assert.equal(saved.drafts[0].status, "ready");
+    assert.equal(f.targets.target(target.id)?.paused, true);
+    await assert.rejects(f.service.save(f.input()), /贴吧身份检查未完成/);
+
+    f.targets.saveTarget({ ...blocked, pauseCode: "TIEBA_MANUAL_PAUSE" });
+    assert.deepEqual(f.service.snapshot().repostTargetIds, []);
+    f.targets.saveTarget({ ...blocked, followed: false });
+    assert.deepEqual(f.service.snapshot().repostTargetIds, []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("评论挂载先核实首帖，再在原账号填稿，核实本人评论后才完成", async () => {
+  const f = await fixture();
+  try {
+    const browser = f.ports.tiebaTopics!;
+    browser.prepareRepost = async (account, uid, topic, checkpoint) => {
+      assert.equal(account.id, f.account.id);
+      assert.equal(uid, "111");
+      assert.doesNotMatch(topic.body, /https?:\/\//);
+      await checkpoint();
+    };
+    browser.openRepost = async () => assert.fail("主题核实后不应再次打开主题编辑器");
+    let commentOpened = false;
+    let authorUid = "999";
+    browser.prepareRepostComment = async (account, uid, comment) => {
+      assert.equal(account.id, f.account.id);
+      assert.equal(uid, "111");
+      assert.equal(comment.threadId, "1000");
+      assert.equal(comment.body, "https://pan.baidu.com/s/1Owned\n提取码：a1b2");
+      commentOpened = true;
+    };
+    browser.reconcileRepostComment = async (_account, _uid, comment) => ({
+      status: "verified",
+      threadId: comment.threadId,
+      postId: "10002",
+      url: tiebaThreadUrl(comment.threadId, "10002"),
+      authorUid,
+      body: comment.body,
+      checkedAt: "2026-11-07T02:00:00Z",
+      message: "",
+    });
+    const original = f.input();
+    const input = tiebaRepostSaveSchema.parse({
+      ...original,
+      threadId: "900",
+      body: original.body.split("\n网盘链接：")[0] + "使用前可先浏览目录，并选择与学习进度匹配的练习。",
+      linkPlacement: "comment",
+    });
+    let snapshot: TiebaPublishingSnapshot = await f.service.saveRepost(input);
+    const id = snapshot.savedDraftId!;
+    assert.equal(snapshot.repostCommentSupported, true);
+    const draft = () => snapshot.drafts.find((item) => item.id === id)!;
+    assert.equal(draft().status, "ready");
+    snapshot = await f.service.submit({ id, version: draft().version, confirmed: true });
+    snapshot = await f.service.reconcile({ id });
+    assert.equal(draft().receipt?.status, "verified");
+    assert.equal(draft().status, "uncertain");
+    await f.service.openRepost({ id });
+    assert.equal(commentOpened, true);
+    snapshot = await f.service.reconcile({ id });
+    assert.equal(draft().status, "uncertain");
+    authorUid = "111";
+    snapshot = await f.service.reconcile({ id });
+    assert.equal(draft().status, "verified");
+    assert.equal(draft().commentReceipt?.postId, "10002");
+    assert.equal(f.publishes, 0);
+    assert.equal(f.reconciles, 1);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("转帖草稿保存配图，读取失败保留草稿，核对时使用官网上传证据", async () => {
+  const f = await fixture();
+  try {
+    const imageUrl = "https://tiebapic.baidu.com/forum/pic/item/source.jpg";
+    const uploadedUrl = "https://tiebapic.baidu.com/forum/pic/item/uploaded.png";
+    const bytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL0sAAAAASUVORK5CYII=",
+      "base64",
+    );
+    let failed = true;
+    let preparations = 0;
+    f.ports.readWechatRemoteImage = async (url) => {
+      assert.equal(url, imageUrl);
+      if (failed) throw new Error("原图暂不可用");
+      return { bytes };
+    };
+    const browser = f.ports.tiebaTopics!;
+    browser.prepareRepost = async (_account, _uid, payload, checkpoint) => {
+      preparations++;
+      assert.equal(payload.images.length, 1);
+      assert.deepEqual(payload.images[0].bytes, bytes);
+      await checkpoint([{ sha256: payload.images[0].sha256, url: uploadedUrl }]);
+    };
+    browser.reconcileRepost = async (_account, uid, payload, at) => ({
+      status: "verified",
+      forumId: payload.forumId,
+      threadId: "1000",
+      postId: "10001",
+      url: tiebaThreadUrl("1000", "10001"),
+      authorUid: uid,
+      title: payload.title,
+      body: payload.body,
+      images: payload.images,
+      checkedAt: at,
+      message: "模拟回执",
+    });
+    const input = tiebaRepostSaveSchema.parse({
+      ...f.input(), threadId: "900", imageUrls: [imageUrl],
+    });
+    const saved = await f.service.saveRepost(input);
+    const draftId = saved.savedDraftId!;
+    const submit = (version: number) => f.service.submit({ id: draftId, version, confirmed: true });
+    assert.deepEqual(saved.drafts[0].repostImageUrls, [imageUrl]);
+    const unavailable = await submit(saved.drafts[0].version);
+    assert.equal(unavailable.drafts[0].submittedAt, null);
+    assert.match(unavailable.drafts[0].message, /原图暂不可用/);
+    assert.equal(preparations, 0);
+    failed = false;
+    const retry = await f.service.saveRepost({ ...input, version: unavailable.drafts[0].version });
+    await submit(retry.drafts[0].version);
+    const reconciled = await f.service.reconcile({ id: draftId });
+    assert.equal(reconciled.drafts[0].status, "verified");
+    assert.equal(reconciled.drafts[0].receipt?.images[0]?.url, uploadedUrl);
+    assert.equal(preparations, 1);
+    assert.equal(f.publishes, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+async function fixture(
+  repostTransfer?: ConstructorParameters<typeof TiebaPublishing>[0]["repostTransfer"],
+) {
   const dir = await mkdtemp(join(tmpdir(), "panxu-resource-post-")),
     db = new Database(join(dir, "data.db"));
   const repo = new Repository(db),
@@ -181,6 +352,7 @@ async function fixture() {
     queue,
     ports,
     secrets,
+    repostTransfer,
     dataPath: dir,
     changed: () => {},
     clock: () => time,
@@ -211,6 +383,7 @@ async function fixture() {
     ports,
     input,
     prepare,
+    dataPath: dir,
     get service() {
       return service;
     },
@@ -266,6 +439,52 @@ const submit = (id: string, version: number) => ({
   id,
   version,
   confirmed: true as const,
+});
+
+test("原帖图片入库追加到已有封面之后，下载失败可重试并限制为三张", async () => {
+  const f = await fixture();
+  const base = "https://tiebapic.baidu.com/forum/pic/item/";
+  const original = "a".repeat(64);
+  const downloaded: string[] = [];
+  let unavailable = true;
+  const ports = {
+    async readWechatRemoteImage(url: string) {
+      downloaded.push(url);
+      if (url.endsWith("second.jpg") && unavailable) throw Error("图片读取失败");
+      return { bytes: Buffer.from([url.endsWith("first.jpg") ? 1 : 2]) };
+    },
+    async normalizeCover(bytes: Buffer) {
+      const webp = Buffer.alloc(22);
+      webp.write("RIFF", 0);
+      webp.writeUInt32LE(14, 4);
+      webp.write("WEBPVP8 ", 8);
+      webp[20] = bytes[0];
+      return webp;
+    },
+  };
+  const deps = { db: f.db, repo: f.repo, dataPath: f.dataPath, ports, assertMutable() {} };
+  try {
+    f.db.run("UPDATE resources SET cover_id=? WHERE id='resource_test'", original);
+    await assert.rejects(saveTiebaRepostImages("resource_test", ["https://example.com/a.jpg"], deps), /贴吧图片/);
+    assert.deepEqual(downloaded, []);
+    const urls = [`${base}first.jpg`, `${base}second.jpg`];
+    const first = await saveTiebaRepostImages("resource_test", urls, deps);
+    assert.equal(first.added, 1);
+    assert.equal(first.total, 2);
+    assert.equal(first.failures.length, 1);
+    const saved = f.repo.getResource("resource_test");
+    assert.equal(saved.coverId, original);
+    assert.equal((await readResourceCover(f.dataPath, saved.imageIds![1])).extension, "webp");
+    unavailable = false;
+    const retry = await saveTiebaRepostImages("resource_test", urls, deps);
+    assert.deepEqual(retry, { added: 1, total: 3, skippedForLimit: 0, failures: [] });
+    assert.deepEqual(f.repo.getResource("resource_test").imageIds?.slice(0, 2), saved.imageIds);
+    const count = downloaded.length;
+    assert.equal((await saveTiebaRepostImages("resource_test", [`${base}extra.jpg`], deps)).skippedForLimit, 1);
+    assert.equal(downloaded.length, count);
+  } finally {
+    await f.cleanup();
+  }
 });
 
 test("键盘皮肤交接只为所选贴吧账号和目标生成一份本人分享草稿", async () => {
@@ -872,6 +1091,94 @@ test("资源发帖IPC按只读与明确提交分类，快照无远端调用且�
     } finally {
       backup.close();
     }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("流量帖复用本人分享，有头交接只能核对原稿，官网核实后进入统计", async () => {
+  const f = await fixture();
+  try {
+    const [resource] = await f.service.repostResources(["https://pan.baidu.com/s/1Owned?pwd=a1b2"]);
+    assert.equal(resource.share?.copyId, "copy_test");
+    assert.equal(resource.share?.code, "a1b2");
+    let handoffs = 0;
+    let reopened = 0;
+    f.ports.tiebaTopics!.prepareRepost = async (_account, _uid, _payload, checkpoint) => {
+      await checkpoint();
+      handoffs++;
+    };
+    f.ports.tiebaTopics!.openRepost = async () => { reopened++; };
+    const { targetId, copyIds, title, body } = f.input();
+    const args = { threadId: "500", targetId, copyIds, title, body };
+    const saved = await f.service.saveRepost(args);
+    const draft = saved.drafts.find(({ sourceThreadId }) => sourceThreadId === args.threadId)!;
+    await assert.rejects(() => f.service.saveRepost(args), /草稿已更新/);
+    const request = { id: draft.id, version: draft.version, confirmed: true as const };
+    const result = (await f.service.submit(request)).drafts[0];
+    assert.equal(result.status, "uncertain");
+    assert.ok(result.submittedAt);
+    assert.equal(handoffs, 1);
+    assert.equal(f.publishes, 0);
+    f.restart();
+    await f.service.openRepost({ id: draft.id });
+    assert.equal(reopened, 1);
+    const persisted = f.service.snapshot().drafts[0];
+    await assert.rejects(() => f.service.saveRepost({ ...args, version: persisted.version }), /已提交/);
+    await assert.rejects(() => f.service.submit({ ...request, version: persisted.version }), /尚未就绪/);
+    assert.equal((await f.service.reconcile({ id: draft.id })).drafts[0].status, "verified");
+    assert.equal(f.service.publications().length, 1);
+    assert.equal(handoffs, 1);
+    assert.equal(f.publishes, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("转帖为未转存链接沿用绑定账号和原队列，同一链接并发或重复提交只入队一次", async () => {
+  const url = "https://pan.baidu.com/s/1External";
+  const now = new Date().toISOString();
+  const files = [{ id: "file1", name: "表格.xlsx", isDirectory: false, size: 88, parentId: "0" }];
+  let inspected = 0;
+  let enqueued = 0;
+  let authorized = false;
+  const f = await fixture({
+    async inspect(accountId, source) {
+      inspected++;
+      assert.equal(accountId, "drive_test");
+      assert.equal(source.code, "x123");
+      if (!authorized) throw new AppError("USER_ACTION_REQUIRED", "请在原账号窗口完成验证。");
+      return { title: "表格练习", selectedFiles: files };
+    },
+    async enqueue(input) {
+      enqueued++;
+      assert.equal(input.accountId, "drive_test");
+      assert.equal(input.sourceText, url);
+      assert.deepEqual(input.selectedFiles, files);
+      assert.equal(input.enqueue, true);
+      f.db.run("INSERT INTO resources(id,title,source_url,source_key,provider,category,tags,summary,created_at,updated_at) VALUES('new_resource',?,?,'1External','baidu','其他','[]','',?,?)", input.title, url, now, now);
+      f.db.run("INSERT INTO copies(id,resource_id,account_id,directory,created_at,updated_at) VALUES('new_copy','new_resource','drive_test','/表格练习',?,?)", now, now);
+      f.db.run("INSERT INTO jobs(id,copy_id,kind,stage,created_at,updated_at) VALUES('new_job','new_copy','transfer','queued',?,?)", now, now);
+    },
+  });
+  try {
+    const input = { url, code: "x123", title: "表格", accountId: "drive_test" };
+    assert.deepEqual(await f.service.transferRepost(input), {
+      code: "USER_ACTION_REQUIRED",
+      message: "请在原账号窗口完成验证。",
+    });
+    assert.deepEqual(await f.service.repostResources([url]), []);
+    assert.equal(enqueued, 0);
+    authorized = true;
+    const first = f.service.transferRepost(input);
+    await assert.rejects(() => f.service.transferRepost(input), /准备转存/);
+    await first;
+    await f.service.transferRepost(input);
+    assert.equal(inspected, 2);
+    assert.equal(enqueued, 1);
+    assert.deepEqual((await f.service.repostResources([url]))[0].job, {
+      id: "new_job", stage: "queued", error: null, errorCode: null,
+    });
   } finally {
     await f.cleanup();
   }

@@ -5,8 +5,8 @@ import {
   type CatalogLandingSnapshot,
   type RemoteCatalogLanding,
 } from "../../../shared/catalog-landing";
-import { HttpError, type Env, type Provider } from "./types";
-import { shareTarget } from "./validation";
+import { HttpError, type Env } from "./types";
+import { shareTarget, type ShareProvider } from "./validation";
 
 export interface CatalogRow {
   id: string;
@@ -27,7 +27,7 @@ export type CatalogListing = Pick<
   CatalogRow,
   "id" | "slug" | "title" | "item_count" | "updated_at"
 >;
-const hosts: Readonly<Record<string, Provider>> = {
+const hosts: Readonly<Record<string, ShareProvider>> = {
   "pan.quark.cn": "quark",
   "pan.baidu.com": "baidu",
   "yun.baidu.com": "baidu",
@@ -38,6 +38,7 @@ const hosts: Readonly<Record<string, Provider>> = {
   "guangyapan.com": "guangya",
   "www.guangyapan.com": "guangya",
   "mypikpak.com": "pikpak",
+  "yun.139.com": "cmcc",
 };
 export function catalogShare(
   link: CatalogLandingSnapshot["items"][number]["links"][number],
@@ -57,6 +58,10 @@ export function catalogShare(
       "清单仅支持已接入网盘的官方分享地址。",
     );
   const url = shareTarget(link.url, provider, link.code, origin);
+  if (provider === "cmcc") {
+    url.search = "";
+    url.hash = url.hash.split("?")[0];
+  }
   if (link.code)
     url.searchParams.set(provider === "guangya" ? "code" : "pwd", link.code);
   return { url: url.href, provider };

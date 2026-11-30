@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chromium, type Browser } from "playwright-core";
 import { tiebaTopicPublisher } from "../core/tieba/topic-browser";
+import { openTiebaTemporaryPage } from "../core/tieba/browser-tabs";
 import { tiebaHomeFixture } from "./tieba-autocare-browser-fixture";
 import type { TiebaTopicPayload } from "../core/tieba/topic-types";
 import type { WebsiteAccount } from "../shared/website-accounts";
@@ -43,6 +44,112 @@ const account: WebsiteAccount = {
   createdAt: "2026-11-07T00:00:00Z",
   updatedAt: "2026-11-07T00:00:00Z",
 };
+
+test("转帖在保留的有头标签填入图文，手动提交后核对官网首帖", async () => {
+  const f = await fixture("success", { images: true });
+  try {
+    const startedAt = new Date().toISOString();
+    const images: { sha256: string; url: string }[] = [];
+    await f.adapter.prepareRepost!(account, "111", f.p, async (uploaded = []) => {
+      images.push(...uploaded);
+    });
+    const tab = f.context.pages().find((page) => new URL(page.url()).pathname === "/f")!;
+    assert.ok(tab);
+    assert.equal(await tab.locator('[name="title"]').inputValue(), f.p.title);
+    assert.equal(await tab.locator("#ueditor_replace img").count(), 1);
+    assert.equal(f.counts.uploads, 1);
+    assert.equal(f.counts.submissions, 0);
+    await f.adapter.openRepost!(account, "111", f.p);
+    assert.equal(f.context.pages().filter((page) => new URL(page.url()).pathname === "/f").length, 1);
+    assert.equal(f.old.isClosed(), false);
+    await tab.getByText("发表", { exact: true }).click();
+    await tab.waitForURL("https://tieba.baidu.com/p/1000");
+    const evidence = { ...f.p, images };
+    const receipt = await f.adapter.reconcileRepost!(account, "111", evidence, startedAt);
+    assert.equal(receipt.status, "verified");
+    const byAddress = await f.adapter.reconcileRepost!(account, "111", evidence, startedAt, null, "1000");
+    assert.equal(byAddress.threadId, receipt.threadId);
+    assert.deepEqual(receipt.images, images);
+    assert.equal(images[0]?.sha256, f.p.images[0].sha256);
+    assert.equal(f.counts.submissions, 1);
+    assert.equal(tab.isClosed(), false);
+  } finally {
+    await f.context.close();
+  }
+});
+
+test("新版官网编辑器只选择图片控件，填稿后等待用户发布", async () => {
+  const f = await fixture("success", { images: true, modernComposer: true });
+  try {
+    let uploaded: { sha256: string; url: string }[] = [];
+    await f.adapter.prepareRepost!(account, "111", f.p, async (images = []) => {
+      uploaded = images;
+    });
+    const editor = f.context.pages().find((page) => new URL(page.url()).pathname === "/f");
+    assert.ok(editor);
+    assert.equal(await editor.locator(".image-post img").count(), 1);
+    assert.equal(uploaded[0]?.sha256, f.p.images[0].sha256);
+    assert.equal(f.counts.uploads, 1);
+    assert.equal(f.counts.submissions, 0);
+  } finally {
+    await f.context.close();
+  }
+});
+test("转帖在原标签填入链接评论，核对官网实际链接目标", async () => {
+  const f = await fixture("success", { commentEditor: true });
+  try {
+    await f.adapter.openRepost!(account, "111", f.p);
+    const tab = f.context.pages().find((page) => new URL(page.url()).pathname === "/f")!;
+    const comment = {
+      topic: f.p,
+      threadId: "1000",
+      body: "https://pan.baidu.com/s/1Fixture\n提取码：a1b2",
+    };
+    await f.adapter.prepareRepostComment!(account, "111", comment);
+    assert.equal(new URL(tab.url()).pathname, "/p/1000");
+    assert.equal(await tab.locator('textarea[name="content"]').inputValue(), comment.body);
+    assert.equal(f.counts.submissions, 0);
+    assert.equal(await f.adapter.reconcileRepostComment!(account, "111", comment), null);
+    f.replyLink = "https://pan.baidu.com/s/1Other";
+    assert.equal(await f.adapter.reconcileRepostComment!(account, "111", comment), null);
+    f.replyLink = "https://pan.baidu.com/s/1Fixture";
+    const reply = await f.adapter.reconcileRepostComment!(account, "111", comment);
+    assert.equal(reply?.postId, "10002");
+    await assert.rejects(f.adapter.prepareRepostComment!(account, "111", comment), /官网已有匹配/);
+    assert.equal(f.context.pages().length, 2);
+    assert.equal(f.old.isClosed(), false);
+  } finally {
+    await f.context.close();
+  }
+});
+test("贴吧达到标签上限后复用原发帖页，暂停新增核验页", async () => {
+  const f = await fixture("success");
+  try {
+    await f.adapter.openRepost!(account, "111", f.p);
+    const editor = f.context
+      .pages()
+      .find((page) => new URL(page.url()).pathname === "/f");
+    assert.ok(editor);
+    for (let index = 0; index < 3; index++) {
+      const page = await f.context.newPage();
+      await page.goto(`https://tieba.baidu.com/f?test=${index}`);
+    }
+    const open = f.context.pages();
+    await f.adapter.openRepost!(account, "111", f.p);
+    assert.deepEqual(f.context.pages(), open);
+    assert.equal(editor.isClosed(), false);
+    await assert.rejects(openTiebaTemporaryPage(f.context), {
+      code: "TIEBA_BROWSER_PAGE_LIMIT",
+    });
+    assert.deepEqual(f.context.pages(), open);
+    const idle = open.at(-1);
+    assert.ok(idle && idle !== editor);
+    await idle.close();
+    assert.equal((await openTiebaTemporaryPage(f.context)).isClosed(), false);
+  } finally {
+    await f.context.close();
+  }
+});
 type Mode =
   | "success"
   | "textarea"
@@ -90,6 +197,8 @@ async function fixture(
     linkHref?: string;
     literalLinkLabel?: boolean;
     plainLink?: boolean;
+    commentEditor?: boolean;
+    modernComposer?: boolean;
   } = {},
 ) {
   const context = await browser.newContext();
@@ -106,6 +215,7 @@ async function fixture(
     paidClicks = 0,
     networkClicks = 0;
   const p = payload(options.images || !!options.imageCount);
+  let replyLink = "";
   p.aiGenerated = options.ai === true;
   const cloudLink = "https://pan.baidu.com/s/1Fixture";
   if (options.linkHref) p.body += `\n网盘链接：${cloudLink}\n提取码：a1b2`;
@@ -128,7 +238,27 @@ async function fixture(
   const urls = p.images.map(
     (_, n) => `https://tiebapic.baidu.com/forum/pic/item/topicfixture${n}.png`,
   );
-  const forum = () =>
+  const modernComposer = () => `<!doctype html><meta charset="utf-8">
+    <div class="forum-info"><div class="forum-operate"><div class="operate-btn publish">发贴</div></div></div>
+    <div class="main-content" hidden><div>发布到吧</div><div>整理资料</div>
+      <div class="image-post">
+        <div class="ql-editor" contenteditable="true" data-placeholder="请输入贴子标题"></div>
+        <div class="ql-editor" contenteditable="true" data-placeholder="请输入正文"></div>
+      </div>
+      <input type="file" accept=".mp4"><input class="input-uploadimg" type="file" accept="image/png, image/jpeg" hidden>
+      <button>发布</button>
+    </div>
+    <script>
+      document.querySelector('.publish').onclick = () => { document.querySelector('.main-content').hidden = false; };
+      document.querySelector('.input-uploadimg').onchange = async (event) => {
+        const result = await fetch('/fixture-upload', { method: 'POST', body: event.target.files[0].name });
+        const [url] = await result.json();
+        const img = document.createElement('img'); img.src=url;
+        document.querySelector('[data-placeholder="请输入正文"]').append(img);
+      };
+      document.querySelector('button').onclick = () => fetch('/fixture-submit', { method: 'POST' });
+    </script>`;
+  const forum = () => options.modernComposer ? modernComposer() :
     `<!doctype html><meta charset="utf-8"><script>window.PageData={user:{user_id:${JSON.stringify(uid)},is_login:1},forum:{id:'${mode === "wrong-forum" ? "999" : "100"}',name:'整理资料'}};</script><ul id="thread_list">${options.own || hasPosted ? `<li class="j_thread_list" data-field='{"id":1000,"author_id":111,"reply_num":0}'><a class="j_th_tit" href="/p/1000">${title}</a></li>` : '<li class="thread_list_empty">暂无主题</li>'}</ul><div id="tb_rich_poster_container"><input name="title" class="j_title_input" value="${mode === "occupied" ? "官网旧草稿" : ""}">${mode === "textarea" ? '<textarea name="content"></textarea>' : '<div id="ueditor_replace" contenteditable="true"></div>'}${options.toolbar ? '<div class="edui-btn-image" style="width:40px;height:24px"><div class="edui-icon-image"></div></div><div class="edui-dialog-container"></div>' : '<input type="file" accept="image/png,image/jpeg" multiple>'}${options.declaration ? '<span class="ai-entrance"><span class="ai-entrance-text">内容声明</span></span><div id="ai-entrance-select-box" style="display:none"><div class="select-box-item">贴子含AI内容</div><div class="select-box-item">贴子原创声明</div></div>' : ""}<a class="poster_submit" href="javascript:;">发表</a>${mode === "duplicate" ? '<a class="poster_submit" href="javascript:;">发表</a>' : ""}</div>${mode === "challenge" ? '<div id="captcha">安全验证</div>' : ""}<script>if(document.querySelector('.ai-entrance')){document.querySelector('.ai-entrance').onclick=()=>{document.querySelector('#ai-entrance-select-box').style.display='block';};document.querySelector('#ai-entrance-select-box .select-box-item').onclick=e=>{document.querySelector('.ai-entrance-text').textContent=e.target.textContent;document.querySelector('#ai-entrance-select-box').style.display='none';};}function bindInput(input){input.onchange=async e=>{const r=await fetch('/fixture-upload',{method:'POST',body:[...e.target.files].map(f=>f.name).join('|')});const list=await r.json();for(const u of list){const i=document.createElement('img');i.src=u;document.querySelector('#ueditor_replace').appendChild(i);}};}const direct=document.querySelector('input[type=file]');if(direct)bindInput(direct);if(document.querySelector('.edui-btn-image')){document.querySelector('.edui-btn-image').onclick=()=>{document.querySelector('.edui-dialog-container').innerHTML='<div class=\"edui-dropdown-menu edui-popup\"><div class=\"edui-popup-body\"><ul class=\"layer_btn_list\"><li class=\"from_upload\"><a href=\"javascript: void(0);\" class=\"pic_upload_container\">本地上传</a><a>icon</a></li><li class=\"from_web\"><a>网络图片</a></li></ul><div class=\"upload_container\" style=\"display:none\"><div class=\"water_image_selecter_wrap\"><div class=\"slide_item no_water slide_item_active\">无水印</div><div class=\"slide_item\"><a class=\"need_buy_link\">付费水印</a></div></div><div class=\"next_step\">下一步</div></div></div></div>';const popup=document.querySelector('.edui-dialog-container');popup.querySelector('.pic_upload_container').onclick=()=>{fetch('/fixture-local');popup.querySelector('.upload_container').style.display='block';};popup.querySelector('.from_web').onclick=()=>fetch('/fixture-network');popup.querySelector('.need_buy_link').onclick=()=>fetch('/fixture-paid');popup.querySelector('.no_water').onclick=e=>{e.currentTarget.classList.add('slide_item_active');};popup.querySelector('.next_step').onclick=()=>{fetch('/fixture-next');const input=document.createElement('input');input.type='file';input.accept='image/png,image/jpeg';input.multiple=true;input.style.display='none';bindInput(input);input.click();};};}document.querySelector('.poster_submit').onclick=async e=>{e.preventDefault();await fetch('/fixture-submit',{method:'POST',body:document.querySelector('.ai-entrance-text')?.textContent||''});${mode === "unknown" ? "" : mode === "review" ? "const d=document.createElement('div');d.className='ui-dialog';d.textContent='主题发布成功，正在等待审核';document.body.appendChild(d);" : "location.href='/p/1000';"}};</script>`;
   const thread = () =>
     `<!doctype html><meta charset="utf-8"><script>window.PageData={user:{user_id:${JSON.stringify(uid)},is_login:1},forum:{id:'100',name:'整理资料'},thread:{thread_id:'1000'}};</script><h3 class="core_title_txt">${title}</h3><div id="j_p_postlist"><div class="l_post" data-field='${JSON.stringify({ author: { user_id: mode === "wrong-author" ? "222" : "111" }, content: { post_id: "10001", post_no: 1, date: options.createdAt ?? new Date().toISOString() } })}'>${mode === "missing-body" ? "" : `<div class="d_post_content">${escape(body)}${urls.map((u) => `<img src="${mode === "wrong-image" ? u.replace("topicfixture", "wrongfixture") : u}">`).join("")}</div>`}</div></div>`;
@@ -176,12 +306,19 @@ async function fixture(
           }
           await route.fulfill({ contentType: "text/html", body: html });
         }
-      } else if (u.pathname === "/p/1000")
+      } else if (u.pathname === "/p/1000") {
+        let html = thread().replace(escape(body), postBody());
+        if (options.commentEditor) {
+          const reply = replyLink
+            ? `<div class="l_post" data-field='{"author":{"user_id":"111"},"content":{"post_id":"10002","post_no":2}}'><div class="d_post_content"><a href="${escape(replyLink)}">网页链接</a><br>提取码：a1b2</div></div>`
+            : "";
+          html = html.replace(/<\/div>$/, `${reply}</div><div id="tb_rich_poster_container"><textarea name="content"></textarea><a class="poster_submit" href="javascript:;">回复</a></div>`);
+        }
         await route.fulfill({
           contentType: "text/html",
-          body: thread().replace(escape(body), postBody()),
+          body: html,
         });
-      else
+      } else
         await route.fulfill({
           contentType: "text/html",
           body: tiebaHomeFixture(uid),
@@ -223,6 +360,9 @@ async function fixture(
     },
     get counts() {
       return { submissions, uploads, checkpoints, guards };
+    },
+    set replyLink(value: string) {
+      replyLink = value;
     },
     set guardFailure(v: boolean) {
       uploadGuardFailure = v;

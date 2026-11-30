@@ -35,6 +35,8 @@ import { isAbsolute, join, basename } from "node:path";
 import { AppService, type AppPorts } from "../core/service";
 import { createZhidaoSession } from "./zhidao-session";
 import { createCollectionWebSession } from "./collection-web-session";
+import { collectionApiTarget } from "./collection-api-network";
+import { createTelegramWebSession } from "./telegram-web-session";
 import { createResourceKeywordWeb } from "./resource-keyword-web";
 import { createBaiduDiscoverySession } from "./baidu-discovery-session";
 import { createZhidaoPageDiscovery } from "./zhidao-page-discovery";
@@ -516,6 +518,17 @@ const ports: AppPorts = {
       bypassCustomProtocolHandlers: true,
     });
   },
+  telegramFetch(url, init) {
+    const target = new URL(url);
+    if (target.origin !== "https://t.me" || target.username || target.password ||
+        target.hash || !/^\/s\/[a-z][a-z0-9_]{4,31}$/.test(target.pathname) ||
+        !/^(?:\?before=[1-9]\d*)?$/.test(target.search))
+      throw new Error("电报频道地址无效。");
+    return session.fromPartition("panxu-telegram-network", { cache: false }).fetch(target.href, {
+      ...init, method: "GET", credentials: "omit", redirect: "error",
+      bypassCustomProtocolHandlers: true,
+    });
+  },
   pipixFetch(url, init) {
     const target = pipixNetworkTarget(url, init.method ?? "GET");
     return session
@@ -552,6 +565,17 @@ const ports: AppPorts = {
       });
   },
   collectionWebSession: createCollectionWebSession(() => service.dataPath),
+  collectionApiFetch(url, init) {
+    const target = collectionApiTarget(url, init.method ?? "POST");
+    return session.fromPartition("panxu-collection-api-network", { cache: false }).fetch(target.href, {
+      ...init,
+      method: "POST",
+      credentials: "omit",
+      redirect: "error",
+      bypassCustomProtocolHandlers: true,
+    });
+  },
+  telegramWebSession: createTelegramWebSession(() => service.dataPath),
   read5118PublicKeywords: keywordWebBrowser.read,
   keywordWebBrowser,
   baiduDiscovery: createBaiduDiscoverySession(() => service.dataPath),
@@ -900,6 +924,7 @@ function createWindow(input: OpenDevSession = { label: "主工作台" }, identit
       service.websiteAccounts.isBusy ||
       service.zhihu.isBusy ||
       service.pipix.isBusy ||
+      service.telegram.isBusy ||
       service.weibo.isBusy ||
       service.csdn.isBusy ||
       service.zhidao.isBusy ||
@@ -1340,6 +1365,7 @@ else {
     service?.zhidaoPages.close();
     ports.baiduShareReader?.close(true);
     service?.distribution.close();
+    service?.telegram.scheduler(false);
     service?.queue.stop();
     updater?.dispose();
     quarkShareSigner.close();

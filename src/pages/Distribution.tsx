@@ -13,11 +13,12 @@ import { useLocalDraft } from "../hooks/useLocalDraft";
 import { useDistribution } from "../distribution/useDistribution";
 import { PlatformRules } from "../distribution/PlatformRules";
 import { PlatformProgress } from "../distribution/PlatformProgress";
+import { PlatformSettings } from "../distribution/PlatformSettings";
 import { TaskBoard, BatchHistory } from "../distribution/TaskBoard";
 import "../ui/workspace.css";
 import "../distribution/distribution.css";
 
-type View = "records" | "rules" | "batches";
+type View = "records" | "rules" | "batches" | "settings";
 interface PageState {
   platformId: DistributionPlatformId;
   query: string;
@@ -47,7 +48,9 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
             ? saved.page!
             : 1,
         view:
-          saved?.view === "rules" || saved?.view === "batches"
+          saved?.view === "rules" ||
+          saved?.view === "batches" ||
+          saved?.view === "settings"
             ? saved.view
             : "records",
       };
@@ -59,6 +62,10 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
   const item = overview.data?.platforms.find(
     (item) => item.platform.id === platformId,
   );
+  const manual = item?.platform.submission === "manual";
+  const detailTabs: [View, string][] = [["records", "分发记录"], ["rules", "投稿须知"]];
+  if (!manual) detailTabs.push(["batches", "提交历史"]);
+  detailTabs.push(["settings", "设置"]);
   return (
     <div className="workspace-frame distribution-workspace">
       <aside className="distribution-platforms" aria-label="分发平台">
@@ -88,13 +95,17 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
                   <small>
                     {platform.format === "unverified"
                       ? "暂不可用"
-                      : platform.manualVerification === "website"
-                        ? "人工验证"
-                        : platform.manualVerification
-                          ? "人工打码"
-                          : platform.login === "required"
-                            ? "需登录"
-                            : ""}
+                      : platform.submission === "assisted"
+                        ? "手动投稿"
+                        : platform.manualSubmission || platform.submission === "manual"
+                          ? "半自动"
+                          : platform.manualVerification === "website"
+                            ? "人工验证"
+                            : platform.manualVerification
+                              ? "人工打码"
+                              : platform.login === "required"
+                                ? "需登录"
+                                : ""}
                   </small>
                 </span>
                 {summary ? (
@@ -166,17 +177,13 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
               }
             />
             <Tabs<View>
-              value={view}
+              value={manual && view === "batches" ? "records" : view}
               onChange={(view) => ui.update({ view })}
               className="distribution-detail-tabs"
             >
               <TabList
                 label="分发详情"
-                items={[
-                  ["records", "分发记录"],
-                  ["rules", "投稿须知"],
-                  ["batches", "提交历史"],
-                ]}
+                items={detailTabs}
               />
               <TabPanel value="records">
                 <TaskBoard
@@ -198,8 +205,13 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
                   model={model}
                 />
               </TabPanel>
-              <TabPanel value="batches">
-                <BatchHistory platformId={platformId} />
+              {!manual ? (
+                <TabPanel value="batches">
+                  <BatchHistory platformId={platformId} />
+                </TabPanel>
+              ) : null}
+              <TabPanel value="settings">
+                <PlatformSettings item={item} workspace={workspace} model={model} />
               </TabPanel>
             </Tabs>
           </>

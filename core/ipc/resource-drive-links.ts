@@ -3,6 +3,7 @@ import { id, now } from "../database";
 import { AppError } from "../errors";
 import { parseShare } from "../links";
 import { assertResourceUnique } from "../resource-duplicates";
+import { assertResourceStudioAllowed, sharedTitleFromText } from "../resource-studio-policy";
 import { resourceTransferDirectory } from "../resource-records";
 import {
   driveLinkCodeKey,
@@ -46,7 +47,6 @@ export function createResourceDriveLinkHandlers(
     | "secrets"
     | "resourceDeletion"
     | "queue"
-    | "ports"
     | "changed"
   >,
 ) {
@@ -72,6 +72,7 @@ export function createResourceDriveLinkHandlers(
       } = transferInput.parse(input);
       resourceDeletion.assertMutable(resourceId);
       const resource = repo.getResource(resourceId);
+      assertResourceStudioAllowed([resource.title, sharedTitleFromText(text)], selectedFiles);
       const account = repo.getAccount(accountId);
       const share = parseShare(text);
       if (share.provider === resource.provider)
@@ -176,7 +177,6 @@ export function createResourceDriveLinkHandlers(
         throw error;
       }
       services.changed();
-      await services.ports.closeAccountWindow(accountId).catch(() => {});
       void services.queue.pump();
       return { copyId, jobId };
     },

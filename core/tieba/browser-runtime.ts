@@ -1,5 +1,4 @@
 import {
-  createTemporaryPage,
   expectTemporaryPageNavigation,
   releaseTemporaryPage,
 } from "../browser-page-lifecycle";
@@ -10,6 +9,7 @@ import type { WebsiteAccount } from "../../shared/website-accounts";
 import { AppError } from "../errors";
 import { officialBrowserPage } from "../browser-pages";
 import { verifyBitTieba } from "./browser-session";
+import { openTiebaTemporaryPage } from "./browser-tabs";
 
 /** A background forum can stop producing the animation frames used by a
  * coordinate click. Recheck the ordinary control in the current document and
@@ -57,7 +57,7 @@ export async function withTiebaBusinessPage<T>(
   context: BrowserContext,
   action: (page: Page, go: (url: string) => Promise<void>) => Promise<T>,
 ) {
-  const page = await createTemporaryPage(context).catch((error) => {
+  const page = await openTiebaTemporaryPage(context).catch((error) => {
     throw tiebaPageError(error);
   });
   captureTiebaModernPage(page);

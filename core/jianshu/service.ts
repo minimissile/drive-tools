@@ -6,6 +6,7 @@ import type { Repository } from "../repository";
 import type { WebsiteAccounts } from "../website-accounts";
 import type { ContentImage } from "../../shared/content-sources";
 import type { ResourceCopy } from "../../shared/types";
+import type { PublishedResourceUrls } from "../../shared/resource-links";
 import {
   jianshuCreateSchema,
   jianshuSaveSchema,
@@ -40,6 +41,7 @@ import {
   jianshuIssues,
   jianshuSourceWritingText,
   normalizeJianshuBody,
+  richJianshuDelivery,
 } from "./content";
 import { jianshuArticleUrl } from "./browser-state";
 
@@ -56,6 +58,9 @@ export interface JianshuDependencies {
   accounts: Pick<WebsiteAccounts, "get" | "use">;
   assertOwnCopy(copy: ResourceCopy): unknown;
   assertTarget(copyId: string): unknown;
+  resourcePublishedUrls?(
+    resourceId: string,
+  ): Pick<PublishedResourceUrls, "redirectUrl" | "redirectIssue">;
   environmentStamp(accountId: string): unknown;
   runInEnvironment?<T>(accountId: string, action: () => Promise<T>): Promise<T>;
   generateText(
@@ -349,11 +354,14 @@ export class JianshuArticles {
     const article = this.load(id);
     const sources = this.selectedSources(article.sourceIds);
     const extra: JianshuIssue[] = [];
-    let resource: { title: string; url: string } | null = null;
+    let resource: Parameters<typeof jianshuDelivery>[2] = null;
     if (article.copyId) {
       try {
         const own = this.resource(article.copyId)!;
         resource = { title: own.resource.title, url: own.copy.shareUrl! };
+        const published = this.deps.resourcePublishedUrls?.(own.resource.id);
+        if (published?.redirectUrl && !published.redirectIssue)
+          resource.redirectUrl = published.redirectUrl;
       } catch (cause) {
         extra.push({ severity: "error", text: safeMessage(cause) });
       }
@@ -364,6 +372,11 @@ export class JianshuArticles {
         extra.push({
           severity: "warning",
           text: "当前资料分享与交接时不同，以下保留当时的交付入口；请在原简书文章核对。",
+        });
+      if (delivery.redirectUrl !== article.preparedDelivery.redirectUrl)
+        extra.push({
+          severity: "warning",
+          text: "当前固定直达链接与交接时不同，以下仍显示原稿交付时记录的地址。",
         });
       delivery = structuredClone(article.preparedDelivery);
     }
@@ -385,7 +398,11 @@ export class JianshuArticles {
       const code = await this.deps.readShareCode(detail.article.copyId);
       this.assertOpen();
       this.revision(this.load(id), detail.article.revision);
-      if (this.get(id).delivery.resourceUrl !== detail.delivery.resourceUrl)
+      const latest = this.get(id).delivery;
+      if (
+        latest.resourceUrl !== detail.delivery.resourceUrl ||
+        latest.redirectUrl !== detail.delivery.redirectUrl
+      )
         throw new AppError(
           "JIANSHU_RESOURCE_CHANGED",
           "资料分享刚刚变化，请重新读取当前交付内容。 ",
@@ -408,11 +425,7 @@ export class JianshuArticles {
           return detail;
         }
       }
-      detail.delivery = jianshuDeliveryWithCode(
-        detail.delivery,
-        detail.article.title,
-        code,
-      );
+      detail.delivery = jianshuDeliveryWithCode(detail.delivery, code);
     }
     return detail;
   }
@@ -889,6 +902,8 @@ export class JianshuArticles {
             );
           }
           article.preparedFill = result;
+          if (saved.filled)
+            article.preparedDelivery = richJianshuDelivery(persistedDelivery);
           article.message = saved.filled
             ? "官网草稿内容已填写，正在完成核对，尚未发布。"
             : "已记录原简书草稿，正在填写，尚未发布。";
@@ -897,7 +912,7 @@ export class JianshuArticles {
         enteredPort = true;
         const prepared = await this.deps.port!.prepare(
           account,
-          this.payload(detail),
+          { ...this.payload(detail), ...richJianshuDelivery(detail.delivery) },
           checkpoint,
         );
         this.assertOpen();
@@ -1006,11 +1021,13 @@ export class JianshuArticles {
             payload,
             jianshuDeliveryWithCode(
               article.preparedDelivery,
-              article.title,
               detail.delivery.resourceCode ?? null,
             ),
           );
-        } else if (article.preparedText) payload.text = article.preparedText;
+        } else if (article.preparedText) {
+          payload.text = article.preparedText;
+          delete payload.format;
+        }
         const receipt = await this.deps.port!.checkResult(
           account,
           url,

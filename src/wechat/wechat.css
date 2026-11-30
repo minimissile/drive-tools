@@ -349,6 +349,11 @@
   margin: 0;
 }
 
+.wechat-read-more {
+  display: grid;
+  gap: var(--space-3);
+}
+
 .wechat-read-more-controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

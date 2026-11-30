@@ -44,11 +44,21 @@ export async function runCollect(
     ctx.store.config(run.id, checkpoint);
   };
   const sources: {
-    id: "pansoo" | "haisou";
+    id: "pansoo" | "haisou" | "melost" | "haisouApi";
     enabled: boolean;
     client: CollectionSearchClient;
     finished: Set<string>;
   }[] = [
+    {
+      id: "haisouApi",
+      enabled: input.haisouApi,
+      client: ctx.haisouApi,
+      finished: new Set(
+        Array.isArray(checkpoint.haisouApiFinished)
+          ? checkpoint.haisouApiFinished.map(String)
+          : [],
+      ),
+    },
     {
       id: "pansoo",
       enabled: input.pansoo,
@@ -66,6 +76,16 @@ export async function runCollect(
       finished: new Set(
         Array.isArray(checkpoint.haisouFinished)
           ? checkpoint.haisouFinished.map(String)
+          : [],
+      ),
+    },
+    {
+      id: "melost",
+      enabled: input.melost,
+      client: ctx.melost,
+      finished: new Set(
+        Array.isArray(checkpoint.melostFinished)
+          ? checkpoint.melostFinished.map(String)
           : [],
       ),
     },

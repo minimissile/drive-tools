@@ -1,4 +1,5 @@
 import { id, type Database } from "./database";
+import { pendingResourceCategory } from "../shared/resource-categories";
 import type {
   Provider,
   RemoteFile,
@@ -10,6 +11,11 @@ import {
   ownedFileSource,
 } from "../shared/owned-file-source";
 import { AppError } from "./errors";
+import {
+  assertResourceStudioAllowed,
+  findBlockedStudioWork,
+  studioBlocklistCode,
+} from "./resource-studio-policy";
 import {
   assertResourceUnique,
   duplicateResourceError,
@@ -44,6 +50,7 @@ export function writeIndexedDriveResource(
   titles?: Set<string>,
 ) {
   const { title, directory, file, time } = input;
+  assertResourceStudioAllowed([title], [file]);
   const resourceId = id("resource");
   const sourceUrl = ownedFileSource(
     owner.provider,
@@ -63,12 +70,13 @@ export function writeIndexedDriveResource(
     provisionalTitle: !!titles,
   });
   db.run(
-    "INSERT INTO resources(id,title,source_url,source_key,provider,category,tags,summary,source_kind,created_at,updated_at) VALUES(?,?,?,?,?,'未分类','[]','','owned',?,?)",
+    "INSERT INTO resources(id,title,source_url,source_key,provider,category,tags,summary,source_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,'[]','','owned',?,?)",
     resourceId,
     title,
     sourceUrl,
     file.id,
     owner.provider,
+    pendingResourceCategory,
     time,
     time,
   );
@@ -103,6 +111,7 @@ export function registerScannedDriveFiles(
     if (
       !title ||
       title.length > 200 ||
+      findBlockedStudioWork(title) ||
       registeredDriveResource(db, owner, file.id)
     )
       continue;
@@ -122,7 +131,7 @@ export function registerScannedDriveFiles(
     } catch (error) {
       if (
         !(error instanceof AppError) ||
-        error.code !== "RESOURCE_PROVIDER_EXISTS"
+        !["RESOURCE_PROVIDER_EXISTS", studioBlocklistCode].includes(error.code)
       )
         throw error;
     }

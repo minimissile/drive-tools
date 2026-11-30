@@ -17,44 +17,56 @@ export const officialBrowserPage = (page: Page, hosts: string[]) => {
   );
 };
 
+export async function lookupEnvironmentPage(
+  context: BrowserContext,
+  key: string,
+  url: string,
+  accepts?: (page: Page) => boolean,
+) {
+  const ledger = pageLedger(context);
+  const origin = new URL(url).origin;
+  for (const page of context.pages()) {
+    if (page.isClosed() || (accepts && !accepts(page))) continue;
+    const record = ledger.records.get(await pageTarget(context, page));
+    // Target identity survives redirects and CDP reconnects. Page names only permit reuse.
+    if (record?.key === key) return page;
+    if (new URL(page.url()).origin !== origin) continue;
+    if (
+      await page
+        .evaluate((name) => {
+          if (window.name === name) return true;
+          try {
+            return sessionStorage.getItem("panxu:page-key") === name;
+          } catch {
+            return false;
+          }
+        }, key)
+        .catch(() => false)
+    )
+      return page;
+  }
+  return null;
+}
+
 export const findEnvironmentPage = async (
   context: BrowserContext,
   key: string,
   url: string,
   accepts?: (page: Page) => boolean,
   role: ManagedPageRole = "interactive",
+  createPage: () => Promise<Page> = () => context.newPage(),
 ): Promise<Page> => {
   const ledger = pageLedger(context);
   const pending = ledger.pending.get(key);
   if (pending) {
     const page = await pending;
     if (!page.isClosed() && (!accepts || accepts(page))) return page;
-    return findEnvironmentPage(context, key, url, accepts, role);
+    return findEnvironmentPage(context, key, url, accepts, role, createPage);
   }
   const run = async () => {
-    const origin = new URL(url).origin;
-    for (const page of context.pages()) {
-      if (page.isClosed() || (accepts && !accepts(page))) continue;
-      const record = ledger.records.get(await pageTarget(context, page));
-      // Target identity survives redirects and CDP reconnects. Legacy/restored
-      // page names are used only for reuse, never as permission to close a tab.
-      if (record?.key === key) return page;
-      if (new URL(page.url()).origin !== origin) continue;
-      if (
-        await page
-          .evaluate((name) => {
-            if (window.name === name) return true;
-            try {
-              return sessionStorage.getItem("panxu:page-key") === name;
-            } catch {
-              return false;
-            }
-          }, key)
-          .catch(() => false)
-      )
-        return page;
-    }
-    const page = await context.newPage();
+    const existing = await lookupEnvironmentPage(context, key, url, accepts);
+    if (existing) return existing;
+    const page = await createPage();
     try {
       const record = {
         key,

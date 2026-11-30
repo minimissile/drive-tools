@@ -141,3 +141,19 @@ test("贴吧数据分析任务显示采集类型和进度，选中后打开独�
     },
   ]);
 });
+
+test("电报待转存进入顶部任务，并按频道合并正在执行的网盘任务", () => {
+  const options = activeTaskOptions([], [
+    { id: "quark-job", title: "夸克转存", stage: "transferring" },
+    { id: "other-job", title: "手动录入", stage: "queued" },
+  ] as Job[], [], [], [
+    { channel: "quark_movies", title: "夸克影视", phase: "transferring", pending: 4, jobIds: ["quark-job"] },
+    { channel: "yunpan139", title: "移动云盘", phase: "queued", pending: 3, jobIds: [] },
+  ]);
+  assert.equal(options.length, 3);
+  assert.equal(options[0].label, "电报采集 · 夸克影视 · 正在转存");
+  assert.equal(options[0].page, "telegram-resources");
+  assert.deepEqual(options[0].focus, { id: "quark_movies", kind: "telegram" });
+  assert.equal(options[1].label, "电报采集 · 移动云盘 · 待转存 3 条");
+  assert.deepEqual(options[2].focus, { id: "other-job", kind: "job" });
+});

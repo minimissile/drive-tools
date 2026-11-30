@@ -32,9 +32,15 @@ function fixture() {
     status: 2,
     resultCode: 1,
     flatReceipt: false,
+    needPassword: false,
+    reportedEncryption: undefined as number | undefined,
+    receiptCode: "",
+    receiptUrl: "",
+    generalCode: "",
     writes: 0,
     broken: false,
     hasMore: false,
+    nodeCount: undefined as number | undefined,
     files: [
       {
         coID: "file-a",
@@ -56,12 +62,14 @@ function fixture() {
       }
       if (path.endsWith("getOutLinkGeneral"))
         return {
-          isPasswd: 0,
+          isPasswd: Number(state.needPassword),
           getOutLinkGeneralResp: {
             outLinkGeneral: [
               {
                 linkID: data.getOutLinkGeneralReq.linkID,
                 ownerUserId: state.owner,
+                encrypt: state.reportedEncryption,
+                passwd: state.generalCode,
                 expireTime: "",
               },
             ],
@@ -69,7 +77,7 @@ function fixture() {
         };
       if (path.endsWith("getOutLinkInfoV6"))
         return {
-          nodNum: state.hasMore ? 400 : state.files.length,
+          nodNum: state.nodeCount ?? (state.hasMore ? 400 : state.files.length),
           coLst: state.files,
           caLst: null,
           lkName: "归档资料",
@@ -86,14 +94,14 @@ function fixture() {
             },
           },
         };
-      if (path.endsWith("getOutLink"))
+      if (path.endsWith("getOutLink")) {
+        const response = { getOutLinkResSet: [{
+          linkID: "own-link", passwd: state.receiptCode, linkUrl: state.receiptUrl,
+        }] };
         return state.flatReceipt
-          ? { getOutLinkResSet: [{ linkID: "own-link", passwd: "abcd" }] }
-          : {
-              getOutLinkRes: {
-                getOutLinkResSet: [{ linkID: "own-link", passwd: "abcd" }],
-              },
-            };
+          ? response
+          : { getOutLinkRes: response };
+      }
       throw Error("unexpected endpoint");
     },
     async (_a, _path, data) => {
@@ -164,6 +172,25 @@ test("CMCC malformed size and duplicate share paths stop before writes", async (
     assert.equal(f.state.writes, 0);
   }
 });
+test("CMCC automatic archive counts selected folders and their descendants before writing", async () => {
+  const f = fixture();
+  const folder: RemoteFile = {
+    id: "share-root/folder",
+    name: "音频",
+    size: null,
+    parentId: "0",
+    isDirectory: true,
+  };
+  f.state.nodeCount = 998;
+  await f.share.assertArchiveTransferSize(account, source, [folder, local]);
+  assert.equal(f.calls[0].data.getOutLinkInfoReq.pCaID, folder.id);
+  f.state.nodeCount = 999;
+  await assert.rejects(
+    f.share.assertArchiveTransferSize(account, source, [folder, local]),
+    { code: "ARCHIVE_TRANSFER_BATCH_REQUIRED" },
+  );
+  assert.equal(f.state.writes, 0);
+});
 test("CMCC transfer uses verified source owner and full source paths; polls never resubmit", async () => {
   const f = fixture();
   f.state.owner = "source-owner";
@@ -207,9 +234,11 @@ test("CMCC transfer uses verified source owner and full source paths; polls neve
 test("CMCC own share validates account UID and exact files, then recovers from authenticated history", async () => {
   const f = fixture();
   f.state.flatReceipt = true;
+  f.state.needPassword = true;
+  f.state.receiptUrl = "https://yun.139.com/shareweb/#/w/i/own-link&pwd=Ab12";
   const own = await f.share.create(account, [local], "归档资料");
   assert.equal(own.ownerUid, account.uid);
-  assert.equal(own.code, "abcd");
+  assert.equal(own.code, "Ab12");
   assert.equal(own.url, "https://yun.139.com/shareweb/#/w/i/own-link");
   assert.equal(own.expiresAt, null);
   assert.equal(f.state.writes, 1);
@@ -225,10 +254,18 @@ test("CMCC own share validates account UID and exact files, then recovers from a
   assert.equal(submitted.commonAccountInfo, undefined);
   assert.equal(submitted.getOutLinkReq.userDomainId, account.uid);
   assert.equal(submitted.getOutLinkReq.linkType, 0);
+  assert.equal(submitted.getOutLinkReq.encrypt, 1);
+  assert.equal(submitted.getOutLinkReq.passwdAutoFill, 1);
+  assert.equal(
+    f.calls.find((call) => call.path.endsWith("getOutLinkInfoV6"))?.data
+      .getOutLinkInfoReq.passwd,
+    "Ab12",
+  );
   f.state.history = [
     { linkID: "own-link", passwd: "abcd", isOutLinkInvalid: 0, expireTime: "" },
   ];
-  assert.equal((await f.share.find(account, [local]))?.id, "own-link");
+  assert.equal((await f.share.find(account, [local]))?.code, "abcd");
+  assert.equal(await f.share.verify(account, "own-link", [local]), false);
   assert.equal(f.state.writes, 1);
   f.state.owner = "somebody-else";
   assert.equal(
@@ -245,6 +282,44 @@ test("CMCC own share validates account UID and exact files, then recovers from a
     ),
     false,
   );
+});
+test("CMCC verifies the public share record even when the general envelope echoes isPasswd=1", async () => {
+  const f = fixture();
+  f.state.needPassword = true;
+  f.state.reportedEncryption = 0;
+  f.state.history = [
+    { linkID: "own-link", encrypt: 0, passwd: "", isOutLinkInvalid: 0, expireTime: "" },
+  ];
+  const own = await f.share.find(account, [local]);
+  assert.equal(own?.code, "");
+  assert.equal(own?.url, "https://yun.139.com/shareweb/#/w/i/own-link");
+  assert.equal(await f.share.verify(account, "own-link", [local]), true);
+
+  f.state.reportedEncryption = 1;
+  f.state.needPassword = false;
+  assert.equal(await f.share.verify(account, "own-link", [local]), false);
+  assert.equal(f.state.writes, 0);
+});
+test("CMCC uses the code returned by general lookup when the create receipt has only an ID", async () => {
+  const f = fixture();
+  f.state.needPassword = true;
+  f.state.generalCode = "Ab12";
+  const own = await f.share.create(account, [local], "归档资料");
+  assert.equal(own.code, "Ab12");
+  assert.equal((await f.share.readCreated(account, own.id))?.code, "Ab12");
+  assert.equal(await f.share.verifyCreated(account, own.id, [local], { expiresInDays: 0 }), true);
+  assert.equal(f.state.writes, 1);
+});
+test("CMCC records the returned share ID when no usable autofill code is returned", async () => {
+  const f = fixture();
+  f.state.needPassword = true;
+  let receipt: { id: string; code: string } | undefined;
+  await assert.rejects(f.share.create(account, [local], "归档资料", { expiresInDays: 0 }, async (share) => {
+    receipt = { id: share.id, code: share.code };
+  }), { code: "SHARE_UNVERIFIED", uncertain: true });
+  assert.deepEqual(receipt, { id: "own-link", code: "" });
+  assert.equal(f.state.writes, 1);
+  assert.equal(f.calls.some((call) => call.path.endsWith("getOutLinkInfoV6")), false);
 });
 test("CMCC lost share write result is uncertain and never automatically repeated", async () => {
   const f = fixture();

@@ -13,6 +13,7 @@ import type { DevUpdateContract } from "./dev-updates";
 import type { ResourceAnswerContract } from "./resource-answers";
 import type { ResourceDeletionContract } from "./resource-deletion";
 import type { ShareCreationContract } from "./share-creation";
+import type { ShareBackfillContract } from "./share-backfill";
 import type { SharePassphraseContract } from "./share-passphrase";
 import type { ResourceLinksContract } from "./resource-links";
 import type { ResourceLandingContract } from "./resource-landing";
@@ -21,6 +22,7 @@ import type { JianshuContract } from "./jianshu";
 import type { SmzdmContract } from "./smzdm";
 import type { WechatContract } from "./wechat";
 import type { DistributionContract } from "./distribution";
+import type { TelegramResourcesContract } from "./telegram-resources";
 import type { PipixContract } from "./pipix";
 import type { PipixAcquisitionContract } from "./pipix-acquisition";
 import type { ContentSupplyContract } from "./content-supply";
@@ -150,6 +152,7 @@ export interface IpcContract
     ZhihuParticipationContract,
     IntelligentOperationsContract,
     PipixContract,
+    TelegramResourcesContract,
     PipixAcquisitionContract,
     ContentSupplyContract,
     BrowserEnvironmentContract,
@@ -157,6 +160,7 @@ export interface IpcContract
     ResourceAnswerContract,
     ResourceDeletionContract,
     ShareCreationContract,
+    ShareBackfillContract,
     ResourceLinksContract,
     ResourceLandingContract,
     AccountDeletionContract,
@@ -314,6 +318,9 @@ export const queryMethods = [
   "distribution.history",
   "distribution.batches",
   "pipix.list",
+  "telegram.channels",
+  "telegram.activity",
+  "telegram.items",
   "pipix.comments",
   "pipix.requestPolicy",
   "contentSupply.acquisition",
@@ -335,6 +342,7 @@ export const queryMethods = [
   "tieba.publishing.snapshot",
   "tieba.publishing.words",
   "tieba.publishing.resources",
+  "tieba.publishing.repostResources",
   "tieba.postStats.snapshot",
   "tieba.discovery.snapshot",
   "tieba.analysis.forumCache",
@@ -400,6 +408,9 @@ export const queryMethods = [
   "resource.driveLinks",
   "share.creationOptions",
   "share.creationResult",
+  "shareBackfill.interval",
+  "shareBackfill.preview",
+  "shareBackfill.run",
   "share.passphrase",
   "resource.similar",
   "resource.deletePreview",

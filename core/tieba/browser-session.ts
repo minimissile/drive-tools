@@ -1,5 +1,4 @@
 import {
-  createTemporaryPage,
   expectTemporaryPageNavigation,
   releaseTemporaryPage,
 } from "../browser-page-lifecycle";
@@ -10,11 +9,12 @@ import type { WebsiteSessionState } from "../../shared/website-accounts";
 import { officialBrowserPage } from "../browser-pages";
 import { AppError } from "../errors";
 import { tiebaCurrentUser, tiebaHomeIdentityScript } from "./identity";
+import { openTiebaTemporaryPage } from "./browser-tabs";
 
 export async function verifyBitTieba(
   context: BrowserContext,
 ): Promise<WebsiteSessionState> {
-  const page = await createTemporaryPage(
+  const page = await openTiebaTemporaryPage(
     context,
     "https://tieba.baidu.com/",
   ).catch((error) => {

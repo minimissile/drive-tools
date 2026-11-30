@@ -522,6 +522,27 @@ test("贴吧：快照仅本地读取，同步不会自动选中新增关注吧�
   }
 });
 
+test("贴吧关注同步：空列表有成功记录，重启保留，读取失败不覆盖", async () => {
+  const f = await fixture();
+  try {
+    assert.equal(f.service.store.followedSync(f.account.id), null);
+    f.forums = [];
+    await f.service.syncForums({ accountId: f.account.id });
+    const synced = f.service.store.followedSync(f.account.id);
+    assert.equal(synced?.count, 0);
+    assert.equal(synced?.uid, f.service.snapshot().accounts[0].uid);
+    f.restart();
+    assert.deepEqual(f.service.store.followedSync(f.account.id), synced);
+    f.ports.tieba!.listForums = async () => {
+      throw new Error("官网关注列表暂不可读");
+    };
+    await assert.rejects(f.service.syncForums({ accountId: f.account.id }), /官网关注列表暂不可读/);
+    assert.deepEqual(f.service.store.followedSync(f.account.id), synced);
+  } finally {
+    await f.close();
+  }
+});
+
 test("贴吧观察：名称严格规范、去重和首批候选，网址仅经官方首页转换工具", () => {
   assert.equal(
     normalizeTiebaForumName("  Ｏｆｆｉｃｅ  技巧  "),

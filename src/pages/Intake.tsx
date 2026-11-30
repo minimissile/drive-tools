@@ -15,7 +15,11 @@ import {
 } from "../resources/ResourceSimilarity";
 import { useIpcQuery } from "../api/useIpcQuery";
 import { QueryError } from "../ui/QueryError";
-import { defaultResourceCategories } from "../../shared/intake";
+import {
+  defaultIntakeCategory,
+  normalizeResourceCategory,
+  resourceCategoryOptions,
+} from "../../shared/resource-categories";
 import {
   parseResourceKeywordText,
   resourceKeywordLimit,
@@ -53,6 +57,7 @@ import { Button, Empty, Field, Notice, Panel } from "../ui/primitives";
 import { accountLabel, providerName } from "../resources/labels";
 import { SourceContents, type ShareParent } from "../resources/SourceContents";
 import type { Provider, RemoteFile, ShareInspection } from "../../shared/types";
+import { abandonedTransferCheckpoint } from "../../shared/transfer-recovery";
 export default function Intake() {
   const { data } = useAppData(),
     { activeAccounts, select, resource } = useAppSelection(),
@@ -85,7 +90,9 @@ export default function Intake() {
       sourceText: priorCopy?.source?.url ?? existing?.sourceUrl ?? "",
       code: "",
       title: existing?.title ?? "",
-      category: existing?.category ?? "效率办公",
+      category: existing
+        ? normalizeResourceCategory(existing.category, existing.title)
+        : defaultIntakeCategory,
       tags: existing?.tags.join("，") ?? "",
       keywords: initialIntakeKeywords(existing?.searchKeywords),
       summary: existing?.summary ?? "",
@@ -101,6 +108,7 @@ export default function Intake() {
       const parsed = parseIntakeDraft(value);
       return {
         ...parsed,
+        category: normalizeResourceCategory(parsed.category, parsed.title),
         keywords:
           parsed.keywords ?? initialIntakeKeywords(existing?.searchKeywords),
       };
@@ -120,14 +128,18 @@ export default function Intake() {
     isOwnResource: draftOwnResource,
   } = draft.value;
   const hasAccounts = data!.accounts.some((account) => account.enabled);
-  const intakeModeLocked = !!priorCopy && priorCopy.status !== "draft";
+  const reopenedTransfer = !!priorCopy && priorCopy.status === "draft" &&
+    (priorCopy.reopenedTransfer || data!.jobs.find((job) => job.copyId === priorCopy.id && job.kind === "transfer")?.checkpoint === abandonedTransferCheckpoint);
+  const canRetarget = priorCopy?.reopenedTransfer === true && existing?.sourceKind === "share" && existing.copies.length === 1;
+  const destinationLocked = !!priorCopy && !canRetarget;
+  const intakeModeLocked = !!priorCopy && (priorCopy.status !== "draft" || reopenedTransfer);
   const isOwnResource = intakeModeLocked ? priorOwnResource : draftOwnResource;
   const [step, setStep] = useState<"info" | "keywords" | "files">("info");
   const [keywordSearching, setKeywordSearching] = useState(false);
   const [resetRevision, setResetRevision] = useState(0);
   const keywordWords = parseResourceKeywordText(keywords.text);
   const tooManyKeywords = keywordWords.length > resourceKeywordLimit;
-  const canTransfer = !priorCopy?.source && !isOwnResource && priorCopy?.status !== "ready";
+  const canTransfer = !priorCopy?.source && !isOwnResource && (!priorCopy || priorCopy.status === "draft");
   const currentStep = step === "files" && !canTransfer ? "keywords" : step;
   const stepRegion = useRef<HTMLDivElement>(null);
   const previousStep = useRef(currentStep);
@@ -141,8 +153,6 @@ export default function Intake() {
     stepRegion.current?.scrollIntoView({ block: "start" });
     stepRegion.current?.focus({ preventScroll: true });
   }, [currentStep]);
-  const setProvider = (provider: Provider) => draft.update({ provider });
-  const setAccountId = (accountId: string) => draft.update({ accountId });
   const setCode = (code: string) => draft.update({ code });
   const setTitle = (title: string) => draft.update({ title });
   const setCategory = (category: string) => draft.update({ category });
@@ -182,17 +192,29 @@ export default function Intake() {
     title,
     provider,
     excludeId: existing?.id,
-    originalTitle: priorCopy && existing?.category ? existing.title : undefined,
+    originalTitle:
+      priorCopy && existing?.category &&
+      provider === (priorCopy.source?.provider ?? existing.provider)
+        ? existing.title
+        : undefined,
     invalidate: data?.resources,
   });
   const changeProvider = (value: Provider) => {
     setRequestedCheckAccount("");
-    setProvider(value);
-    setAccountId(chooseAccount(value));
-    setDirectory(
-      data!.accounts.find((a) => a.id === chooseAccount(value))
-        ?.defaultDirectory ?? "/盘序资源",
-    );
+    const nextAccountId = chooseAccount(value);
+    const nextSource = canRetarget && existing
+      ? value !== existing.provider && sourceText.trim() === existing.sourceUrl
+        ? { sourceText: "", code: "" }
+        : value === existing.provider && !sourceText.trim()
+          ? { sourceText: existing.sourceUrl, code: "" }
+          : undefined
+      : undefined;
+    draft.update({
+      provider: value,
+      accountId: nextAccountId,
+      directory: data!.accounts.find((a) => a.id === nextAccountId)?.defaultDirectory ?? "/盘序资源",
+      ...nextSource,
+    });
     setInspection(null);
     setInspectionLoading(false);
     setInspectionError("");
@@ -258,7 +280,7 @@ export default function Intake() {
     link.validation?.status === "unavailable" &&
     link.validation.errorCode === "AUTH_EXPIRED" &&
     link.validation.accountId === accountId;
-  const alternativeAccount = !priorCopy
+  const alternativeAccount = !destinationLocked
     ? data!.accounts.find(
         (item) =>
           item.id === chooseAccount(provider) &&
@@ -339,7 +361,7 @@ export default function Intake() {
       sourceText: "",
       code: "",
       title: "",
-      category: "效率办公",
+      category: defaultIntakeCategory,
       tags: "",
       summary: "",
       keywords: initialIntakeKeywords(),
@@ -672,7 +694,7 @@ export default function Intake() {
                       <Field
                         label={indexedOwned ? "本人网盘文件来源" : "网盘分享链接"}
                         required
-                        hint={indexedOwned ? "本人网盘目录来源已固定，分享在资源中单独创建" : "支持整段分享文案"}
+                        hint={indexedOwned ? "本人网盘目录来源已固定，分享在资源中单独创建" : canRetarget ? "更换网盘类型时，请提供该网盘的分享链接" : reopenedTransfer ? "可更换为同一网盘的新分享链接" : "支持整段分享文案"}
                       >
                         <textarea
                           aria-label={indexedOwned ? "本人网盘文件来源" : "网盘分享链接"}
@@ -684,7 +706,7 @@ export default function Intake() {
                             undefined
                           }
                           value={indexedOwned ? priorCopy?.files.map(file => file.path ?? file.name).join("\n") ?? "本人网盘文件" : sourceText}
-                          disabled={!!existing}
+                          disabled={!!existing && !reopenedTransfer}
                           placeholder="粘贴百度、夸克、UC、迅雷、光鸭或 PikPak 分享文案"
                           onBlur={() => void link.validate()}
                           onChange={(e) => {
@@ -804,10 +826,7 @@ export default function Intake() {
                           kind="category"
                           label="分类"
                           value={category}
-                          items={
-                            options.data?.categories ??
-                            defaultResourceCategories
-                          }
+                          items={resourceCategoryOptions(options.data?.categories)}
                           accountId={accountId}
                           onValueChange={setCategory}
                           onAdded={options.reload}
@@ -921,8 +940,9 @@ export default function Intake() {
                     <div className="fields">
                       <Field label="网盘类型">
                         <Select
+                          aria-label="网盘类型"
                           value={provider}
-                          disabled={!!priorCopy}
+                          disabled={destinationLocked || submitting || preparing}
                           onValueChange={(nextValue) => {
                             link.invalidate();
                             inspectionRevision.current++;
@@ -946,7 +966,7 @@ export default function Intake() {
                             isOwnResource ? "资源所属账号" : "转存与分享账号"
                           }
                           value={accountId}
-                          disabled={!!priorCopy}
+                          disabled={destinationLocked || submitting || preparing}
                           onValueChange={changeAccount}
                           items={[
                             {
@@ -986,7 +1006,7 @@ export default function Intake() {
                             kind="directory"
                             label="目标目录"
                             value={directory}
-                            disabled={!!priorCopy}
+                            disabled={destinationLocked || submitting || preparing}
                             accountId={accountId}
                             items={
                               options.data?.directories ?? [
@@ -1006,7 +1026,9 @@ export default function Intake() {
                     <small>
                       {isOwnResource
                         ? "选择保存这份资源的本人账号。直接入库无需读取文件或转存，分享归属可在资源库中手动核验。"
-                        : "转存和创建分享都使用此账号。已有副本不能通过编辑资料改绑。"}
+                        : destinationLocked
+                          ? "当前副本已绑定此账号，用于转存和创建分享。"
+                          : "转存和创建分享都使用所选账号，提交任务时锁定。"}
                     </small>
                     {!isOwnResource && account?.status !== "connected" ? (
                       <div className="row" style={{ marginTop: 10 }}>

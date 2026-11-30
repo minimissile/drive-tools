@@ -28,13 +28,46 @@ import {
   validateShareOptions,
 } from "./share-options";
 
+type ShareData = {
+  id: string;
+  owner: string;
+  title: string;
+  authorization: string;
+};
+
+const transferItemErrors: Record<number, string> = {
+  [-30]: "目标文件已存在",
+  [-32]: "目标网盘空间不足",
+  [-33]: "超出单次转存文件数上限",
+  120: "超出单次转存文件数上限",
+  130: "超出单次转存文件数上限",
+};
+
+function transferBatchError(result: JsonObject) {
+  const codes = Array.isArray(result.info)
+    ? [...new Set(result.info.map((item) => Number(item?.errno)))]
+        .filter((code) => Number.isSafeInteger(code) && code !== 0)
+        .slice(0, 8)
+    : [];
+  const details = codes.map((code) =>
+    transferItemErrors[code]
+      ? `${transferItemErrors[code]}（${code}）`
+      : `文件错误码 ${code}`,
+  );
+  return new AppError(
+    "PARTIAL_SUCCESS",
+    `百度转存返回错误码 12${details.length ? `，${details.join("、")}` : "，未提供文件级错误码"}。请核对目标目录。`,
+    true,
+  );
+}
+
 // Parse only data literals. Remote HTML is never evaluated as JavaScript.
 export function extractBaiduShareData(html: string): JsonObject {
   const marker = html.indexOf("loginstate");
   if (marker < 0)
     throw new AppError(
       "SHARE_PAGE_CHANGED",
-      "百度分享页面未提供可识别的数据，请在账号窗口检查登录及提取码。",
+      "百度返回页缺少分享数据，请在账号窗口检查登录、提取码或验证提示。",
     );
   for (let start = marker; start >= Math.max(0, marker - 3000); start--) {
     if (html[start] !== "{") continue;
@@ -72,7 +105,7 @@ export function extractBaiduShareData(html: string): JsonObject {
   }
   throw new AppError(
     "SHARE_PAGE_CHANGED",
-    "百度分享页结构已变化，未执行转存，请人工检查分享页。",
+    "未能从百度返回页识别分享信息，请打开官方分享页核对。",
   );
 }
 export class BaiduProvider implements DriveProvider {
@@ -110,6 +143,8 @@ export class BaiduProvider implements DriveProvider {
     );
     const code = Number(result.errno ?? result.error_code ?? 0);
     if (code) {
+      if (path === "/share/transfer" && code === 12)
+        throw transferBatchError(result);
       if ([-6, -4, 110, 111, 9019].includes(code))
         throw new AppError(
           "AUTH_EXPIRED",
@@ -172,10 +207,14 @@ export class BaiduProvider implements DriveProvider {
     });
     return normalizeCapacity(result.total, result.used);
   }
-  private async shareData(account: Account, source: ShareInput) {
+  private async shareData(
+    account: Account,
+    source: ShareInput,
+  ): Promise<ShareData> {
     const short = source.shareKey.startsWith("1")
       ? source.shareKey.slice(1)
       : source.shareKey;
+    let authorization = "";
     if (source.code) {
       const result = await this.request(
         account,
@@ -183,13 +222,19 @@ export class BaiduProvider implements DriveProvider {
         { surl: short, t: Date.now() },
         { pwd: source.code, vcode: "", vcode_str: "" },
       );
-      if (result.randsk)
+      if (typeof result.randsk === "string" && result.randsk) {
         await this.transport.setCookie?.(
           account.id,
           "https://pan.baidu.com",
           "BDCLND",
-          String(result.randsk),
+          result.randsk,
         );
+        try {
+          authorization = decodeURIComponent(result.randsk);
+        } catch {
+          authorization = result.randsk;
+        }
+      }
     }
     const html = await this.transport.text(account.id, source.url, {
       headers: { Referer: "https://pan.baidu.com/disk/home" },
@@ -202,7 +247,12 @@ export class BaiduProvider implements DriveProvider {
         "SHARE_PAGE_CHANGED",
         "百度分享元信息不完整，未继续转存。",
       );
-    return parsed;
+    return {
+      id: String(parsed.shareid),
+      owner: String(parsed.share_uk),
+      title: String(parsed.share_title ?? ""),
+      authorization,
+    };
   }
   async inspect(
     account: Account,
@@ -210,10 +260,18 @@ export class BaiduProvider implements DriveProvider {
     parentId = "0",
     page = 1,
   ): Promise<ShareInspection> {
-    const data = await this.shareData(account, source);
+    return this.inspectShareData(account, source, await this.shareData(account, source), parentId, page);
+  }
+  private async inspectShareData(
+    account: Account,
+    source: ShareInput,
+    data: ShareData,
+    parentId: string,
+    page: number,
+  ): Promise<ShareInspection> {
     const query: Record<string, string | number> = {
-      uk: String(data.share_uk),
-      shareid: String(data.shareid),
+      uk: data.owner,
+      shareid: data.id,
       page,
       num: 100,
       order: "name",
@@ -229,7 +287,7 @@ export class BaiduProvider implements DriveProvider {
       throw new AppError("REMOTE_SCHEMA_CHANGED", "百度未返回分享文件列表。");
     return {
       shareKey: source.shareKey,
-      title: String(data.share_title ?? ""),
+      title: data.title,
       files: result.list.map((r: JsonObject) =>
         normalizeRemoteFile(r, this.id, parentId),
       ),
@@ -433,31 +491,83 @@ export class BaiduProvider implements DriveProvider {
     _folderId: string,
     path: string,
   ) {
-    if (!selected.length || selected.length > 100)
-      throw new AppError(
-        "FILE_SELECTION_LIMIT",
-        "单次请选择1–100个顶层文件或目录。",
-      );
+    const prepared = await this.openTransferSource(account, source);
+    const submit = await prepared.prepare(selected, path);
+    return submit();
+  }
+  async openTransferSource(account: Account, source: ShareInput) {
     const data = await this.shareData(account, source);
-    const session = await this.sessionData(account);
+    return {
+      inspect: (parentId: string, page: number) =>
+        this.inspectShareData(account, source, data, parentId, page),
+      prepare: async (selected: RemoteFile[], path: string) => {
+        if (!selected.length || selected.length > 100)
+          throw new AppError(
+            "FILE_SELECTION_LIMIT",
+            "单次请选择1–100个顶层文件或目录。",
+          );
+        if (selected.some((file) => !/^[1-9]\d*$/.test(file.id)))
+          throw new AppError(
+            "REMOTE_SCHEMA_CHANGED",
+            "百度文件 ID 格式异常，请重新读取分享。",
+          );
+        const { token, uid } = await this.sessionData(account);
+        if (account.uid && uid !== account.uid)
+          throw new AppError("ACCOUNT_UID_MISMATCH", "当前百度会话与转存账号不一致。");
+        return () => this.submitTransfer(account, data, token, selected, path);
+      },
+    };
+  }
+  private async submitTransfer(
+    account: Account,
+    data: ShareData,
+    token: string,
+    selected: RemoteFile[],
+    path: string,
+  ) {
     const result = await this.request(
       account,
       "/share/transfer",
       {
-        shareid: String(data.shareid),
-        from: String(data.share_uk),
-        bdstoken: session.token,
+        shareid: data.id,
+        from: data.owner,
+        ...(data.authorization ? { sekey: data.authorization } : {}),
+        bdstoken: token,
         async: 1,
       },
-      { fsidlist: JSON.stringify(selected.map((f) => f.id)), path },
+      // The web client posts JSON numbers. Keep the decimal text intact to avoid rounding large IDs.
+      { fsidlist: `[${selected.map((file) => file.id).join(",")}]`, path },
     );
-    if (!result.taskid && !result.extra?.list && !result.info)
+    const id = result.task_id ?? result.taskid;
+    const taskId =
+      (typeof id === "string" || (typeof id === "number" && Number.isSafeInteger(id))) &&
+      /^[1-9]\d*$/.test(String(id))
+        ? String(id)
+        : null;
+    const confirmedFiles = (Array.isArray(result.extra?.list) && result.extra.list.length) ||
+      (Array.isArray(result.info) && result.info.length);
+    if (!taskId && !confirmedFiles)
       throw new AppError(
         "UNCERTAIN_REMOTE_RESULT",
         "百度未返回明确的转存结果，请先核对远端目录。",
         true,
       );
-    return { taskId: result.taskid ? String(result.taskid) : null };
+    return { taskId };
+  }
+  async pollTransfer(account: Account, taskId: string) {
+    const result = await this.request(account, "/share/taskquery", {
+      taskid: taskId,
+    });
+    const rawCode = Number(result.task_errno ?? 0);
+    const code = Number.isSafeInteger(rawCode) ? rawCode : 0;
+    const detail = transferItemErrors[code] ?? "错误码";
+    if (code || result.status === "failed")
+      throw new AppError(
+        "REMOTE_TASK_FAILED",
+        `百度远端转存失败${code ? `（${detail} ${code}）` : ""}，请核对目标目录。`,
+        true,
+      );
+    return result.status === "success" || Number(result.status) === 2;
   }
   async poll(account: Account, taskId: string) {
     const result = await this.request(account, "/api/taskquery", {

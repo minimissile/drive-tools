@@ -494,22 +494,25 @@ export class BitBrowser {
           "BIT_DRIVE_PROFILE_UNSTABLE",
           "后台环境需要保留登录态与固定指纹，请在比特中关闭每次启动随机指纹及启动清理 Cookie。",
         );
-      const response = await this.call(
-        "/browser/open",
-        {
-          id: profileId,
-          args: [
-            "--headless",
-            "--enable-automation",
-            "--panxu-drive-headless",
-            this.lifecycle.token,
-          ],
-          loadExtensions: true,
-          ignoreDefaultUrls: true,
-        },
-        expectedUrl,
-      );
-      const endpoint = String(response.data?.ws ?? "");
+      let endpoint = await this.existingEndpoint(profileId);
+      if (!endpoint) {
+        const response = await this.call(
+          "/browser/open",
+          {
+            id: profileId,
+            args: [
+              "--headless",
+              "--enable-automation",
+              "--panxu-drive-headless",
+              this.lifecycle.token,
+            ],
+            loadExtensions: true,
+            ignoreDefaultUrls: true,
+          },
+          connector,
+        );
+        endpoint = String(response.data?.ws ?? "");
+      }
       const debug = validateLoopback(endpoint, true);
       if (!["ws:", "wss:"].includes(debug.protocol))
         throw new AppError(

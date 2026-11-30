@@ -2,6 +2,8 @@ import { z } from "zod";
 import { contentImageSchema, type ContentImage } from "./content-sources";
 import type { WebsiteAccount } from "./website-accounts";
 import type { JianshuCollectInput } from "./jianshu-sources";
+import { parseJianshuSourceReference } from "./jianshu-sources";
+import type { jianshuRichFormat } from "./jianshu-markup";
 
 export const jianshuIdSchema = z.string().regex(/^jianshu_[\w-]{1,100}$/);
 export const jianshuSourceIdSchema = z
@@ -34,6 +36,20 @@ export interface JianshuVersion {
 }
 export type JianshuStage =
   "editing" | "preparing" | "prepared" | "uncertain" | "published";
+
+/** A published resource redirect is a stable, credential-free public /go address. */
+export function jianshuResourceRedirectUrl(
+  value?: string | null,
+): string | null {
+  const url = value ? URL.parse(value) : null;
+  return url?.protocol === "https:" &&
+    !url.search &&
+    !url.hash &&
+    parseJianshuSourceReference(url.href) &&
+    /^\/go\/[A-Za-z0-9_-]{8,32}$/.test(url.pathname)
+    ? url.href
+    : null;
+}
 
 /** A writer notebook is not a draft checkpoint: resuming requires a specific note. */
 export function jianshuDraftUrl(
@@ -72,6 +88,10 @@ export const jianshuFillCheckpointSchema = z
       .regex(/^[a-f0-9]{64}$/)
       .optional(),
     textHash: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    formatHash: z
       .string()
       .regex(/^[a-f0-9]{64}$/)
       .optional(),
@@ -150,7 +170,10 @@ export interface JianshuIssue {
 export interface JianshuDelivery {
   text: string;
   html: string;
+  /** Missing for previously exported and published deliveries. */
+  format?: typeof jianshuRichFormat;
   resourceUrl: string | null;
+  redirectUrl?: string;
   sourceUrls: string[];
   /** Ephemeral SecretStore value; never persisted by article/settings workflows. */
   resourceCode?: string;

@@ -5,21 +5,18 @@ import type {
   DistributionSubmitResult,
 } from "../shared/distribution";
 import { AppError } from "../core/errors";
-import { pikasooPageScript, pikasooReceipt } from "./pikasoo-distribution-page";
+import {
+  pikasooPageScript,
+  pikasooReceipt,
+  type PikasooFormCheck,
+} from "./pikasoo-distribution-page";
+import { distributionHttpServerError } from "./distribution-page";
 
-interface VerificationWait {
-  resolve(): void;
-  reject(error: unknown): void;
-  text: string;
-  continuing: boolean;
-}
-
-/** One official page survives the human CAPTCHA step; no CAPTCHA travels through IPC or storage. */
+/** Users submit the official form. The session tracks the request without handling the CAPTCHA. */
 export class PikasooDistributionSession {
   private window?: BrowserWindow;
   private key = "";
   private loading?: Promise<void>;
-  private waiting?: VerificationWait;
   private phase: "idle" | "waiting" | "submitting" | "uncertain" = "idle";
   private managedText = "";
   private busy = false;
@@ -28,15 +25,7 @@ export class PikasooDistributionSession {
     private allowed: (url: string) => boolean,
   ) {}
   isOpen() {
-    return (
-      this.busy ||
-      !!this.loading ||
-      !!(
-        this.window &&
-        !this.window.isDestroyed() &&
-        (this.phase !== "idle" || this.window.isVisible())
-      )
-    );
+    return this.busy || !!this.loading || this.phase !== "idle";
   }
   private async getWindow() {
     const profile = this.profile();
@@ -76,13 +65,6 @@ export class PikasooDistributionSession {
         if (this.window !== window) return;
         this.window = undefined;
         this.loading = undefined;
-        this.waiting?.reject(
-          new AppError(
-            "DISTRIBUTION_VERIFICATION_CLOSED",
-            "验证码窗口已关闭，本批尚未发送；重新开始后可继续。",
-          ),
-        );
-        this.waiting = undefined;
         this.phase = "idle";
         this.managedText = "";
       });
@@ -108,11 +90,11 @@ export class PikasooDistributionSession {
       );
     return this.window;
   }
-  private async ensureForm(window: BrowserWindow) {
+  private async ensureForm(window: BrowserWindow, managedText = "") {
     for (let attempt = 0; attempt < 40; attempt++) {
       await window.webContents.executeJavaScript(pikasooPageScript("open"));
       const state = (await window.webContents.executeJavaScript(
-        pikasooPageScript("inspect"),
+        pikasooPageScript("inspect", managedText),
       )) as Pick<DistributionReadiness, "status" | "message">;
       if (state.status === "ready" || state.message.includes("未提交内容"))
         return state;
@@ -126,9 +108,30 @@ export class PikasooDistributionSession {
   async open() {
     const window = await this.getWindow();
     if (!this.busy && this.phase === "idle") await this.ensureForm(window);
+    if (this.phase === "waiting") await this.restoreForm(window);
     window.setTitle("皮卡搜索 · 内容分发 · 人工验证码");
     window.show();
     window.focus();
+  }
+  private async restoreForm(window: BrowserWindow) {
+    const text = this.managedText;
+    const result: PikasooFormCheck = await window.webContents.executeJavaScript(
+      pikasooPageScript("check", text),
+    );
+    if (result.status === "ready") return;
+    if (result.status === "invalid")
+      throw new AppError("DISTRIBUTION_FORM_UNAVAILABLE", result.message);
+    const state = await this.ensureForm(window, text);
+    if (this.phase !== "waiting" || this.managedText !== text)
+      throw new AppError(
+        "DISTRIBUTION_STOPPED",
+        "当前批次已变动，请返回盘序查看进度。",
+      );
+    if (state.status !== "ready")
+      throw new AppError("DISTRIBUTION_FORM_UNAVAILABLE", state.message);
+    await window.webContents.executeJavaScript(
+      pikasooPageScript("fill", text, text),
+    );
   }
   async inspect(): Promise<DistributionReadiness> {
     if (this.busy || this.phase === "uncertain")
@@ -155,32 +158,6 @@ export class PikasooDistributionSession {
       this.busy = false;
     }
   }
-  async continue() {
-    const pending = this.waiting,
-      window = this.window;
-    if (!pending || pending.continuing || !window || window.isDestroyed())
-      throw new AppError(
-        "DISTRIBUTION_NOT_WAITING",
-        "当前没有等待验证码的批次，请刷新进度。",
-      );
-    pending.continuing = true;
-    try {
-      await window.webContents.executeJavaScript(
-        pikasooPageScript("check", pending.text),
-      );
-      if (this.waiting !== pending)
-        throw new AppError(
-          "DISTRIBUTION_STOPPED",
-          "该批次已暂停或窗口已关闭。",
-        );
-      this.waiting = undefined;
-      pending.resolve();
-      return true;
-    } catch (error) {
-      pending.continuing = false;
-      throw error;
-    }
-  }
   async submit(
     text: string,
     beforeSubmit: () => Promise<void>,
@@ -193,87 +170,51 @@ export class PikasooDistributionSession {
         "皮卡搜索仍有待处理的批次，请先核对官网。",
       );
     this.busy = true;
-    let checkpoint = false,
-      managed = false;
+    let checkpoint = false;
     try {
       const window = await this.getWindow();
       signal.throwIfAborted();
-      await this.ensureForm(window);
-      signal.throwIfAborted();
-      await window.webContents.executeJavaScript(
-        pikasooPageScript("fill", text, this.managedText),
-      );
-      managed = true;
-      this.managedText = text;
-      this.phase = "waiting";
-      const gate = this.waitForHuman(text, signal);
-      try {
-        onWaiting();
-        window.setTitle("皮卡搜索 · 内容分发 · 人工验证码");
-        window.show();
-        window.focus();
-      } catch (error) {
-        this.waiting?.reject(error);
+      if (this.managedText) {
+        // Start a fresh official form after a known failure, including a new CAPTCHA.
+        await window.webContents.executeJavaScript(
+          pikasooPageScript("reset", "", this.managedText),
+        );
+        this.managedText = "";
       }
-      await gate;
+      const state = await this.ensureForm(window);
       signal.throwIfAborted();
-      await window.webContents.executeJavaScript(
-        pikasooPageScript("check", text),
+      if (state.status !== "ready")
+        throw new AppError("DISTRIBUTION_FORM_UNAVAILABLE", state.message);
+      const result = await this.trackSubmission(
+        window,
+        text,
+        signal,
+        onWaiting,
+        async () => {
+          signal.throwIfAborted();
+          await beforeSubmit();
+          checkpoint = true;
+          this.phase = "submitting";
+        },
       );
-      this.phase = "submitting";
-      const result = await this.send(window, text, async () => {
-        signal.throwIfAborted();
-        await beforeSubmit();
-        checkpoint = true;
-      });
       if (result.status === "uncertain")
         this.phase = !window.isDestroyed() ? "uncertain" : "idle";
-      else {
-        this.phase = "idle";
-        if (result.status === "accepted") {
-          this.managedText = "";
-          window.hide();
-        }
-      }
+      else this.phase = "idle";
       return result;
     } catch (error) {
       if (checkpoint)
         this.phase =
           this.window && !this.window.isDestroyed() ? "uncertain" : "idle";
-      else if (managed && this.window && !this.window.isDestroyed())
-        this.window.destroy();
       throw error;
     } finally {
       this.busy = false;
     }
   }
-  private waitForHuman(text: string, signal: AbortSignal) {
-    return new Promise<void>((resolve, reject) => {
-      const abort = () => pending.reject(signal.reason);
-      const cleanup = () => {
-        signal.removeEventListener("abort", abort);
-        if (this.waiting === pending) this.waiting = undefined;
-      };
-      const pending: VerificationWait = {
-        text,
-        continuing: false,
-        resolve: () => {
-          cleanup();
-          resolve();
-        },
-        reject: (error) => {
-          cleanup();
-          reject(error);
-        },
-      };
-      this.waiting = pending;
-      signal.addEventListener("abort", abort, { once: true });
-      if (signal.aborted) abort();
-    });
-  }
-  private async send(
+  private async trackSubmission(
     window: BrowserWindow,
     text: string,
+    signal: AbortSignal,
+    onWaiting: () => void,
     beforeSubmit: () => Promise<void>,
   ): Promise<DistributionSubmitResult> {
     const debug = window.webContents.debugger;
@@ -281,40 +222,103 @@ export class PikasooDistributionSession {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let requestId = "",
       status = 0;
+    let claimed = false;
+    let released = false;
     let finish!: (result: DistributionSubmitResult) => void;
+    let rejectReceipt!: (error: unknown) => void;
     const uncertain = (): DistributionSubmitResult => ({
       status: "uncertain",
       message:
         "皮卡搜索本批回执未知，已保留官网页面，请核对后关闭；禁止自动重投。",
       receipt: "",
     });
-    const receipt = new Promise<DistributionSubmitResult>((resolve) => {
+    const receipt = new Promise<DistributionSubmitResult>((resolve, reject) => {
       finish = resolve;
-      timer = setTimeout(() => resolve(uncertain()), 35000);
+      rejectReceipt = reject;
     });
+    void receipt.catch(() => {});
+    const onAbort = () => {
+      if (!released) rejectReceipt(signal.reason);
+    };
+    const onClosed = () => {
+      if (released) finish(uncertain());
+      else
+        rejectReceipt(
+          new AppError(
+            "DISTRIBUTION_VERIFICATION_CLOSED",
+            "验证码窗口已关闭，本批尚未发送。",
+          ),
+        );
+    };
+    // Pause only the official POST, long enough to durably record it before it leaves the window.
+    const releaseRequest = async (params: Record<string, any>) => {
+      const { request, requestId: pausedId, networkId } = params;
+      if (request.method !== "POST") {
+        await debug.sendCommand("Fetch.continueRequest", {
+          requestId: pausedId,
+        });
+        return;
+      }
+      if (claimed) {
+        await debug.sendCommand("Fetch.failRequest", {
+          requestId: pausedId,
+          errorReason: "Aborted",
+        });
+        return;
+      }
+      claimed = true;
+      const postData =
+        request.postData ??
+        (networkId && request.hasPostData
+          ? (
+              await debug.sendCommand("Network.getRequestPostData", {
+                requestId: networkId,
+              })
+            ).postData
+          : "");
+      const submittedText = new URLSearchParams(postData)
+        .get("content")
+        ?.replace(/\r\n/g, "\n");
+      if (
+        !networkId ||
+        !this.allowed(request.url) ||
+        new URL(request.url).pathname !== "/share-feedback/" ||
+        submittedText !== text
+      ) {
+        await debug.sendCommand("Fetch.failRequest", {
+          requestId: pausedId,
+          errorReason: "Aborted",
+        });
+        throw new AppError(
+          "DISTRIBUTION_FORM_CHANGED",
+          "官网提交的链接和当前批次不一致，本批尚未发送。",
+        );
+      }
+      requestId = networkId;
+      await beforeSubmit();
+      released = true;
+      timer = setTimeout(() => finish(uncertain()), 35000);
+      await debug.sendCommand("Fetch.continueRequest", { requestId: pausedId });
+    };
     const listener = (
       _event: Electron.Event,
       method: string,
       params: Record<string, any>,
     ) => {
-      if (
-        method === "Network.requestWillBeSent" &&
-        params.request?.method === "POST" &&
-        this.allowed(params.request.url)
-      ) {
-        const url = new URL(params.request.url);
-        if (
-          url.pathname === "/share-feedback/" &&
-          new URLSearchParams(params.request.postData ?? "").get("content") ===
-            text
-        )
-          requestId = params.requestId;
+      if (method === "Fetch.requestPaused") {
+        void releaseRequest(params).catch(rejectReceipt);
+        return;
       }
-      if (!requestId || params.requestId !== requestId) return;
+      if (!released || params.requestId !== requestId) return;
       if (method === "Network.responseReceived")
         status = params.response.status;
       if (method === "Network.loadingFailed") finish(uncertain());
-      if (method === "Network.loadingFinished")
+      if (method === "Network.loadingFinished") {
+        const httpError = distributionHttpServerError(status);
+        if (httpError) {
+          finish(httpError);
+          return;
+        }
         void debug
           .sendCommand("Network.getResponseBody", { requestId })
           .then((result) => {
@@ -328,21 +332,47 @@ export class PikasooDistributionSession {
             );
           })
           .catch(() => finish(uncertain()));
+      }
     };
     debug.on("message", listener);
+    debug.once("detach", onClosed);
+    window.once("closed", onClosed);
+    signal.addEventListener("abort", onAbort, { once: true });
     try {
       await debug.sendCommand("Network.enable");
-      await beforeSubmit();
+      await debug.sendCommand("Fetch.enable", {
+        patterns: ["www.pikasoo.top", "pikasoo.top"].map((host) => ({
+          urlPattern: `https://${host}/share-feedback/*`,
+          requestStage: "Request",
+        })),
+      });
+      signal.throwIfAborted();
       await window.webContents.executeJavaScript(
-        pikasooPageScript("submit", text),
+        pikasooPageScript("fill", text),
       );
+      signal.throwIfAborted();
+      this.managedText = text;
+      this.phase = "waiting";
+      onWaiting();
+      window.show();
+      window.focus();
       const result = await receipt;
-      await wait(100); // Let the official callback refresh the CAPTCHA or close its form.
+      await wait(100); // Let the official callback render its receipt.
       return result;
     } finally {
       if (timer) clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      debug.removeListener("detach", onClosed);
+      window.removeListener("closed", onClosed);
+      if (!window.isDestroyed()) {
+        if (!released || !debug.isAttached()) window.destroy();
+        else
+          await window.webContents
+            .executeJavaScript(pikasooPageScript("lock", text))
+            .catch(() => window.destroy());
+      }
       debug.removeListener("message", listener);
-      if (debug.isAttached()) debug.detach();
+      if (!window.isDestroyed() && debug.isAttached()) debug.detach();
     }
   }
 }

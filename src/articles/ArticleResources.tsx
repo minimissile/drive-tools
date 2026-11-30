@@ -1,5 +1,12 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { SmzdmDetail, SmzdmResourceLink } from "../../shared/smzdm";
+import type { SmzdmResourceLink } from "../../shared/smzdm";
+import type {
+  WechatDetail,
+  WechatResourceTransferResult,
+  WechatResourceTransferTarget,
+} from "../../shared/wechat";
+import { stageName } from "../resources/labels";
+import { useTaskFocus } from "../tasks/TaskFocus";
 import {
   DriveResourceDialog,
   type DriveResourceTarget,
@@ -23,7 +30,7 @@ interface ResourceDetail {
     stage: string;
     links: SmzdmResourceLink[];
   };
-  resources: SmzdmDetail["resources"];
+  resources: WechatDetail["resources"];
 }
 export interface ArticleResourceActions<T> {
   sync(id: string): Promise<T>;
@@ -35,6 +42,11 @@ export interface ArticleResourceActions<T> {
     code?: string,
   ): Promise<T>;
   bind(id: string, linkId: string, copyId: string): Promise<T>;
+  transfer?(
+    id: string,
+    revision: number,
+    targets: WechatResourceTransferTarget[],
+  ): Promise<Omit<WechatResourceTransferResult, "detail"> & { detail: T }>;
   create(
     id: string,
     linkId: string,
@@ -50,10 +62,12 @@ export function ArticleResources<T extends ResourceDetail>({
   actions,
   onOpenLink,
   partialSync = false,
+  allowTransfer = false,
 }: {
   detail: T;
   actions: ArticleResourceActions<T>;
   partialSync?: boolean;
+  allowTransfer?: boolean;
   busy: boolean;
   onBusy(value: boolean): void;
   onOpenLink?(link: SmzdmResourceLink): Promise<unknown>;
@@ -64,10 +78,14 @@ export function ArticleResources<T extends ResourceDetail>({
     { edit, navigate } = useAppNavigation(),
     { activeAccounts } = useAppSelection(),
     { refresh, notify } = useAppActions();
+  const { request: focusTask } = useTaskFocus();
   const [accounts, setAccounts] = useState<Record<string, string>>({}),
     [selected, setSelected] = useState<Record<string, string>>({}),
     [pending, setPending] = useState(""),
     [error, setError] = useState("");
+  const [transferErrors, setTransferErrors] = useState<Record<string, string>>(
+    {},
+  );
   const lock = useRef(false),
     alive = useRef(true);
   const [viewing, setViewing] = useState<DriveResourceTarget | null>(null);
@@ -132,6 +150,42 @@ export function ArticleResources<T extends ResourceDetail>({
   const allReplaced = replacedCount === links.length;
   const canSync = partialSync ? readyCount > 0 : allReady;
   const compact = !!actions.replace;
+  const transfer = allowTransfer ? actions.transfer : undefined;
+  const rows = links.map((link) => {
+    const row = detail.resources.find((item) => item.linkId === link.id)!;
+    const matching = (data?.accounts ?? []).filter(
+      (account) => account.provider === link.provider && account.enabled,
+    );
+    const target =
+      matching.find((account) => account.id === accounts[link.id]) ??
+      matching.find(
+        (account) => account.id === activeAccounts[link.provider],
+      ) ??
+      matching.find((account) => account.isDefault) ??
+      matching[0];
+    const linked = !!link.copyId && row.status !== "missing";
+    const candidate =
+      row.candidates.find((item) => item.copyId === selected[link.id]) ??
+      row.candidates[0];
+    return { link, row, matching, target, linked, candidate };
+  });
+  const transferTargets = rows.flatMap(
+    ({
+      link,
+      row,
+      linked,
+      candidate,
+      target,
+    }): WechatResourceTransferTarget[] => {
+      if (link.manual) return [];
+      if (linked)
+        return row.status === "draft" && !row.transferJob
+          ? [{ linkId: link.id }]
+          : [];
+      if (candidate) return [{ linkId: link.id, copyId: candidate.copyId }];
+      return target ? [{ linkId: link.id, accountId: target.id }] : [];
+    },
+  );
   const run = async (id: string, action: (current: T) => Promise<void>) => {
     if (lock.current || busy) return;
     lock.current = true;
@@ -157,25 +211,72 @@ export function ArticleResources<T extends ResourceDetail>({
       title="正文网盘链接"
       className={compact ? "article-resources-compact" : undefined}
       extra={
-        canSync ? (
-          <Button
-            primary={!allReplaced}
-            disabled={busy || !!pending || !editable}
-            onClick={() =>
-              void run("sync", async () => {
-                const next = await actions.sync(detail.article.id);
-                if (alive.current) onChanged(next);
-              })
-            }
-          >
-            {pending === "sync"
-              ? "正在替换…"
-              : allReplaced
-                ? "重新同步链接"
-                : partialSync && !allReady
-                  ? "替换已就绪链接"
-                  : "替换正文链接"}
-          </Button>
+        canSync || (transfer && links.length > 0) ? (
+          <div className="article-resource-actions">
+            {transfer && links.length > 0 ? (
+              <Button
+                primary={!canSync}
+                disabled={
+                  busy || !!pending || !editable || !transferTargets.length
+                }
+                onClick={() =>
+                  void run("transfer", async (current) => {
+                    setTransferErrors({});
+                    const result = await transfer(
+                      current.article.id,
+                      current.article.revision,
+                      transferTargets,
+                    );
+                    if (!alive.current) return;
+                    onChanged(result.detail);
+                    setTransferErrors(
+                      Object.fromEntries(
+                        result.failed.map(({ linkId, message }) => [
+                          linkId,
+                          message,
+                        ]),
+                      ),
+                    );
+                    const summary = [
+                      result.queued ? `已创建 ${result.queued} 个转存任务` : "",
+                      result.reused ? `已复用 ${result.reused} 个副本` : "",
+                      result.failed.length
+                        ? `${result.failed.length} 条未提交`
+                        : "",
+                    ]
+                      .filter(Boolean)
+                      .join("，");
+                    notify(
+                      `${summary}。`,
+                      result.failed.length ? "warning" : "success",
+                    );
+                  })
+                }
+              >
+                {pending === "transfer" ? "正在读取分享…" : "一键转存"}
+              </Button>
+            ) : null}
+            {canSync ? (
+              <Button
+                primary={!allReplaced}
+                disabled={busy || !!pending || !editable}
+                onClick={() =>
+                  void run("sync", async () => {
+                    const next = await actions.sync(detail.article.id);
+                    if (alive.current) onChanged(next);
+                  })
+                }
+              >
+                {pending === "sync"
+                  ? "正在替换…"
+                  : allReplaced
+                    ? "重新同步链接"
+                    : partialSync && !allReady
+                      ? "替换已就绪链接"
+                      : "替换正文链接"}
+              </Button>
+            ) : null}
+          </div>
         ) : undefined
       }
     >
@@ -198,28 +299,19 @@ export function ArticleResources<T extends ResourceDetail>({
                     : `已备好 ${readyCount} / ${links.length} 个副本。全部就绪后即可替换正文链接。`}
           </p>
           <div className="article-resource-list">
-            {links.map((link, i) => {
-              const row = detail.resources.find((r) => r.linkId === link.id)!;
-              const matching = (data?.accounts ?? []).filter(
-                (a) => a.provider === link.provider && a.enabled,
-              );
-              const target =
-                matching.find((a) => a.id === accounts[link.id]) ??
-                matching.find((a) => a.id === activeAccounts[link.provider]) ??
-                matching.find((a) => a.isDefault) ??
-                matching[0];
+            {rows.map((entry, i) => {
+              const { link, row, matching, target, linked, candidate } = entry;
               const accountId = target?.id ?? "";
-              const linked = !!link.copyId && row.status !== "missing";
               const ready = linked && row.status === "ready";
               const replaced = !!link.manual || (ready && !!link.ownUrl);
               const linkedAccount = linked
                 ? row.candidates.find(({ copyId }) => copyId === link.copyId)
                     ?.account
                 : undefined;
-              const candidate =
-                row.candidates.find((c) => c.copyId === selected[link.id]) ??
-                row.candidates[0];
               const canReuse = !linked && !!candidate;
+              const job = linked && !ready ? row.transferJob : undefined;
+              const transferError =
+                !job && !ready && !link.manual && transferErrors[link.id];
               const newResource = (
                 <div className="article-resource-new">
                   {matching.length > 1 ? (
@@ -313,7 +405,9 @@ export function ArticleResources<T extends ResourceDetail>({
                           : ready
                             ? "待替换"
                             : linked
-                              ? "待归档"
+                              ? job
+                                ? stageName(job.stage)
+                                : "待归档"
                               : canReuse
                                 ? "有现成副本"
                                 : "待入库"}
@@ -441,6 +535,16 @@ export function ArticleResources<T extends ResourceDetail>({
                   ) : null}
                   {!linked ? (
                     intakeAction
+                  ) : job ? (
+                    <Button
+                      disabled={busy || !!pending}
+                      onClick={() => {
+                        focusTask({ kind: "job", id: job.id });
+                        navigate("tasks");
+                      }}
+                    >
+                      查看转存任务
+                    </Button>
                   ) : !ready ? (
                     <Button
                       disabled={busy || !!pending || !editable}
@@ -462,8 +566,14 @@ export function ArticleResources<T extends ResourceDetail>({
                     <div className="article-resource-line">
                       <div className="article-resource-description">
                         {info}
-                        {linked && !ready ? (
-                          <small className="muted">{row.message}</small>
+                        {transferError ? (
+                          <small role="status" className="muted">
+                            {transferError}
+                          </small>
+                        ) : linked && !ready && (!job || job.error) ? (
+                          <small className="muted">
+                            {job?.error ?? row.message}
+                          </small>
                         ) : null}
                         {!link.manual &&
                         link.ownUrl &&

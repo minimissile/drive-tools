@@ -1,0 +1,73 @@
+.workflow-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.workflow-progress li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+.workflow-progress li + li::before {
+  content: "";
+  width: 16px;
+  height: 1px;
+  margin-right: var(--space-2);
+  background: var(--line);
+}
+.workflow-progress-marker {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.workflow-progress li[data-state="current"] {
+  color: var(--blue);
+  font-weight: 500;
+}
+.workflow-progress li[data-state="current"] .workflow-progress-marker {
+  color: var(--on-blue);
+  background: var(--blue);
+  border-color: var(--blue);
+}
+.workflow-progress li[data-state="complete"] .workflow-progress-marker {
+  color: var(--green);
+  background: var(--green-bg);
+  border-color: transparent;
+}
+.workflow-progress-label,
+.workflow-progress button {
+  min-height: var(--control-compact-height);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.workflow-progress button {
+  padding: 0;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.workflow-progress button:disabled,
+.workflow-progress button[aria-current] {
+  cursor: default;
+}
+.workflow-progress button:enabled:not([aria-current]):hover {
+  color: var(--blue);
+}

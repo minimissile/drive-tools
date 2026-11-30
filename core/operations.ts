@@ -1,6 +1,8 @@
 import { id, now, parseJson } from "./database";
 import { AppError, safeMessage } from "./errors";
 import { parseShare } from "./links";
+import { formatShareCopyText } from "../shared/share-link-text";
+import { assertResourceStudioAllowed } from "./resource-studio-policy";
 import {
   readSharePassphrase,
   saveReturnedSharePassphrase,
@@ -321,6 +323,7 @@ export class Operations {
   private async inspectBatchItem(job: Job) {
     const copy = this.repo.getCopy(job.copyId),
       resource = this.repo.getResource(copy.resourceId);
+    assertResourceStudioAllowed([resource.title], this.repo.selectedFiles(copy.id));
     if (
       copy.status !== "draft" ||
       this.db.get(
@@ -367,6 +370,7 @@ export class Operations {
         page,
         cursor,
       );
+      assertResourceStudioAllowed([inspected.title]);
       cursor = inspected.nextCursor;
       files.push(...inspected.files);
       if (!prior.length && files.length > 100)
@@ -936,23 +940,41 @@ export class Operations {
   private async shareSplit(job: Job) {
     const item = this.splitItem(job.targetId!);
     this.step(job.id, "verifying");
-    const { account, provider, file, parentPath, parentId } =
+    const { copy, account, provider, file, parentPath, parentId } =
       await this.liveItem(item);
     const checkpoint = this.repo.getJob(job.id).checkpoint;
-    let share: OwnShare | null =
-      item.shareId &&
+    const recovering = ["share_requested", "share_verified"].includes(checkpoint) || !!item.shareId;
+    if (item.archiveRequested) assertResourceStudioAllowed(parentPath.split("/"), [file]);
+    let share: OwnShare | null = null;
+    if (item.shareId &&
       item.shareUrl &&
       item.verifiedAt &&
       item.ownerUid &&
-      item.ownerUid === account.uid
-        ? {
-            id: item.shareId,
-            url: item.shareUrl,
-            ownerUid: item.ownerUid,
-            code: (await this.secrets.get(`split:${item.id}`)) ?? "",
-          }
-        : await provider.findOwnShare(account, [item.file]);
-    if (!share && ["share_requested", "share_verified"].includes(checkpoint))
+      item.ownerUid === account.uid) {
+      share = {
+        id: item.shareId,
+        url: item.shareUrl,
+        ownerUid: item.ownerUid,
+        code: (await this.secrets.get(`split:${item.id}`)) ?? "",
+      };
+    } else if (recovering) {
+      share = await provider.findOwnShare(account, [item.file]);
+    } else if (
+      item.depth === 1 &&
+      copy.files.length === 1 &&
+      copy.files[0].id === file.id &&
+      copy.shareId && copy.shareUrl && copy.shareVerifiedAt &&
+      copy.shareOwnerUid &&
+      copy.shareOwnerUid === account.uid
+    ) {
+      share = {
+        id: copy.shareId,
+        url: copy.shareUrl,
+        ownerUid: copy.shareOwnerUid,
+        code: (await this.secrets.get(`share:${copy.id}`)) ?? "",
+      };
+    }
+    if (!share && recovering)
       throw new AppError(
         "UNCERTAIN_SHARE_RESULT",
         "上次建链结果未知，尚未找到对应本人分享；请在网盘核对后恢复，未重复建链。",
@@ -1020,7 +1042,8 @@ export class Operations {
       (item.shareUrl === resource.sourceUrl && resource.sourceKind !== "owned")
     )
       throw new AppError("OWNERSHIP_UNVERIFIED", "拆分链接归属不匹配。");
-    if (!(await provider.verifyShare(account, item.shareId, [item.file]))) {
+    const storedCode = (await this.secrets.get(`split:${item.id}`)) ?? "";
+    if (!(await provider.verifyShare(account, item.shareId, [item.file], storedCode))) {
       this.db.run(
         "UPDATE split_items SET status='needs_review',verified_at=NULL,error=? WHERE id=?",
         "本人分享失效或不匹配，请恢复分享。",
@@ -1034,15 +1057,13 @@ export class Operations {
       now(),
       item.id,
     );
-    const code = includeCode
-      ? ((await this.secrets.get(`split:${item.id}`)) ?? "")
-      : "";
+    const code = includeCode ? storedCode : "";
     return {
       path: item.path,
       title: item.file.name,
       url: item.shareUrl,
       code,
-      text: `${item.shareUrl}${code ? `\n提取码：${code}` : ""}`,
+      text: formatShareCopyText(item.shareUrl, code),
     };
   }
   async recoverSplit(itemId: string, text: string, code?: string) {

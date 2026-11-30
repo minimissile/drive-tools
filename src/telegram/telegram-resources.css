@@ -1,0 +1,165 @@
+.telegram-source-bar,
+.telegram-destination,
+.telegram-schedule,
+.telegram-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.telegram-source-bar,
+.telegram-destination {
+  align-items: end;
+  margin-bottom: 10px;
+}
+
+.telegram-source-bar > .field {
+  min-width: min(100%, 340px);
+}
+
+.telegram-destination > .field {
+  min-width: 180px;
+}
+
+.telegram-destination > .field:nth-child(2) {
+  flex: 0 1 290px;
+}
+
+.telegram-note,
+.telegram-schedule {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.telegram-queue {
+  margin-top: 6px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.telegram-table-wrap {
+  overflow: auto;
+}
+
+.telegram-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.telegram-table th,
+.telegram-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.telegram-table th {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.telegram-table th:first-child {
+  width: 40%;
+}
+
+.telegram-table th:nth-child(4) {
+  width: 22%;
+}
+
+.telegram-table th:last-child {
+  width: 158px;
+}
+
+.telegram-table small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.telegram-table .telegram-actions {
+  gap: 2px;
+}
+
+.telegram-control-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(175px, 18%);
+  align-items: start;
+  gap: 20px;
+}
+
+.telegram-fees {
+  border-left: 1px solid var(--line);
+  padding-left: 16px;
+}
+
+.telegram-fees h3 {
+  font-size: 13px;
+  margin: 0 0 8px;
+}
+
+.telegram-fees dl {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 6px;
+}
+
+.telegram-fees dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.telegram-fees dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.telegram-fees small,
+.telegram-fees dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.telegram-log-panel .telegram-log-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: 182px;
+  overflow: auto;
+}
+
+.telegram-log-list li {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.telegram-log-list li + li {
+  border-top: 1px solid var(--line);
+}
+
+.telegram-log-list time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.telegram-log-list [data-level="warning"] span {
+  color: var(--amber);
+}
+
+.telegram-share-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 5px 0;
+  font-size: 12px;
+}

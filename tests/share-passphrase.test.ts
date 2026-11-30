@@ -5,7 +5,7 @@ import { fixture, file } from "./helpers";
 import type { DriveProvider } from "../core/providers/provider";
 import { SecretStore } from "../core/secrets";
 import { readSharePassphrase } from "../core/share-passphrases";
-import { removeResourceRecords } from "../core/resource-records";
+import { copyShareRequestKey, removeResourceRecords } from "../core/resource-records";
 import type { IpcValue } from "../shared/ipc";
 
 const chinese = "祄五低诶及并词玄符一已汢";
@@ -380,11 +380,11 @@ test("资源补建分享自动保存口令；缺少口令仍保存链接，不�
     const f = await prepared("baidu");
     try {
       f.app.db.run(
-        "UPDATE copies SET folder_id='0' WHERE id=?",
+        "UPDATE copies SET folder_id='0',share_id=NULL,share_url=NULL,share_owner_uid=NULL,share_verified_at=NULL WHERE id=?",
         f.saved.copyId,
       );
       f.provider.actual = [file];
-      f.provider.findOwnShare = async () => null;
+      f.provider.findOwnShare = async () => assert.fail("首次补建分享无需读取历史");
       let creates = 0;
       f.provider.createShare = async () => {
         creates++;
@@ -416,6 +416,42 @@ test("资源补建分享自动保存口令；缺少口令仍保存链接，不�
     } finally {
       await f.cleanup();
     }
+  }
+});
+
+test("首次补建分享直接提交，响应丢失后用提交标记只核对原分享", async () => {
+  const f = await prepared("baidu");
+  try {
+    f.app.db.run(
+      "UPDATE copies SET folder_id='0',share_id=NULL,share_url=NULL,share_owner_uid=NULL,share_verified_at=NULL WHERE id=?",
+      f.saved.copyId,
+    );
+    f.provider.actual = [file];
+    f.provider.ownUrl = "https://pan.baidu.com/s/1new";
+    f.provider.failShare = true;
+    const find = f.provider.findOwnShare.bind(f.provider);
+    let historyReads = 0;
+    f.provider.findOwnShare = async () => {
+      historyReads++;
+      return null;
+    };
+    await assert.rejects(f.app.invoke("copy.createShare", f.target), /分享响应中断/);
+    assert.equal(historyReads, 0);
+    assert.equal(f.provider.shares, 1);
+    assert(f.app.db.setting(copyShareRequestKey(f.saved.copyId), false));
+    await assert.rejects(f.app.invoke("copy.createShare", f.target), { code: "UNCERTAIN_SHARE_RESULT" });
+    assert.equal(historyReads, 1);
+    assert.equal(f.provider.shares, 1);
+    f.provider.findOwnShare = find;
+    await f.app.invoke("copy.createShare", f.target);
+    assert.equal(f.provider.shares, 1);
+    assert.equal(f.app.repo.getCopy(f.saved.copyId).shareUrl, f.provider.ownUrl);
+    assert.equal(
+      f.app.db.get("SELECT value FROM settings WHERE key=?", copyShareRequestKey(f.saved.copyId)),
+      undefined,
+    );
+  } finally {
+    await f.cleanup();
   }
 });
 

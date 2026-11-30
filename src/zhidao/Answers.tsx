@@ -12,6 +12,7 @@ import { AnswerLogs } from "./AnswerLogs";
 import { AutoAnswerSettings } from "./AutoAnswerSettings";
 import { AnswerExpression } from "./AnswerExpression";
 import { AnswerAccountsProgress } from "./AnswerAccountsProgress";
+import { useAnswerAccountChoices } from "./useAnswerAccountChoices";
 import "./answers.css";
 import {
   answerDraftKey,
@@ -30,6 +31,11 @@ export default function Answers() {
     (v) => answerDraftSchema.parse(v),
   );
   const update = draft.update;
+  const choices = useAnswerAccountChoices(
+    accounts.data,
+    data!.settings.bitUrl,
+    draft.value.mode === "auto",
+  );
   const sessions = useIpcQuery("zhidao.answer.sessions", undefined, {
     enabled: draft.value.mode === "auto",
     refreshInterval: 2000,
@@ -135,7 +141,7 @@ export default function Answers() {
                   <AutoAnswerSettings
                     value={draft.value}
                     update={update}
-                    accounts={accounts.data ?? null}
+                    accounts={choices.accounts}
                     busy={!!action.pending}
                     runningAccounts={runningAccounts}
                     onAccounts={() => navigate("zhidao-accounts")}
@@ -158,6 +164,12 @@ export default function Answers() {
                         page: "quota",
                       })
                     }
+                  />
+                  <QueryError
+                    title="无法读取指纹浏览器编号"
+                    error={choices.error}
+                    loading={choices.loading}
+                    onRetry={choices.reload}
                   />
                 </>
               )}

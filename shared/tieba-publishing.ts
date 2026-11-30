@@ -3,14 +3,39 @@ import {
   websiteAccountIdSchema,
   type WebsiteAccount,
 } from "./website-accounts";
-import type { TiebaAutocareTarget } from "./tieba-autocare";
+import {
+  tiebaTargetHasIdentityPause,
+  type TiebaAutocareTarget,
+  type TiebaFollowedForumSync,
+} from "./tieba-autocare";
 import type { TiebaTopicReceipt } from "./tieba-topics";
+import type { TiebaReplyReceipt } from "./tieba-participation";
 import type { ContentKeyword } from "./content-sources";
 import type { RuntimeLogPage } from "./runtime-logs";
-import type { Provider } from "./types";
+import type { Job, Provider, ShareInput } from "./types";
+import { resourceImageLimit } from "./resource-images";
+import { isTiebaArticleImageHost } from "./wechat";
 import { keyboardSkinDraftInput } from "./keyboard-skins";
 
 export const tiebaPublishingResourceLimit = 10;
+export const tiebaRepostLinkPlacementSchema = z.enum(["body", "comment"]);
+export const tiebaRepostCommentLimit = 800;
+
+export function tiebaRepostTargetAvailable(
+  target: TiebaAutocareTarget,
+  account:
+    Pick<WebsiteAccount, "id" | "uid" | "status" | "unverified"> | undefined,
+) {
+  return (
+    account?.status === "connected" &&
+    account.id === target.accountId &&
+    account.uid === target.uid &&
+    (!target.paused ||
+      (target.followed === true &&
+        !account.unverified &&
+        tiebaTargetHasIdentityPause(target)))
+  );
+}
 
 export interface TiebaPublishingResource {
   resourceId: string;
@@ -34,6 +59,7 @@ export type TiebaPublishingStatus =
   | "uncertain";
 export interface TiebaPublishingDraft {
   id: string;
+  sourceThreadId?: string;
   targetId: string;
   accountId: string;
   uid: string;
@@ -44,6 +70,10 @@ export interface TiebaPublishingDraft {
   resources: TiebaPublishingResource[];
   title: string;
   body: string;
+  repostImageUrls?: string[];
+  linkPlacement?: z.infer<typeof tiebaRepostLinkPlacementSchema>;
+  commentBody?: string;
+  commentReceipt?: TiebaReplyReceipt;
   ruleNote: string;
   version: number;
   status: TiebaPublishingStatus;
@@ -56,14 +86,97 @@ export interface TiebaPublishingDraft {
 }
 export interface TiebaPublishingSnapshot {
   busy: boolean;
+  repostCommentSupported?: boolean;
   accounts: WebsiteAccount[];
   targets: TiebaAutocareTarget[];
+  repostTargetIds?: string[];
+  followedForumSyncs?: TiebaFollowedForumSync[];
   drafts: TiebaPublishingDraft[];
   logs: RuntimeLogPage;
   savedDraftId?: string;
   message: string;
 }
 const identifier = z.string().regex(/^tiebapublishing_[\w-]+$/);
+const repostThreadId = z.string().regex(/^[1-9]\d{0,18}$/);
+export const tiebaRepostSourceSchema = z.object({ threadId: repostThreadId });
+export const tiebaRepostLookupSchema = z.object({
+  urls: z.array(z.string().max(4000)).max(tiebaPublishingResourceLimit),
+});
+export const tiebaRepostTransferSchema = z.object({
+  url: z.string().max(4000),
+  code: z.string().max(30),
+  title: z.string().trim().min(1).max(200),
+  accountId: z.string().min(1).max(150),
+});
+export interface TiebaRepostTransferIssue {
+  code: "AUTH_EXPIRED" | "USER_ACTION_REQUIRED" | "BAD_CODE";
+  message: string;
+}
+export function tiebaRepostImageUrl(value: string) {
+  const url = URL.parse(value);
+  if (
+    !url ||
+    !["https:", "http:"].includes(url.protocol) ||
+    !isTiebaArticleImageHost(url.hostname) ||
+    url.username ||
+    url.password ||
+    url.port ||
+    url.pathname === "/"
+  )
+    return null;
+  url.protocol = "https:";
+  url.hash = "";
+  return url.href;
+}
+export const tiebaRepostImagesSchema = z.object({
+  resourceId: z.string().min(1).max(150),
+  urls: z.array(z.string().min(1).max(4000)).min(1).max(resourceImageLimit),
+});
+export interface TiebaRepostImageResult {
+  added: number;
+  total: number;
+  skippedForLimit: number;
+  failures: string[];
+}
+export interface TiebaRepostSource {
+  title: string;
+  body: string;
+  forum: string;
+  author: string;
+  images: string[];
+  links: (ShareInput & { location: "正文" | "评论" | "楼主回复" })[];
+  omittedLinks: number;
+  truncated: boolean;
+  repliesRead: boolean;
+  repliesCount?: number;
+}
+export interface TiebaRepostResource {
+  url: string;
+  resourceId: string;
+  copyId: string;
+  accountId: string;
+  accountAlias: string;
+  share: TiebaPublishingResource | null;
+  status: string;
+  job: Pick<Job, "id" | "stage" | "error" | "errorCode"> | null;
+  imageCount?: number;
+}
+export const tiebaRepostSaveSchema = z.object({
+  threadId: repostThreadId,
+  version: z.number().int().positive().optional(),
+  targetId: z.string().regex(/^tiebatarget_[\w-]+$/),
+  copyIds: z
+    .array(z.string().min(1).max(150))
+    .min(1)
+    .max(tiebaPublishingResourceLimit),
+  title: z.string().trim().max(30),
+  body: z.string().trim().max(10000),
+  linkPlacement: tiebaRepostLinkPlacementSchema.optional(),
+  imageUrls: z
+    .array(z.string().min(1).max(4000))
+    .max(resourceImageLimit)
+    .optional(),
+});
 export const tiebaPublishingQuerySchema = z.object({
   query: z.string().trim().max(100).default(""),
 });
@@ -98,9 +211,34 @@ export const tiebaPublishingSubmitSchema = z.object({
   /** Marks an explicit publish-button request; it does not require another UI confirmation. */
   confirmed: z.literal(true),
 });
-export const tiebaPublishingReconcileSchema = z.object({ id: identifier });
+export const tiebaPublishingReconcileSchema = z.object({
+  id: identifier,
+  threadUrl: z.string().trim().min(1).max(2000).optional(),
+});
 type Contract<A> = { args: A; value: TiebaPublishingSnapshot };
 export interface TiebaPublishingContract {
+  "tieba.publishing.repostSource": {
+    args: z.infer<typeof tiebaRepostSourceSchema>;
+    value: TiebaRepostSource;
+  };
+  "tieba.publishing.repostResources": {
+    args: z.infer<typeof tiebaRepostLookupSchema>;
+    value: TiebaRepostResource[];
+  };
+  "tieba.publishing.repostTransfer": {
+    args: z.infer<typeof tiebaRepostTransferSchema>;
+    value: TiebaRepostTransferIssue | void;
+  };
+  "tieba.publishing.repostImages": {
+    args: z.infer<typeof tiebaRepostImagesSchema>;
+    value: TiebaRepostImageResult;
+  };
+  "tieba.publishing.saveRepost": Contract<
+    z.infer<typeof tiebaRepostSaveSchema>
+  >;
+  "tieba.publishing.openRepost": Contract<
+    z.infer<typeof tiebaPublishingReconcileSchema>
+  >;
   "tieba.publishing.snapshot": Contract<undefined>;
   "tieba.publishing.words": {
     args: z.infer<typeof tiebaPublishingWordsSchema>;

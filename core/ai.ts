@@ -49,9 +49,11 @@ type ResponseOptions = {
   jsonMode?: boolean;
   /** Ask for JSON in the prompt without a provider's constrained decoder. */
   plainJson?: boolean;
+  stream?: boolean;
   timeoutMs?: number;
   outputSchema?: z.ZodType;
   retainResponse?: boolean;
+  disableReasoning?: boolean;
   schemaName?: string;
   /** Recheck workflow authorization after credential lookup, before reserving or sending. */
   beforeRequest?(): void;
@@ -497,6 +499,9 @@ export class AiService {
         },
       ],
       max_tokens: maxTokens,
+      ...(options.stream
+        ? { stream: true, stream_options: { include_usage: true } }
+        : {}),
       ...(options.webSearch
         ? {
             plugins: [
@@ -524,7 +529,11 @@ export class AiService {
           ? { order: [options.provider], allow_fallbacks: false }
           : {}),
       },
-      ...(effort ? { reasoning: { effort, exclude: true } } : {}),
+      ...(options.disableReasoning
+        ? selected?.reasoningEfforts?.length
+          ? { reasoning: { enabled: false } }
+          : {}
+        : effort ? { reasoning: { effort, exclude: true } } : {}),
     };
     const promptPrice = price(selected?.promptPrice),
       completionPrice = price(selected?.completionPrice);
@@ -573,10 +582,17 @@ export class AiService {
       );
     });
     const startedAt = Date.now();
+    const timeoutMs = Math.min(
+      180_000,
+      Math.max(10_000, options.timeoutMs ?? 60_000),
+    );
+    // Electron can report a generic abort even when this deadline expired.
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
     let diagnostic: Record<string, unknown> = {
       apiCallId: callId,
       model,
       phase: name,
+      timeoutMs,
       outputMode: options.plainJson
         ? "prompt-json"
         : options.jsonMode
@@ -595,10 +611,12 @@ export class AiService {
             "Content-Type": "application/json",
             "X-Title": "Panxu Studio",
             "X-OpenRouter-Metadata": "enabled",
+            ...(options.stream ? { Accept: "text/event-stream" } : {}),
           },
           body: JSON.stringify(payload),
+          signal: timeoutSignal,
         },
-        Math.min(180_000, Math.max(10_000, options.timeoutMs ?? 60_000)),
+        timeoutMs,
         (text, status) => {
           diagnostic.httpStatus = status;
           // Error metadata can identify a provider or router failure. Keep only
@@ -789,10 +807,40 @@ export class AiService {
         );
       }
       return parsed.data;
-    } catch (error) {
+    } catch (cause) {
       diagnostic.elapsedMs = Date.now() - startedAt;
-      if (error instanceof AppError)
+      const networkCode =
+        cause instanceof Error
+          ? /^net::(ERR_(?:CONNECTION_(?:CLOSED|RESET|ABORTED|TIMED_OUT)|NETWORK_CHANGED|INTERNET_DISCONNECTED|EMPTY_RESPONSE|INCOMPLETE_CHUNKED_ENCODING))$/.exec(
+              cause.message,
+            )?.[1]
+          : undefined;
+      let error = cause;
+      if (!(cause instanceof AppError) && timeoutSignal.aborted) {
+        diagnostic.failureKind = "timeout";
+        error = new AppError(
+          "AI_REQUEST_TIMEOUT",
+          `等待模型响应超时（${timeoutMs / 1_000} 秒）。本次生成结果未保存，实际费用待核实。`,
+          true,
+        );
+      } else if (
+        networkCode ||
+        (cause instanceof Error && cause.name === "AbortError")
+      ) {
+        diagnostic.transportCode = networkCode ?? "AbortError";
+        error = new AppError(
+          "AI_REQUEST_INTERRUPTED",
+          "模型请求提前中断。本次生成结果未保存，实际费用待核实。",
+          true,
+        );
+      }
+      if (error instanceof AppError) {
+        if (error.code === "AI_REQUEST_INTERRUPTED") {
+          diagnostic.failureKind = "interrupted";
+          diagnostic.transportCode ??= error.details?.transportCode;
+        }
         error.details = { ...error.details, ...diagnostic };
+      }
       this.repo.db.run(
         "INSERT OR REPLACE INTO api_cache(key,value,expires_at) VALUES(?,?,?)",
         `ai-diagnostic:${callId}`,

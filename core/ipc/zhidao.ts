@@ -41,6 +41,7 @@ export function createZhidaoHandlers(
   return {
     "zhidao.summary": () => s.zhidao.summary(),
     "zhidao.settings": () => s.zhidao.settings(),
+    "zhidao.collection.saveHaisouApiKey": (input) => s.zhidao.saveHaisouApiKey(input),
     "zhidao.settings.save": (input) =>
       s.zhidao.saveSettings(
         z.object({ pansouUrl: z.string().trim().max(300) }).parse(input)
@@ -129,9 +130,10 @@ export function createZhidaoHandlers(
         .object({
           id: identifier,
           authorized: z.literal(true),
+          haisouApiConfirmed: z.boolean().optional(),
         })
         .parse(input);
-      return s.zhidao.resume(v.id);
+      return s.zhidao.resume(v.id, v.haisouApiConfirmed);
     },
     "zhidao.item.save": (input) => s.zhidao.saveItem(input),
     "zhidao.template.sources": (input) =>

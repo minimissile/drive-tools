@@ -1,5 +1,6 @@
 import type {
   DistributionPlatformId,
+  DistributionPlatform,
   DistributionPlatformSummary,
   DistributionTask,
   DistributionStatus,
@@ -8,12 +9,20 @@ import type {
   DistributionBatch,
   DistributionEvent,
   DistributionPage,
+  DistributionRunSettings,
 } from "../../shared/distribution";
-import { distributionPlatforms } from "../../shared/distribution";
+import { qqqBatchCategoryKey } from "../../shared/distribution-qqq-categories";
+import {
+  distributionDefaultRunSettings,
+  distributionPlatform,
+  distributionPlatforms,
+  distributionRequiresManualSubmission,
+  distributionRunSettingsInput,
+} from "../../shared/distribution";
 import { Database, id, now } from "../database";
 import { AppError } from "../errors";
 import { parseShare } from "../links";
-import { shareSource, type ShareSource } from "./sources";
+import { shareSource, singleFileShareSql, type ShareSource } from "./sources";
 
 export interface RunRow {
   platform_id: DistributionPlatformId;
@@ -28,9 +37,23 @@ export interface RunRow {
   started_at: string | null;
   updated_at: string;
 }
+export interface DistributionTaskOutcome {
+  status: DistributionStatus;
+  message: string;
+  receipt?: string;
+}
 const taskColumns = `id,platform_id platformId,share_record_id shareRecordId,resource_id resourceId,
   copy_id copyId,split_item_id splitItemId,title,provider,share_url shareUrl,share_version shareVersion,
   status,message,batch_id batchId,submitted_at submittedAt,created_at createdAt,updated_at updatedAt`;
+const noUnresolvedResource = `NOT EXISTS (
+  SELECT 1 FROM distribution_task_sources incoming
+  JOIN distribution_task_sources existing ON existing.platform_id=incoming.platform_id AND existing.resource_id=incoming.resource_id
+  JOIN distribution_tasks prior ON prior.id=existing.task_id
+  WHERE incoming.task_id=distribution_tasks.id AND prior.status IN ('uncertain','submitting')
+)`;
+const qqqQueueCategory = `COALESCE((SELECT distribution_qqq_category_key(category, distribution_tasks.title, tags)
+  FROM resources WHERE id=distribution_tasks.resource_id), '["其他","其他"]')`;
+const defaultTrialProviders = ["quark", "baidu", "xunlei"];
 const pending = new Set<DistributionStatus>([
   "ready",
   "blocked",
@@ -40,7 +63,11 @@ const pending = new Set<DistributionStatus>([
 
 export class DistributionStore {
   private availability = new Map<string, boolean>();
-  constructor(readonly db: Database) {}
+  constructor(readonly db: Database) {
+    db.db.function("distribution_qqq_category_key", { deterministic: true }, (category, title, tags) =>
+      qqqBatchCategoryKey(String(category ?? ""), String(title ?? ""), String(tags ?? "[]")),
+    );
+  }
   beginChunk() {
     this.availability.clear();
   }
@@ -135,6 +162,43 @@ export class DistributionStore {
         platformId,
       );
   }
+  runSettings(platformId: DistributionPlatformId): DistributionRunSettings {
+    const defaults = distributionDefaultRunSettings(platformId);
+    const saved = this.db.setting<unknown>(
+      `distribution:run-settings:${platformId}`,
+      null,
+    );
+    const settings = distributionRunSettingsInput.safeParse(saved).data ?? defaults;
+    return distributionRequiresManualSubmission(distributionPlatform(platformId))
+      ? { ...settings, headed: true }
+      : settings;
+  }
+  saveRunSettings(
+    platformId: DistributionPlatformId,
+    settings: DistributionRunSettings,
+  ) {
+    const platform = distributionPlatform(platformId);
+    const headed =
+      platform.submission !== "api" &&
+      (distributionRequiresManualSubmission(platform) || settings.headed);
+    const value = { ...settings, headed };
+    this.db.setSetting(`distribution:run-settings:${platformId}`, value);
+    return value;
+  }
+  submittedAttempts(platformId: DistributionPlatformId, since: string) {
+    return this.db.get<{ n: number }>(
+      "SELECT COUNT(*) n FROM distribution_attempts WHERE platform_id=? AND sent_at>=?",
+      platformId,
+      since,
+    )!.n;
+  }
+  acceptedSince(platformId: DistributionPlatformId, since: string) {
+    return this.db.get<{ n: number }>(
+      "SELECT COUNT(*) n FROM distribution_tasks WHERE platform_id=? AND accepted_at>=?",
+      platformId,
+      since,
+    )!.n;
+  }
   summary(): DistributionPlatformSummary[] {
     const since = new Date(Date.now() - 86400000).toISOString();
     return distributionPlatforms.map((platform) => {
@@ -154,6 +218,7 @@ export class DistributionStore {
       return {
         platform,
         ...settings,
+        settings: this.runSettings(platform.id),
         historyTotal: Object.values(counts).reduce((a, b) => a + b, 0),
         total: this.db.get<{ n: number }>(
           "SELECT COUNT(*) n FROM distribution_tasks WHERE platform_id=? AND (status NOT IN ('skipped','superseded') OR accepted_at IS NOT NULL)",
@@ -163,7 +228,14 @@ export class DistributionStore {
           "SELECT COUNT(*) n FROM distribution_tasks WHERE platform_id=? AND accepted_at IS NOT NULL",
           platform.id,
         )!.n,
-        pending: counts.ready ?? 0,
+        pending:
+          counts.ready && (counts.uncertain || counts.submitting)
+            ? this.db.get<{ n: number }>(
+                `SELECT COUNT(*) n FROM distribution_tasks
+               WHERE platform_id=? AND status='ready' AND ${noUnresolvedResource}`,
+                platform.id,
+              )!.n
+            : (counts.ready ?? 0),
         published: counts.published ?? 0,
         submitted: counts.submitted ?? 0,
         processing: counts.processing ?? 0,
@@ -184,11 +256,7 @@ export class DistributionStore {
           "SELECT COUNT(DISTINCT resource_id) n FROM distribution_task_sources WHERE platform_id=?",
           platform.id,
         )!.n,
-        submittedToday: this.db.get<{ n: number }>(
-          "SELECT COUNT(*) n FROM distribution_attempts WHERE platform_id=? AND sent_at>=?",
-          platform.id,
-          since,
-        )!.n,
+        submittedToday: this.submittedAttempts(platform.id, since),
         readiness: run.readiness
           ? (JSON.parse(run.readiness) as DistributionReadiness)
           : null,
@@ -209,6 +277,13 @@ export class DistributionStore {
     );
     if (!task) throw new AppError("NOT_FOUND", "分发记录不存在，请刷新列表。");
     return task;
+  }
+  findByShareKey(platformId: DistributionPlatformId, shareKey: string) {
+    return this.db.get<DistributionTask>(
+      `SELECT ${taskColumns} FROM distribution_tasks WHERE platform_id=? AND share_key=?`,
+      platformId,
+      shareKey,
+    );
   }
   event(
     taskId: string,
@@ -475,10 +550,63 @@ export class DistributionStore {
       );
   }
   next(platformId: DistributionPlatformId, limit: number) {
+    const ready = `platform_id=? AND status='ready' AND ${noUnresolvedResource}`;
+    const category =
+      platformId === "qqq" && limit > 1
+        ? `AND (${qqqQueueCategory}) = (SELECT ${qqqQueueCategory} FROM distribution_tasks
+           WHERE ${ready} ORDER BY created_at,id LIMIT 1)`
+        : "";
     return this.db.all<DistributionTask>(
-      `SELECT ${taskColumns} FROM distribution_tasks WHERE platform_id=? AND status='ready' ORDER BY created_at,id LIMIT ?`,
-      platformId,
+      `SELECT ${taskColumns} FROM distribution_tasks
+       WHERE ${ready} ${category}
+       ORDER BY created_at,id LIMIT ?`,
+      ...(category ? [platformId, platformId] : [platformId]),
       limit,
+    );
+  }
+  trialCandidates(
+    platform: DistributionPlatform,
+    limit: number,
+    after?: Pick<DistributionTask, "createdAt" | "id">,
+  ) {
+    const supported = platform.supportedProviders ?? defaultTrialProviders;
+    if (!supported.length) return [];
+    const eligibleShare =
+      platform.id === "hunhepan"
+        ? `AND NOT (${singleFileShareSql("distribution_tasks.copy_id", "distribution_tasks.split_item_id")})`
+        : "";
+    return this.db.all<DistributionTask>(
+      `SELECT ${taskColumns} FROM distribution_tasks
+       WHERE platform_id=? AND status='ready' AND accepted_at IS NULL
+         AND provider IN (${supported.map(() => "?").join(",")})
+         ${eligibleShare}
+         AND ${noUnresolvedResource}
+         AND NOT EXISTS (
+           SELECT 1 FROM distribution_task_sources incoming
+           JOIN distribution_task_sources existing ON existing.platform_id=incoming.platform_id AND existing.resource_id=incoming.resource_id
+           JOIN distribution_tasks prior ON prior.id=existing.task_id
+           WHERE incoming.task_id=distribution_tasks.id
+             AND ? AND incoming.split_item_id IS NULL AND existing.split_item_id IS NULL AND prior.accepted_at IS NOT NULL
+         )
+         ${after ? "AND (created_at,id)>(?,?)" : ""}
+       ORDER BY created_at,id LIMIT ?`,
+      platform.id,
+      ...supported,
+      platform.distinctResource ? 1 : 0,
+      ...(after ? [after.createdAt, after.id] : []),
+      limit,
+    );
+  }
+  hasRetryableTrial(platform: DistributionPlatform) {
+    const supported = platform.supportedProviders ?? defaultTrialProviders;
+    return supported.length > 0 && !!this.db.get(
+      `SELECT 1 FROM distribution_tasks
+       WHERE platform_id=? AND status IN ('failed','rejected') AND accepted_at IS NULL
+         AND provider IN (${supported.map(() => "?").join(",")})
+         AND ${noUnresolvedResource}
+       LIMIT 1`,
+      platform.id,
+      ...supported,
     );
   }
   resourceConflict(taskId: string, readyIds: string[]) {
@@ -551,9 +679,10 @@ export class DistributionStore {
   finishBatch(
     batchId: string,
     tasks: DistributionTask[],
-    status: DistributionStatus,
+    status: DistributionStatus | "partial",
     message: string,
     receipt = "",
+    outcomes?: ReadonlyMap<string, DistributionTaskOutcome>,
   ) {
     const at = now();
     this.db.transaction(() => {
@@ -568,7 +697,15 @@ export class DistributionStore {
         batchId,
       );
       for (const task of tasks) {
-        this.event(task.id, status, message, receipt);
+        const outcome = outcomes?.get(task.id);
+        const taskStatus =
+          outcome?.status ?? (status === "partial" ? "uncertain" : status);
+        this.event(
+          task.id,
+          taskStatus,
+          outcome?.message ?? message,
+          outcome?.receipt ?? receipt,
+        );
         if (
           [
             "submitted",
@@ -576,7 +713,7 @@ export class DistributionStore {
             "reviewing",
             "published",
             "uncertain",
-          ].includes(status)
+          ].includes(taskStatus)
         )
           this.db.run(
             "UPDATE distribution_tasks SET submitted_at=COALESCE(submitted_at,?) WHERE id=?",
@@ -587,22 +724,16 @@ export class DistributionStore {
     });
   }
   private retainMembers(batchId: string, tasks: DistributionTask[]) {
-    const selected = tasks.map((task) => task.id);
-    const condition = selected.length
-      ? ` AND id NOT IN (${selected.map(() => "?").join(",")})`
-      : "";
+    const selected = JSON.stringify(tasks.map((task) => task.id));
     this.db.run(
-      `UPDATE distribution_tasks SET batch_id=NULL WHERE batch_id=?${condition}`,
+      "UPDATE distribution_tasks SET batch_id=NULL WHERE batch_id=? AND id NOT IN (SELECT value FROM json_each(?))",
       batchId,
-      ...selected,
+      selected,
     );
-    const memberCondition = selected.length
-      ? ` AND task_id NOT IN (${selected.map(() => "?").join(",")})`
-      : "";
     this.db.run(
-      `DELETE FROM distribution_batch_items WHERE batch_id=?${memberCondition}`,
+      "DELETE FROM distribution_batch_items WHERE batch_id=? AND task_id NOT IN (SELECT value FROM json_each(?))",
       batchId,
-      ...selected,
+      selected,
     );
   }
 }

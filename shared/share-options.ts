@@ -66,8 +66,11 @@ export const shareCreationCapabilities: Record<
   cmcc: {
     supported: true,
     expiryOptions: standardExpiryOptions.filter((option) => option.days === 0),
-    extractionCode: { mode: "automatic", description: "提取码由移动云盘生成" },
-    note: "当前支持长期有效，提取码由官网返回。",
+    extractionCode: {
+      mode: "automatic",
+      description: "网盘自动生成提取码，打开分享链接时自动填充",
+    },
+    note: "新分享长期有效，已启用自动填充提取码。",
   },
 };
 
