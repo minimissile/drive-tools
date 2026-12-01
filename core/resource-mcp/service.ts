@@ -53,6 +53,7 @@ export class ResourceMcp {
   constructor(
     private readonly repo: Repository,
     private readonly secrets: SecretStore,
+    private readonly dataPath: string,
     private readonly changed: () => void,
     private readonly port = 18770,
   ) {}
@@ -212,6 +213,7 @@ export class ResourceMcp {
     const mcp = createResourceMcpTools(
       this.repo,
       this.secrets,
+      this.dataPath,
       () => this.settings().includeShareLinks,
     );
     const transport = new StreamableHTTPServerTransport({

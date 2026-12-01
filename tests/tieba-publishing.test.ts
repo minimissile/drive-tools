@@ -27,6 +27,7 @@ import { fixture as applicationFixture } from "./helpers";
 import { queryMethods } from "../shared/ipc";
 import {
   tiebaRepostSaveSchema,
+  tiebaRepostTransferSchema,
   tiebaPublishingSaveSchema,
   tiebaPublishingSubmitSchema,
   tiebaKeyboardSkinDraftSchema,
@@ -1139,6 +1140,13 @@ test("转帖为未转存链接沿用绑定账号和原队列，同一链接并�
   const url = "https://pan.baidu.com/s/1External";
   const now = new Date().toISOString();
   const files = [{ id: "file1", name: "表格.xlsx", isDirectory: false, size: 88, parentId: "0" }];
+  const intake = {
+    title: "整理版表格练习",
+    category: "学习与考试",
+    tags: ["表格"],
+    summary: "分主题练习",
+    searchKeywords: ["表格练习", "筛选练习"],
+  };
   let inspected = 0;
   let enqueued = 0;
   let authorized = false;
@@ -1156,13 +1164,24 @@ test("转帖为未转存链接沿用绑定账号和原队列，同一链接并�
       assert.equal(input.sourceText, url);
       assert.deepEqual(input.selectedFiles, files);
       assert.equal(input.enqueue, true);
+      assert.equal(input.title, intake.title);
+      assert.equal(input.category, intake.category);
+      assert.deepEqual(input.tags, intake.tags);
+      assert.equal(input.summary, intake.summary);
+      assert.deepEqual(input.searchKeywords, intake.searchKeywords);
       f.db.run("INSERT INTO resources(id,title,source_url,source_key,provider,category,tags,summary,created_at,updated_at) VALUES('new_resource',?,?,'1External','baidu','其他','[]','',?,?)", input.title, url, now, now);
       f.db.run("INSERT INTO copies(id,resource_id,account_id,directory,created_at,updated_at) VALUES('new_copy','new_resource','drive_test','/表格练习',?,?)", now, now);
       f.db.run("INSERT INTO jobs(id,copy_id,kind,stage,created_at,updated_at) VALUES('new_job','new_copy','transfer','queued',?,?)", now, now);
     },
   });
   try {
-    const input = { url, code: "x123", title: "表格", accountId: "drive_test" };
+    const input = tiebaRepostTransferSchema.parse({
+      url,
+      code: "x123",
+      title: "表格",
+      accountId: "drive_test",
+      intake,
+    });
     assert.deepEqual(await f.service.transferRepost(input), {
       code: "USER_ACTION_REQUIRED",
       message: "请在原账号窗口完成验证。",

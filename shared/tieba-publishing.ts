@@ -16,6 +16,7 @@ import type { Job, Provider, ShareInput } from "./types";
 import { resourceImageLimit } from "./resource-images";
 import { isTiebaArticleImageHost } from "./wechat";
 import { keyboardSkinDraftInput } from "./keyboard-skins";
+import { resourceInputSchema } from "./schemas";
 
 export const tiebaPublishingResourceLimit = 10;
 export const tiebaRepostLinkPlacementSchema = z.enum(["body", "comment"]);
@@ -87,6 +88,7 @@ export interface TiebaPublishingDraft {
 export interface TiebaPublishingSnapshot {
   busy: boolean;
   repostCommentSupported?: boolean;
+  repostIntakeSupported?: boolean;
   accounts: WebsiteAccount[];
   targets: TiebaAutocareTarget[];
   repostTargetIds?: string[];
@@ -102,10 +104,19 @@ export const tiebaRepostSourceSchema = z.object({ threadId: repostThreadId });
 export const tiebaRepostLookupSchema = z.object({
   urls: z.array(z.string().max(4000)).max(tiebaPublishingResourceLimit),
 });
+export const tiebaRepostIntakeSchema = resourceInputSchema.pick({
+  title: true,
+  category: true,
+  tags: true,
+  summary: true,
+  searchKeywords: true,
+});
+export type TiebaRepostIntake = z.infer<typeof tiebaRepostIntakeSchema>;
 export const tiebaRepostTransferSchema = z.object({
   url: z.string().max(4000),
   code: z.string().max(30),
   title: z.string().trim().min(1).max(200),
+  intake: tiebaRepostIntakeSchema.optional(),
   accountId: z.string().min(1).max(150),
 });
 export interface TiebaRepostTransferIssue {

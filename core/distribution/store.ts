@@ -16,6 +16,7 @@ import {
   distributionDefaultRunSettings,
   distributionPlatform,
   distributionPlatforms,
+  listedDistributionPlatforms,
   distributionRequiresManualSubmission,
   distributionRunSettingsInput,
 } from "../../shared/distribution";
@@ -201,7 +202,7 @@ export class DistributionStore {
   }
   summary(): DistributionPlatformSummary[] {
     const since = new Date(Date.now() - 86400000).toISOString();
-    return distributionPlatforms.map((platform) => {
+    return listedDistributionPlatforms.map((platform) => {
       const run = this.run(platform.id);
       const counts: Record<string, number> = Object.fromEntries(
         this.db
@@ -221,7 +222,7 @@ export class DistributionStore {
         settings: this.runSettings(platform.id),
         historyTotal: Object.values(counts).reduce((a, b) => a + b, 0),
         total: this.db.get<{ n: number }>(
-          "SELECT COUNT(*) n FROM distribution_tasks WHERE platform_id=? AND (status NOT IN ('skipped','superseded') OR accepted_at IS NOT NULL)",
+          "SELECT COUNT(*) n FROM distribution_tasks WHERE platform_id=? AND (status NOT IN ('skipped','skipped_access','superseded') OR accepted_at IS NOT NULL)",
           platform.id,
         )!.n,
         delivered: this.db.get<{ n: number }>(
@@ -246,7 +247,7 @@ export class DistributionStore {
           (counts.blocked ?? 0) +
           (counts.waiting_login ?? 0) +
           (counts.waiting_rules ?? 0),
-        skipped: (counts.skipped ?? 0) + (counts.superseded ?? 0),
+        skipped: (counts.skipped ?? 0) + (counts.skipped_access ?? 0) + (counts.superseded ?? 0),
         active:
           (counts.preparing ?? 0) +
           (counts.verifying ?? 0) +
@@ -390,7 +391,7 @@ export class DistributionStore {
       } else {
         if (
           pending.has(task.status) ||
-          ["failed", "rejected"].includes(task.status)
+          ["failed", "rejected", "skipped_access"].includes(task.status)
         ) {
           if (source.shareRecordId === task.shareRecordId)
             this.db.run(
@@ -460,7 +461,9 @@ export class DistributionStore {
   }): DistributionPage<DistributionTask> {
     const clauses = ["platform_id=?"],
       values: (string | number)[] = [input.platformId];
-    if (input.status !== "all") {
+    if (input.status === "skipped") {
+      clauses.push("status IN ('skipped','skipped_access')");
+    } else if (input.status !== "all") {
       clauses.push("status=?");
       values.push(input.status);
     }
@@ -492,6 +495,15 @@ export class DistributionStore {
         (page - 1) * pageSize,
       ),
     };
+  }
+  yisoAccessPage(after: number) {
+    return this.db.all<DistributionTask & { rowId: number }>(
+      `SELECT rowid rowId,${taskColumns} FROM distribution_tasks
+       WHERE rowid>? AND platform_id='yiso' AND accepted_at IS NULL
+         AND status IN ('ready','blocked','waiting_login','waiting_rules','skipped_access')
+       ORDER BY rowid LIMIT 250`,
+      after,
+    );
   }
   history(taskId: string, page: number): DistributionPage<DistributionEvent> {
     this.get(taskId);

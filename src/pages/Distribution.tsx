@@ -1,12 +1,14 @@
+import { useEffect } from "react";
 import {
-  distributionPlatforms,
+  distributionPlatform,
+  listedDistributionPlatforms,
   distributionPlatformId,
   distributionStatus,
   type DistributionPlatformId,
   type DistributionStatus,
 } from "../../shared/distribution";
 import { useAppData } from "../state";
-import { LoadingState, Notice, Panel } from "../ui/primitives";
+import { LoadingState, Notice, Panel, Status } from "../ui/primitives";
 import { QueryError } from "../ui/QueryError";
 import { Tabs, TabList, TabPanel } from "../ui/Tabs";
 import { useLocalDraft } from "../hooks/useLocalDraft";
@@ -15,6 +17,7 @@ import { PlatformRules } from "../distribution/PlatformRules";
 import { PlatformProgress } from "../distribution/PlatformProgress";
 import { PlatformSettings } from "../distribution/PlatformSettings";
 import { TaskBoard, BatchHistory } from "../distribution/TaskBoard";
+import { channelStatus } from "../distribution/channel-status";
 import "../ui/workspace.css";
 import "../distribution/distribution.css";
 
@@ -26,6 +29,13 @@ interface PageState {
   page: number;
   view: View;
 }
+const defaultPageState: PageState = {
+  platformId: listedDistributionPlatforms.find((platform) => !platform.availability)!.id,
+  query: "",
+  status: "all",
+  page: 1,
+  view: "records",
+};
 export default function DistributionPage() {
   const { data } = useAppData();
   const workspace = data!.dataPath;
@@ -34,12 +44,14 @@ export default function DistributionPage() {
 function DistributionWorkspace({ workspace }: { workspace: string }) {
   const ui = useLocalDraft<PageState>(
     `distribution:page:v1:${workspace}`,
-    { platformId: "esoua", query: "", status: "all", page: 1, view: "records" },
+    defaultPageState,
     (value) => {
       const saved = value as Partial<PageState>;
+      const platformId = distributionPlatformId.safeParse(saved?.platformId).data;
+      if (!platformId || distributionPlatform(platformId).availability === "retired")
+        return defaultPageState;
       return {
-        platformId:
-          distributionPlatformId.safeParse(saved?.platformId).data ?? "esoua",
+        platformId,
         query:
           typeof saved?.query === "string" ? saved.query.slice(0, 200) : "",
         status: distributionStatus.safeParse(saved?.status).data ?? "all",
@@ -56,25 +68,32 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
       };
     },
   );
-  const { platformId, query, status, page, view } = ui.value;
+  const retiredSelection = distributionPlatform(ui.value.platformId).availability === "retired";
+  const { platformId, query, status, page, view } = retiredSelection ? defaultPageState : ui.value;
+  useEffect(() => {
+    if (retiredSelection) ui.update(defaultPageState);
+  }, [retiredSelection, ui.update]);
   const model = useDistribution(platformId, query, status, page);
   const overview = model.overview;
   const item = overview.data?.platforms.find(
     (item) => item.platform.id === platformId,
   );
+  const unavailable = distributionPlatform(platformId).availability === "unavailable";
   const manual = item?.platform.submission === "manual";
   const detailTabs: [View, string][] = [["records", "分发记录"], ["rules", "投稿须知"]];
   if (!manual) detailTabs.push(["batches", "提交历史"]);
-  detailTabs.push(["settings", "设置"]);
+  if (!unavailable) detailTabs.push(["settings", "设置"]);
+  const activeView = detailTabs.some(([value]) => value === view) ? view : "records";
   return (
     <div className="workspace-frame distribution-workspace">
       <aside className="distribution-platforms" aria-label="分发平台">
         <h2>分发平台</h2>
         <nav aria-label="选择分发平台" tabIndex={0}>
-          {distributionPlatforms.map((platform) => {
+          {listedDistributionPlatforms.map((platform) => {
             const summary = overview.data?.platforms.find(
               (item) => item.platform.id === platform.id,
             );
+            const status = channelStatus(platform, summary);
             return (
               <button
                 type="button"
@@ -91,22 +110,8 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
                 }
               >
                 <span className="distribution-platform-name">
-                  {platform.name}
-                  <small>
-                    {platform.format === "unverified"
-                      ? "暂不可用"
-                      : platform.submission === "assisted"
-                        ? "手动投稿"
-                        : platform.manualSubmission || platform.submission === "manual"
-                          ? "半自动"
-                          : platform.manualVerification === "website"
-                            ? "人工验证"
-                            : platform.manualVerification
-                              ? "人工打码"
-                              : platform.login === "required"
-                                ? "需登录"
-                                : ""}
-                  </small>
+                  <span>{platform.name}</span>
+                  {status ? <Status kind={status.kind}>{status.label}</Status> : null}
                 </span>
                 {summary ? (
                   <>
@@ -177,7 +182,7 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
               }
             />
             <Tabs<View>
-              value={manual && view === "batches" ? "records" : view}
+              value={activeView}
               onChange={(view) => ui.update({ view })}
               className="distribution-detail-tabs"
             >
@@ -210,9 +215,11 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
                   <BatchHistory platformId={platformId} />
                 </TabPanel>
               ) : null}
-              <TabPanel value="settings">
-                <PlatformSettings item={item} workspace={workspace} model={model} />
-              </TabPanel>
+              {unavailable ? null : (
+                <TabPanel value="settings">
+                  <PlatformSettings item={item} workspace={workspace} model={model} />
+                </TabPanel>
+              )}
             </Tabs>
           </>
         ) : null}

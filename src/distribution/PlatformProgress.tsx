@@ -1,24 +1,14 @@
 import { ExternalLink, Pause, Play, RefreshCw } from "lucide-react";
 import {
+  distributionPlatform,
   distributionRequiresManualSubmission,
   type DistributionPlatformSummary,
 } from "../../shared/distribution";
 import { ipc } from "../api/client";
 import { Button, Notice, Panel, Status } from "../ui/primitives";
+import { channelStatus } from "./channel-status";
 import type { DistributionModel } from "./useDistribution";
 
-const runNames = {
-  idle: "尚未准备",
-  scanning: "正在准备",
-  ready: "准备就绪",
-  running: "分发中",
-  waiting_verification: "等待打码",
-  waiting_next_batch: "待下一批",
-  pausing: "正在暂停",
-  paused: "已暂停",
-  blocked: "需要处理",
-  completed: "本轮已结束",
-};
 export function PlatformProgress({
   item,
   model,
@@ -28,6 +18,9 @@ export function PlatformProgress({
   model: DistributionModel;
   onReview(): void;
 }) {
+  const platform = distributionPlatform(item.platform.id);
+  const unavailable = platform.availability === "unavailable";
+  const badge = channelStatus(platform, item);
   const waiting = item.run.state === "waiting_verification";
   const assisted = item.platform.submission === "assisted";
   const manual = item.platform.submission === "manual";
@@ -44,17 +37,20 @@ export function PlatformProgress({
   const unverified = item.platform.format === "unverified";
   const needsPreparation = item.readiness?.status !== "ready";
   const canStart =
-    !unverified && !needsPreparation && item.pending > 0 && !running;
+    !unavailable && !unverified && !needsPreparation && item.pending > 0 && !running;
   const canResume =
     canStart && item.run.state === "blocked" && item.uncertain > 0;
   const needsAttention =
+    unavailable ||
     item.uncertain > 0 ||
     item.failed > 0 ||
     item.blocked > 0 ||
     unverified ||
     item.run.state === "blocked" ||
     (item.readiness && needsPreparation);
-  const message = manual && !running && item.pending > 0
+  const message = unavailable
+    ? "当前已暂停爱搜投稿。可查看分发记录和提交历史。"
+    : manual && !running && item.pending > 0
     ? `准备本批后，在官网点击「${manualSubmitLabel}」，盘序会自动保存回执。`
     : waiting
     ? officialForm
@@ -97,25 +93,9 @@ export function PlatformProgress({
       <div className="distribution-progress-heading">
         <div className="row">
           <h1>{item.platform.name}</h1>
-          <Status
-            kind={
-              needsAttention || waiting
-                ? "warning"
-                : item.run.state === "completed"
-                  ? "good"
-                  : "normal"
-            }
-          >
-            {waiting && officialForm && !websiteVerification
-              ? "等待官网提交"
-              : waiting && websiteVerification
-                ? "等待验证"
-                : canResume
-                  ? "可继续分发"
-                  : runNames[item.run.state]}
-          </Status>
+          {badge ? <Status kind={badge.kind}>{badge.label}</Status> : null}
         </div>
-        <div className="row">
+        {unavailable ? null : <div className="row">
           {item.platform.loginUrl ? (
             <Button
               quiet
@@ -135,7 +115,7 @@ export function PlatformProgress({
             <ExternalLink size={14} />
             前往官网
           </Button>
-        </div>
+        </div>}
       </div>
       <p className="muted">
         分发资源库中已保存的本人分享，已提交的链接自动跳过。
@@ -172,7 +152,7 @@ export function PlatformProgress({
         </div>
       </dl>
       {needsAttention || waiting ? (
-        <Notice warning>
+        <Notice danger={badge?.kind === "danger"} warning>
           <span role="status">{message}</span>
           {item.uncertain > 0 ? (
             <Button size="compact" onClick={onReview}>
@@ -185,10 +165,10 @@ export function PlatformProgress({
           {message}
         </div>
       )}
-      <div className="row distribution-actions">
+      {running || !unavailable ? <div className="row distribution-actions">
         {running ? (
           <>
-            {waiting ? (
+            {waiting && !unavailable ? (
               <Button
                 primary
                 disabled={model.busy}
@@ -310,7 +290,7 @@ export function PlatformProgress({
             ) : null}
           </>
         )}
-      </div>
+      </div> : null}
     </Panel>
   );
 }

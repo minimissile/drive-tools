@@ -9,6 +9,7 @@ import {
   BrowserPageLedger,
   inspectManagedPages,
   pageLifecycleStep,
+  recordManagedPage,
 } from "./browser-page-lifecycle";
 
 /** Ownership lasts only for this application process and this exact CDP endpoint. */
@@ -53,7 +54,11 @@ export class BitBrowserLifecycle {
     endpoint: string,
     context: BrowserContext,
     attest?: () => Promise<boolean>,
-    options: { timeoutMs?: number } = {},
+    options: {
+      timeoutMs?: number;
+      freshLaunch?: boolean;
+      profileId?: string;
+    } = {},
   ) {
     let session = this.sessions.get(key);
     if (!session || session.endpoint !== endpoint) {
@@ -74,11 +79,19 @@ export class BitBrowserLifecycle {
         ).arguments.includes(this.token);
       } catch {
         owned = attest
-          ? await pageLifecycleStep("owner-process", attest, options.timeoutMs).catch(() => false)
+          ? await pageLifecycleStep(
+              "owner-process",
+              attest,
+              options.timeoutMs,
+            ).catch(() => false)
           : false;
       } finally {
         if (cdp)
-          await pageLifecycleStep("owner-detach", () => cdp!.detach(), options.timeoutMs).catch(() => {});
+          await pageLifecycleStep(
+            "owner-detach",
+            () => cdp!.detach(),
+            options.timeoutMs,
+          ).catch(() => {});
       }
       session = {
         endpoint,
@@ -89,11 +102,38 @@ export class BitBrowserLifecycle {
       };
       this.sessions.set(key, session);
       attachPageLedger(context, session.ledger);
-      // Process ownership is not page ownership. Existing tabs, including an
-      // empty about:blank, may belong to the user. Only createTemporaryPage can
-      // grant disposal permission to a page this connection actually created.
+      // Only a newly launched, nonce-attested process can grant disposal to
+      // startup placeholders. Attaching to an existing process never claims tabs.
+      if (owned && options.freshLaunch) {
+        for (const page of context.pages()) {
+          if (!isBitStartupPage(page.url(), options.profileId)) continue;
+          await recordManagedPage(
+            context,
+            page,
+            { key: "", role: "temporary" },
+            options,
+          ).catch(() => {});
+        }
+      }
     }
     attachPageLedger(context, session.ledger);
+  }
+  canCleanOperation(key: string) {
+    return this.active.get(key) === 1;
+  }
+  async cleanOperationPages(key: string, context: BrowserContext) {
+    // An overlapping operation may still need its temporary page. Normal
+    // environment leases serialize these calls; raw concurrent callers retain.
+    if (this.active.get(key) !== 1) return;
+    const ledger = this.sessions.get(key)?.ledger;
+    if (
+      !ledger ||
+      ![...ledger.records.values()].some(
+        (record) => record.role === "temporary" && !record.touched,
+      )
+    )
+      return;
+    await inspectManagedPages(context, true).catch(() => {});
   }
   touch(key: string) {
     const session = this.sessions.get(key);
@@ -133,5 +173,24 @@ export class BitBrowserLifecycle {
     } finally {
       await browser.close();
     }
+  }
+}
+
+function isBitStartupPage(value: string, profileId?: string) {
+  if (value === "about:blank") return true;
+  if (!profileId) return false;
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === "https:" &&
+      url.hostname === "console.bitbrowser.net" &&
+      !url.username &&
+      !url.password &&
+      !url.port &&
+      url.pathname === "/" &&
+      url.searchParams.get("id") === profileId
+    );
+  } catch {
+    return false;
   }
 }

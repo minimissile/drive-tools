@@ -62,6 +62,7 @@ export function createDistributionHandlers(
       const input = platformInput
         .extend({ page: z.enum(["submit", "login"]) })
         .parse(object);
+      services.distribution.assertAvailable(input.platformId);
       if (!services.ports.distributionSessions)
         throw new AppError("UNAVAILABLE", "当前环境不能打开分发窗口。");
       await services.ports.distributionSessions.open(

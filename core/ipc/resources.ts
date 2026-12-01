@@ -1,4 +1,5 @@
 import { intakeOptions, addIntakeOption } from "../intake-options";
+import { suggestIntakeMetadata } from "../intake-metadata";
 import { z } from "zod";
 import {
   localResourceDraftSchema,
@@ -28,6 +29,7 @@ import type { HandlerServices, HandlerMap } from "./types";
 export function createResourcesHandlers(
   services: Pick<
     HandlerServices,
+    | "ai"
     | "dataPath"
     | "db"
     | "importer"
@@ -163,6 +165,12 @@ export function createResourcesHandlers(
         services.db,
         services.repo,
         z.object({ accountId: z.string().default("") }).parse(object).accountId,
+      ),
+    "resource.suggestIntakeMetadata": (object) =>
+      suggestIntakeMetadata(
+        services.ai,
+        services.repo.resourceCategories(),
+        resourceInputSchema.pick({ title: true, summary: true }).parse(object),
       ),
     "resource.addIntakeOption": (object) =>
       addIntakeOption(services.db, services.repo, object),

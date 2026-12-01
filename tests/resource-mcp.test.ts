@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { rm, writeFile } from "node:fs/promises";
 import { createServer, get } from "node:http";
+import { join } from "node:path";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -42,7 +45,7 @@ function freshGetStatus(url: string, headers: Record<string, string>) {
 
 test("资源库 MCP 通过真实 HTTP 连接，分页筛选并按授权读取最新本机资料", async (t) => {
   const f = await fixture();
-  const server = new ResourceMcp(f.app.repo, f.app.secrets, () => {}, 0);
+  const server = new ResourceMcp(f.app.repo, f.app.secrets, f.dir, () => {}, 0);
   t.after(async () => {
     server.close();
     await f.cleanup();
@@ -106,6 +109,7 @@ test("资源库 MCP 通过真实 HTTP 连接，分页筛选并按授权读取最
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((tool) => tool.name).sort(), [
     "get_resource",
+    "get_resource_image",
     "list_resource_categories",
     "search_resources",
   ]);
@@ -145,6 +149,12 @@ test("资源库 MCP 通过真实 HTTP 连接，分页筛选并按授权读取最
     ).isError,
   );
   assert((await detail(hidden.resourceId)).isError);
+  const hiddenImage = await callTool("get_resource_image", {
+    id: hidden.resourceId,
+  });
+  assert.deepEqual(hiddenImage.content, [
+    { type: "text", text: "资源不存在或已移出资源库。" },
+  ]);
   assert((await detail("missing-id")).isError);
   assert.equal(
     (await search({ query: "待规档的办公资料" })).structuredContent?.total,
@@ -159,6 +169,7 @@ test("资源库 MCP 通过真实 HTTP 连接，分页筛选并按授权读取最
   const metadata = (await detail(first.resourceId)).structuredContent;
   assert(metadata);
   assert.equal(metadata.summary, "独立制作的办公练习材料");
+  assert.equal(metadata.imageCount, 0);
   assert(!Object.hasOwn(metadata, "shareLinks"));
   for (const privateField of [
     "sourceUrl",
@@ -196,9 +207,98 @@ test("资源库 MCP 通过真实 HTTP 连接，分页筛选并按授权读取最
   assert.equal(f.provider.transfers, 0);
 });
 
+test("资源库 MCP 按资源图片顺序返回已保存字节，兼容旧 PNG", async (t) => {
+  const f = await fixture();
+  const server = new ResourceMcp(f.app.repo, f.app.secrets, f.dir, () => {}, 0);
+  t.after(async () => {
+    server.close();
+    await f.cleanup();
+  });
+
+  const webp = [
+    "UklGRh4AAABXRUJQVlA4TBEAAAAvH8AFAAfQsvq0tP+BiOh/AAA=",
+    "UklGRh4AAABXRUJQVlA4TBEAAAAvH8AFAAfQxMqUrv+BiOh/AAA=",
+  ];
+  const current = await f.add(false, {
+    images: webp.map((value) => ({ data: `data:image/webp;base64,${value}` })),
+  });
+  const legacy = await f.add(false, {
+    title: "旧版封面样例",
+    sourceText: "https://pan.quark.cn/s/mcp-cover-legacy",
+  });
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lfsAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const pngId = createHash("sha256").update(png).digest("hex");
+  const pngPath = join(f.dir, "covers", `${pngId}.png`);
+  await writeFile(pngPath, png);
+  f.app.db.run(
+    "UPDATE resources SET cover_id=? WHERE id=?",
+    pngId,
+    legacy.resourceId,
+  );
+
+  const { url } = await server.configure({ enabled: true });
+  assert(url);
+  const client = await clientFor(url, await copiedToken(server));
+  t.after(() => client.close());
+  const callTool = async (name: string, args: Record<string, unknown>) =>
+    CallToolResultSchema.parse(
+      await client.callTool({ name, arguments: args }),
+    );
+  const picture = (id: string, index?: number) =>
+    callTool(
+      "get_resource_image",
+      index === undefined ? { id } : { id, index },
+    );
+  const detail = (await callTool("get_resource", { id: current.resourceId }))
+    .structuredContent;
+  assert.equal(detail?.imageCount, 2);
+  assert.equal(detail?.shareLinks, undefined);
+
+  for (const [index, data] of webp.entries()) {
+    const result = await picture(
+      current.resourceId,
+      index === 0 ? undefined : index,
+    );
+    assert.deepEqual(result.structuredContent, {
+      id: current.resourceId,
+      index,
+      mimeType: "image/webp",
+      byteLength: Buffer.from(data, "base64").length,
+    });
+    assert.deepEqual(result.content, [
+      { type: "image", mimeType: "image/webp", data },
+    ]);
+  }
+  assert.equal(
+    (await callTool("get_resource", { id: legacy.resourceId }))
+      .structuredContent?.imageCount,
+    1,
+  );
+  assert.deepEqual((await picture(legacy.resourceId)).content, [
+    { type: "image", mimeType: "image/png", data: png.toString("base64") },
+  ]);
+  assert((await picture(current.resourceId, 2)).isError);
+  assert((await picture(current.resourceId, -1)).isError);
+  assert((await picture(pngId)).isError);
+
+  await writeFile(pngPath, "corrupt cover");
+  const modified = await picture(legacy.resourceId);
+  assert(
+    modified.isError && modified.content.every(({ type }) => type === "text"),
+  );
+  await rm(pngPath);
+  const missing = await picture(legacy.resourceId);
+  assert(
+    missing.isError && missing.content.every(({ type }) => type === "text"),
+  );
+});
+
 test("资源库 MCP 默认匹配多个关键词和相近标题，保留文字匹配及筛选分页", async (t) => {
   const f = await fixture();
-  const server = new ResourceMcp(f.app.repo, f.app.secrets, () => {}, 0);
+  const server = new ResourceMcp(f.app.repo, f.app.secrets, f.dir, () => {}, 0);
   t.after(async () => {
     server.close();
     await f.cleanup();
@@ -289,12 +389,14 @@ test("资源库 MCP 拒绝匿名和非本机来源，令牌可撤销，关闭后
   const server = new ResourceMcp(
     f.app.repo,
     f.app.secrets,
+    f.dir,
     () => {},
     address.port,
   );
   const restarted = new ResourceMcp(
     f.app.repo,
     f.app.secrets,
+    f.dir,
     () => {},
     address.port,
   );

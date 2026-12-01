@@ -1,15 +1,25 @@
+import { createHash } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import packageInfo from "../../package.json" with { type: "json" };
+import { resourceImageLimit } from "../../shared/resource-images";
 import { providerSchema } from "../../shared/schemas";
 import type { Resource } from "../../shared/types";
+import { readResourceCover } from "../cover-assets";
 import { AppError } from "../errors";
 import type { Repository } from "../repository";
 import { readSavedCopyShare } from "../saved-copy-share";
 import type { SecretStore } from "../secrets";
 
 const annotations = { readOnlyHint: true, openWorldHint: false };
+const resourceId = z.string().trim().min(1).max(100).describe("资源 ID");
+const readErrors = new Map([
+  ["NOT_FOUND", "资源不存在或已移出资源库。"],
+  ["RESOURCE_IMAGE_NOT_FOUND", "资源没有指定序号的图片。"],
+  ["COVER_MISSING", "本机图片文件已丢失，请重新上传或恢复备份。"],
+  ["INVALID_COVER", "本机图片文件与记录不符，请重新上传或恢复备份。"],
+]);
 
 function resourceSummary(resource: Resource) {
   return {
@@ -35,24 +45,25 @@ async function toolResult(
       content: [{ type: "text", text: JSON.stringify(data) }],
     };
   } catch (error) {
-    const missing = error instanceof AppError && error.code === "NOT_FOUND";
-    return {
-      isError: true,
-      content: [
-        {
-          type: "text",
-          text: missing
-            ? "资源不存在或已移出资源库。"
-            : "读取资源库失败，请稍后重试。",
-        },
-      ],
-    };
+    return toolReadError(error);
   }
+}
+
+function toolReadError(error: unknown): CallToolResult {
+  const message =
+    error instanceof AppError ? readErrors.get(error.code) : undefined;
+  return {
+    isError: true,
+    content: [
+      { type: "text", text: message ?? "读取资源库失败，请稍后重试。" },
+    ],
+  };
 }
 
 export function createResourceMcpTools(
   repo: Repository,
   secrets: SecretStore,
+  dataPath: string,
   includeShareLinks: () => boolean,
 ) {
   const mcp = new McpServer({
@@ -124,10 +135,8 @@ export function createResourceMcpTools(
     {
       title: "读取盘序资源详情",
       description:
-        "按资源 ID 读取详情和说明。只有桌面端授权后，才返回本机已保存的本人分享及提取码。",
-      inputSchema: z.strictObject({
-        id: z.string().trim().min(1).max(100).describe("资源 ID"),
-      }),
+        "按资源 ID 读取详情、说明和图片数量。可用 get_resource_image 读取图片。只有桌面端授权后，才返回本机已保存的本人分享及提取码。",
+      inputSchema: z.strictObject({ id: resourceId }),
       annotations,
     },
     ({ id }) =>
@@ -138,6 +147,7 @@ export function createResourceMcpTools(
           summary: resource.summary,
           searchKeywords: resource.searchKeywords ?? [],
           createdAt: resource.createdAt,
+          imageCount: resource.imageIds?.length ?? 0,
         };
         if (!includeShareLinks()) return details;
 
@@ -167,6 +177,52 @@ export function createResourceMcpTools(
         }
         return includeShareLinks() ? { ...details, shareLinks } : details;
       }),
+  );
+  mcp.registerTool(
+    "get_resource_image",
+    {
+      title: "读取盘序资源图片",
+      description:
+        "按资源 ID 和图片序号读取本机保存的封面或附图。序号从 0 开始，0 为封面。返回 MCP 图片内容，保留已保存的格式。",
+      inputSchema: z.strictObject({
+        id: resourceId,
+        index: z
+          .number()
+          .int()
+          .min(0)
+          .max(resourceImageLimit - 1)
+          .default(0)
+          .describe("图片序号，0 为封面"),
+      }),
+      annotations,
+    },
+    async ({ id, index }) => {
+      try {
+        const resource = repo.getResource(id, { libraryOnly: true });
+        const imageId = resource.imageIds?.[index];
+        if (!imageId)
+          throw new AppError(
+            "RESOURCE_IMAGE_NOT_FOUND",
+            "资源没有指定序号的图片。",
+          );
+        const { bytes, mime } = await readResourceCover(dataPath, imageId);
+        if (createHash("sha256").update(bytes).digest("hex") !== imageId)
+          throw new AppError("INVALID_COVER", "本机图片文件与记录不符。");
+        return {
+          structuredContent: {
+            id,
+            index,
+            mimeType: mime,
+            byteLength: bytes.length,
+          },
+          content: [
+            { type: "image", mimeType: mime, data: bytes.toString("base64") },
+          ],
+        };
+      } catch (error) {
+        return toolReadError(error);
+      }
+    },
   );
   mcp.registerTool(
     "list_resource_categories",

@@ -1,6 +1,6 @@
 # 盘序资源库 MCP API 接入文档
 
-同一台电脑上的项目可以通过盘序 MCP 查询当前工作空间的资源库，搜索资源、读取详情和取得分类列表。接口只读，适用于本地脚本、桌面客户端和本地项目的服务端。
+同一台电脑上的项目可以通过盘序 MCP 搜索当前工作空间的资源库，读取详情、封面、附图和分类。接口只读，适用于本地脚本、桌面客户端和本地项目的服务端。
 
 ## 启用与连接
 
@@ -66,6 +66,18 @@ try {
       arguments: { id: first.id },
     }));
     console.log({ id: detail.id, title: detail.title, category: detail.category });
+
+    if (detail.imageCount > 0 && tools.some(({ name }) => name === "get_resource_image")) {
+      const result = await client.callTool({
+        name: "get_resource_image",
+        arguments: { id: detail.id, index: 0 },
+      });
+      readResult(result); // 检查工具错误并读取图片元数据
+      const image = result.content.find(({ type }) => type === "image");
+      if (!image) throw new Error("资源库工具未返回图片");
+      const bytes = Buffer.from(image.data, "base64");
+      console.log({ mimeType: image.mimeType, byteLength: bytes.length });
+    }
   }
 } finally {
   await client.close();
@@ -74,7 +86,7 @@ try {
 
 ## 工具参数与返回值
 
-三项工具均经 `tools/call` 调用，`params.name` 填工具名，`params.arguments` 填参数对象。成功时优先读取 `result.structuredContent`。只处理文本的客户端可解析 `result.content` 中的 JSON 文本。先检查 JSON-RPC 的 `error` 和工具结果的 `result.isError`，再读取业务字段。[MCP 工具规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+工具均经 `tools/call` 调用，`params.name` 填工具名，`params.arguments` 填参数对象。先检查 JSON-RPC 的 `error` 和工具结果的 `result.isError`，再从 `result.structuredContent` 读取业务字段。搜索、详情和分类也提供等价的 JSON 文本。取图时从 `result.content` 读取图片。[MCP 工具规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
 
 ### `search_resources` 搜索资源
 
@@ -99,7 +111,7 @@ try {
 {
   "items": [
     {
-      "id": "res_09e35bb1-4a2a-4a6e-87dd-032216b08357",
+      "id": "resource_09e35bb1-4a2a-4a6e-87dd-032216b08357",
       "title": "AI 办公练习清单",
       "category": "软件与办公",
       "tags": ["AI", "清单"],
@@ -128,9 +140,21 @@ try {
 | `summary` | 字符串 | 资源说明。 |
 | `searchKeywords` | 字符串数组 | 已保存的资源关键词，未填写时为 `[]`。 |
 | `createdAt` | 字符串 | 入库记录的创建时间。 |
+| `imageCount` | 整数 | 已登记的图片数量，范围 0–3。大于 0 时可以请求封面。 |
 | `shareLinks` | 可选数组 | 开启「允许读取本人分享」后返回。未开启时字段缺省，已开启但无符合条件的分享时返回 `[]`。 |
 
 `shareLinks` 每项含字符串 `provider`、`url`、`code`。`url` 为已保存并解析的分享地址，`code` 为提取码，空字符串表示无提取码。客户端应分别读取这两个字段。接口读取本地记录，分享的实时有效性需要由使用方另行核对。
+
+### `get_resource_image` 读取资源图片
+
+| 参数 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `id` | 字符串 | 必填 | 资源 ID，1–100 字符。 |
+| `index` | 整数 | `0` | 图片序号，`0` 为封面，`1` 和 `2` 为附图。有效序号小于详情返回的 `imageCount`。 |
+
+一次读取一张图。`result.structuredContent` 包含 `id`、`index`、`mimeType` 和解码后的字节数 `byteLength`。在 `result.content` 中找到 `type: "image"` 的元素，将其 `data` 按 Base64 解码，再依据 `mimeType` 使用图片。图片采用盘序保存时的 WebP 格式或历史 PNG 格式，字节原样返回。[MCP 图片内容](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#image-content)
+
+读取图片使用资源库 MCP 令牌。资源没有该序号的图片，或本地图片文件缺失、损坏时，工具返回 `isError: true`。旧版调用端可通过 `tools/list` 确认服务是否提供 `get_resource_image`。
 
 ### `list_resource_categories` 读取资源分类
 
@@ -171,6 +195,10 @@ mcp_post --header "MCP-Protocol-Version: $PANXU_MCP_VERSION" \
   --data '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_resource_categories","arguments":{}}}'
 mcp_post --header "MCP-Protocol-Version: $PANXU_MCP_VERSION" \
   --data '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_resource","arguments":{"id":"填入搜索返回的资源 ID"}}}'
+
+# 6. 详情的 imageCount 大于 0 时读取封面
+mcp_post --header "MCP-Protocol-Version: $PANXU_MCP_VERSION" \
+  --data '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_resource_image","arguments":{"id":"填入搜索返回的资源 ID","index":0}}}'
 ```
 
 ## 错误处理

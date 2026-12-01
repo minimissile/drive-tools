@@ -73,6 +73,32 @@ test("转帖读取正文和最近 20 条评论，包含其他用户和楼中楼�
   assert.doesNotMatch(result.body, /提取码|b111/);
 });
 
+test("转帖和资源扫描识别贴吧小程序包装的百度网盘分享", async () => {
+  const floorShare = "https://pan.baidu.com/s/1WrappedFloor";
+  const replyShare = "https://pan.baidu.com/s/1WrappedReply";
+  const wrap = (url: string, pwdcode: string) =>
+    `tiebaclient://swan/${"A".repeat(32)}/pages/outsite-chain/share-code/index?${new URLSearchParams({ url, pwdcode })}`;
+  const anchor = (href: string) => encode([
+    [1, 1n], [2, Buffer.from("百度网盘")], [3, Buffer.from(href)],
+  ]);
+  const send = async () => response(encode([
+    [8, encode([[1, BigInt(tid)]])],
+    [6, encode([
+      [3, 1n],
+      [5, anchor(wrap(`${floorShare}?pwd=a123`, "a123"))],
+      [5, anchor(wrap("https://pan.baidu.com/s/1ConflictingCode?pwd=a123", "b234"))],
+    ])],
+    [6, encode([[3, 2n], [4, 1n], [5, anchor(wrap(replyShare, "c345"))]])],
+  ]));
+
+  const result = await readTiebaRepostSource(tid, (id) => readTiebaRepostMaterials(id, send));
+  assert.deepEqual(result.links.map(({ url, code, location }) => [url, code, location]), [
+    [floorShare, "a123", "正文"],
+    [replyShare, "c345", "评论"],
+  ]);
+  assert.deepEqual((await readTiebaOldResource(tid, send)).linkSources, ["正文", "回复"]);
+});
+
 test("老帖扫描接受贴吧标记仍有下一页的空页", async () => {
   const send = async () => response(encode([
     [2, encode([[1, 3n], [2, Buffer.from("热门")]])],

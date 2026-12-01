@@ -1,3 +1,4 @@
+import { prepareOperationPage } from "../browser-page-operation";
 import type { BrowserContext, Page } from "playwright-core";
 import { createTemporaryPage, pageLedger } from "../browser-page-lifecycle";
 import { findEnvironmentPage } from "../browser-pages";
@@ -11,6 +12,7 @@ async function openTiebaPage(
   context: BrowserContext,
   open: () => Promise<Page>,
 ) {
+  await prepareOperationPage(context);
   const ledger = pageLedger(context);
   const opening = openingPages.get(ledger) ?? 0;
   const existing = context.pages().filter((page) => {

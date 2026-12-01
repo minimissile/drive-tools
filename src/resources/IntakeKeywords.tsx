@@ -71,6 +71,8 @@ export function IntakeKeywords({
   onRunningChange,
   lookupLocked = false,
   layout = "stacked",
+  appendResults = false,
+  showResourceTitle = true,
 }: {
   title: string;
   value: IntakeKeywordDraft;
@@ -81,6 +83,8 @@ export function IntakeKeywords({
   onRunningChange(running: boolean): void;
   lookupLocked?: boolean;
   layout?: "stacked" | "columns";
+  appendResults?: boolean;
+  showResourceTitle?: boolean;
 }) {
   const active = useRef(false);
   const inFlight = useRef(false);
@@ -201,7 +205,7 @@ export function IntakeKeywords({
       return;
     inFlight.current = true;
     onRunningChange(true);
-    updateText("");
+    if (!appendResults) updateText("");
     setError("");
     setLookupError("");
     setResult(null);
@@ -213,7 +217,8 @@ export function IntakeKeywords({
       });
       if (!active.current) return;
       const text = result.candidates.map(({ word }) => word).join("\n");
-      updateText(parseResourceKeywordText(text).join("\n"));
+      const keywords = appendResults ? `${value.text}\n${text}` : text;
+      updateText(parseResourceKeywordText(keywords).join("\n"));
       setResult(result);
       if (
         result.issues.some(
@@ -317,20 +322,22 @@ export function IntakeKeywords({
           </div>
         }
       >
-        <div className="intake-keyword-resource">
-          <span className="muted">资源标题</span>
-          <span className="intake-keyword-resource-title">{title}</span>
-          <Button
-            size="compact"
-            quiet
-            aria-label="复制资源标题"
-            title="复制资源标题"
-            disabled={!title}
-            onClick={() => void copyTitle()}
-          >
-            <Copy size={14} aria-hidden="true" />
-          </Button>
-        </div>
+        {showResourceTitle && (
+          <div className="intake-keyword-resource">
+            <span className="muted">资源标题</span>
+            <span className="intake-keyword-resource-title">{title}</span>
+            <Button
+              size="compact"
+              quiet
+              aria-label="复制资源标题"
+              title="复制资源标题"
+              disabled={!title}
+              onClick={() => void copyTitle()}
+            >
+              <Copy size={14} aria-hidden="true" />
+            </Button>
+          </div>
+        )}
         <div className="intake-keyword-query">
           <Field
             label="搜索词"

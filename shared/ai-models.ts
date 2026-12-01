@@ -123,6 +123,7 @@ export function purposeForCall(
     "resource_export_plan",
     "resource_export_match",
     "resource_catalog_match",
+    "resource_intake_metadata",
     "telegram_resource_category",
     "resource_catalog_description",
     "resource_landing_review",

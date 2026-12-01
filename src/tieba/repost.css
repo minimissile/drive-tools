@@ -40,6 +40,43 @@
   padding: var(--space-4);
 }
 
+.tieba-repost-step[data-step="1"] {
+  display: grid;
+  flex: 1 0 auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: var(--space-3);
+}
+
+.tieba-repost-intake-parameters,
+.tieba-repost-intake-fields {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.tieba-repost-intake-fields {
+  flex: 1;
+  gap: var(--space-3);
+}
+
+.tieba-repost-intake-fields > .field:has(> textarea) {
+  flex: 1;
+  grid-template-rows: auto 1fr;
+}
+
+.tieba-repost-intake-fields textarea {
+  resize: none;
+}
+
+.tieba-repost-step[data-step="1"] .intake-keywords {
+  gap: var(--space-3);
+}
+
+.tieba-repost-step[data-step="1"] .intake-keyword-results {
+  flex-basis: 100px;
+  min-height: 100px;
+}
+
 .tieba-repost-step[data-step="0"],
 .tieba-repost-step[data-step="0"] > .panel {
   display: flex;

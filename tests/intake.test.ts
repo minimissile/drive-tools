@@ -119,6 +119,81 @@ test("custom categories and per-account directories persist, deduplicate and rej
     await f.cleanup();
   }
 });
+test("AI 录入建议使用分析模型和现有分类，检查返回值并记录费用", async () => {
+  const calls: {
+    model: string;
+    messages: { content: string }[];
+    response_format: {
+      json_schema: { schema: { properties: { category: { enum: string[] } } } };
+    };
+  }[] = [];
+  const suggestion = { category: "文学资料", tags: ["短篇小说", "电子书"] };
+  const f = await fixture({}, {
+    openrouterFetch: async (_url, init) => {
+      calls.push(JSON.parse(String(init.body)));
+      const content = JSON.stringify(
+        calls.length === 1
+          ? suggestion
+          : { ...suggestion, category: "临时编造分类" },
+      );
+      return Response.json({
+        choices: [{ finish_reason: "stop", message: { content } }],
+        usage: { cost: 0.00002 },
+      });
+    },
+  });
+  try {
+    await f.app.secrets.set("openrouter", "test-key");
+    f.app.db.setSetting("aiModels", {
+      analysis: "test/classifier",
+      copy: "test/copy",
+    });
+    f.app.db.setSetting("modelCatalog", [
+      {
+        id: "test/classifier",
+        structured: true,
+        promptPrice: 0.000001,
+        completionPrice: 0.000002,
+      },
+    ]);
+    await f.app.invoke("resource.addIntakeOption", {
+      kind: "category",
+      value: suggestion.category,
+    });
+    const input = {
+      title: "短篇小说集",
+      summary: "短篇小说合集 https://pan.baidu.com/s/1Example 提取码: s1x2",
+    };
+    assert.deepEqual(
+      await f.app.invoke("resource.suggestIntakeMetadata", input),
+      suggestion,
+    );
+    const [call] = calls;
+    assert.equal(call.model, "test/classifier");
+    const options = call.response_format.json_schema.schema.properties.category.enum;
+    assert.ok(options.includes(suggestion.category));
+    assert.ok(options.includes("待分类"));
+    assert.match(call.messages[1].content, /短篇小说合集/);
+    assert.doesNotMatch(call.messages[1].content, /1Example|s1x2/);
+    assert.equal(
+      f.app.db.get<{ amount: number }>(
+        "SELECT confirmed_micros AS amount FROM api_calls WHERE phase='resource_intake_metadata'",
+      )?.amount,
+      20,
+    );
+    await assert.rejects(f.app.invoke("resource.suggestIntakeMetadata", input), {
+      code: "INVALID_AI_RESPONSE",
+    });
+    f.app.db.setSetting("dailyAiBudgetMicros", 0);
+    await assert.rejects(f.app.invoke("resource.suggestIntakeMetadata", input), {
+      code: "AI_BUDGET_EXCEEDED",
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(f.app.repo.resourceTotals().resources, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
 test("resource intake does not require legacy rights consent, but still requires a file selection to enqueue", async () => {
   const f = await fixture();
   try {

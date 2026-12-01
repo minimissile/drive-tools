@@ -125,6 +125,10 @@ export interface IpcCommands {
     { accountId?: string },
     import("./intake").IntakeOptions
   >;
+  "resource.suggestIntakeMetadata": Contract<
+    Pick<ResourceInput, "title" | "summary">,
+    Pick<ResourceInput, "category" | "tags">
+  >;
   "resource.addIntakeOption": Contract<
     { kind: "category" | "directory"; value: string; accountId?: string },
     { value: string }

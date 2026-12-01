@@ -293,6 +293,7 @@ export class TiebaPublishing {
     return {
       busy: this.working,
       repostCommentSupported: this.supportsRepostComment(),
+      repostIntakeSupported: !!this.d.repostTransfer,
       accounts,
       targets,
       followedForumSyncs: accounts.flatMap(({ id, uid }) => {
@@ -492,16 +493,19 @@ export class TiebaPublishing {
       this.alive();
       const latest = this.repostCopies(source.url)[0];
       if (latest && (latest.id !== copy?.id || latest.jobId)) return;
+      const { title, category, tags, summary, searchKeywords } =
+        resource ?? input.intake ?? {};
       await transfer.enqueue(
         resourceInputSchema.parse({
           id: resource?.id,
           copyId: copy?.id,
-          title: resource?.title || inspected.title || input.title,
+          title: title || inspected.title || input.title,
           sourceText: source.url,
           extractionCode: source.code,
-          category: resource?.category || "其他",
-          tags: resource?.tags ?? [],
-          summary: resource?.summary ?? "",
+          category: category || "其他",
+          tags: tags ?? [],
+          summary: summary ?? "",
+          searchKeywords,
           accountId: account.id,
           directory: copy?.directory ?? account.defaultDirectory,
           selectedFiles: inspected.selectedFiles,

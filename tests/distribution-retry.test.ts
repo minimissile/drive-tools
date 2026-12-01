@@ -286,18 +286,21 @@ test("平台设置控制易搜的官网单批条数，混合回执只重试服�
       "limitedSecond",
       "limitedThird",
       "limitedFourth",
+      "embeddedProtected",
+      "encryptedProtected",
     ]) {
       const { copyId } = await f.add(false, {
         title,
         sourceText: `https://pan.quark.cn/s/source-${title}`,
       });
       const base = `https://pan.quark.cn/s/${title}`;
-      const shareUrl = title === "limitedFirst" ? `${base}?pwd=abcd` : base;
-      if (title === "limitedFirst") embeddedCopyId = copyId;
-      if (title === "limitedSecond") {
+      const shareUrl = title === "embeddedProtected" ? `${base}?pwd=abcd` : base;
+      if (title === "embeddedProtected") embeddedCopyId = copyId;
+      if (title === "encryptedProtected") {
         encryptedCopyId = copyId;
         await f.app.secrets.set(`share:${copyId}`, "xy89");
-      }
+      } else if (title !== "embeddedProtected")
+        await f.app.secrets.set(`share:${copyId}`, "", { preserveEmpty: true });
       f.app.db.run(
         "UPDATE copies SET status='ready',owner_uid=?,share_owner_uid=?,share_id=?,share_url=?,verified_at=CURRENT_TIMESTAMP,share_verified_at=CURRENT_TIMESTAMP WHERE id=?",
         f.provider.uid,
@@ -332,11 +335,13 @@ test("平台设置控制易搜的官网单批条数，混合回执只重试服�
         .overview()
         .platforms.find((item) => item.platform.id === id)!;
     assert.deepEqual(platform("yiso").settings, settings);
-    assert.equal(platform("repanso").settings.maxLinks, null);
+    assert.equal(platform("pansearch").settings.maxLinks, null);
     assert.equal(platform("pikasoo").settings.headed, true);
 
     f.app.distribution.prepare("yiso");
     await waitForIdle(2000);
+    assert.equal(platform("yiso").skipped, 2);
+    assert.equal(platform("yiso").total, 4);
     for (const [index, title] of [
       "limitedFirst",
       "limitedSecond",
@@ -371,7 +376,7 @@ test("平台设置控制易搜的官网单批条数，混合回执只重试服�
     assert.equal(platform("yiso").run.state, "completed");
     assert.equal(
       f.app.db.get<{ share_url: string }>("SELECT share_url FROM copies WHERE id=?", embeddedCopyId)?.share_url,
-      "https://pan.quark.cn/s/limitedFirst?pwd=abcd",
+      "https://pan.quark.cn/s/embeddedProtected?pwd=abcd",
     );
     assert.equal(await f.app.secrets.get(`share:${encryptedCopyId}`), "xy89");
     const history = f.app.distribution.batches("yiso", 1).items;
@@ -442,6 +447,7 @@ test("易搜跳过待核对记录和同资源链接，当前链接异常后继�
           title,
           sourceText: `https://pan.quark.cn/s/source-${title}`,
         });
+        await f.app.secrets.set(`share:${copyId}`, "", { preserveEmpty: true });
         f.app.db.run(
           "UPDATE copies SET status='ready',owner_uid=?,share_owner_uid=?,share_id=?,share_url=?,verified_at=CURRENT_TIMESTAMP,share_verified_at=CURRENT_TIMESTAMP WHERE id=?",
           f.provider.uid,
@@ -544,6 +550,7 @@ test(
           title,
           sourceText: `https://pan.quark.cn/s/source-${title}`,
         });
+        await f.app.secrets.set(`share:${copyId}`, "", { preserveEmpty: true });
         f.app.db.run(
           `UPDATE copies SET status='ready',owner_uid=?,share_owner_uid=?,share_id=?,share_url=?,
          verified_at=CURRENT_TIMESTAMP,share_verified_at=CURRENT_TIMESTAMP WHERE id=?`,

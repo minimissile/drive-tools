@@ -66,7 +66,16 @@ function fixture() {
       withProfile: async (
         _id: string,
         fn: (context: any) => Promise<unknown>,
-      ) => fn({ pages: () => [] }),
+      ) =>
+        fn({
+          pages: () => [
+            {
+              isClosed: () => false,
+              url: () => "about:blank",
+              bringToFront: async () => {},
+            },
+          ],
+        }),
     },
     environments: {
       list: () => [env],

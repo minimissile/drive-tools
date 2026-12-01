@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ArrowUpRight, RefreshCw } from "lucide-react";
 import type {
+  TiebaRepostIntake,
   TiebaRepostResource,
   TiebaRepostSource,
 } from "../../shared/tieba-publishing";
@@ -9,7 +10,14 @@ import { ipc } from "../api/client";
 import type { useIpcQuery } from "../api/useIpcQuery";
 import { useAppData } from "../state";
 import { useFeedbackActions } from "../state/feedback";
-import { Button, Empty, LoadingState, Panel, Status } from "../ui/primitives";
+import {
+  Button,
+  Empty,
+  LoadingState,
+  Notice,
+  Panel,
+  Status,
+} from "../ui/primitives";
 import { QueryError } from "../ui/QueryError";
 import { Select } from "../ui/Select";
 import { providerName, stageName } from "../resources/labels";
@@ -29,7 +37,8 @@ const needsAccountAction = (code?: string | null) =>
   code === "AUTH_EXPIRED" || code === "USER_ACTION_REQUIRED";
 
 export function RepostResources({
-  title,
+  intake,
+  intakeSupported,
   linkEntry,
   imageUrls,
   links,
@@ -43,7 +52,8 @@ export function RepostResources({
   pending,
   run,
 }: {
-  title: string;
+  intake: TiebaRepostIntake | null;
+  intakeSupported?: boolean;
   linkEntry?: ReactNode;
   imageUrls: string[];
   links: RepostLink[];
@@ -73,6 +83,7 @@ export function RepostResources({
   >({});
   const transferLink = (link: RepostLink, accountId: string) =>
     run(link.url, async () => {
+      if (!intake || !intakeSupported) return;
       if (value.drives[link.url] !== accountId)
         update({ drives: { ...value.drives, [link.url]: accountId } });
       let issue: (typeof transferIssues)[string];
@@ -80,7 +91,8 @@ export function RepostResources({
         const result = await ipc("tieba.publishing.repostTransfer", {
           url: link.url,
           code: link.code,
-          title: title.slice(0, 200),
+          title: intake.title,
+          intake,
           accountId,
         });
         if (result) issue = { ...result, accountId, submittedCode: link.code };
@@ -150,6 +162,15 @@ export function RepostResources({
       }
     >
       {linkEntry}
+      {intakeSupported === false &&
+        links.some(({ url }) => {
+          const existing = byUrl.get(url);
+          return !existing || (existing.status === "draft" && !existing.job);
+        }) && (
+          <Notice warning>
+            点击顶部「应用更新并重启」后即可按已确认的资料转存入库。
+          </Notice>
+        )}
       <QueryError
         error={resources.error}
         loading={resources.loading}
@@ -331,7 +352,9 @@ export function RepostResources({
                     <Button
                       size="compact"
                       primary
-                      disabled={disabled || !drive}
+                      disabled={
+                        disabled || !drive || !intake || !intakeSupported
+                      }
                       onClick={() => void transferLink(link, drive)}
                     >
                       {busyLabel

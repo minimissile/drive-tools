@@ -1,9 +1,12 @@
 import { parseShare } from "../links";
-import { tiebaOutboundUrl } from "../tieba/outbound-link";
+import {
+  tiebaOutboundLinkPattern,
+  tiebaOutboundUrl,
+} from "../tieba/outbound-link";
 
 /** Parse the body's actual text/href values; a hostname mention alone is not a share. */
 export function tiebaBodyDriveLinks(body: string, hrefs: string[] = []) {
-  const urls = [...(body.match(/https?:\/\/[^\s<>"'，。；）)]+/giu) ?? []), ...hrefs];
+  const urls = [...(body.match(tiebaOutboundLinkPattern) ?? []), ...hrefs];
   const result = new Set<string>();
   for (const url of urls) {
     const target = tiebaOutboundUrl(url);

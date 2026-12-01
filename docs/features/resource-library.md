@@ -9,7 +9,8 @@
 | 工具 | 用途 |
 | --- | --- |
 | `search_resources` | 按 `query` 搜索标题、标签和说明，默认使用模糊匹配。支持 `category`、`provider`、`page`、`pageSize`，每页最多 50 条。留空关键词可分页浏览，返回 `nextPage` 和每项资源的 `id`。 |
-| `get_resource` | 用 `id` 读取资源说明、标签、分类、网盘和时间等字段。开启「允许读取本人分享」后，详情增加 `shareLinks`，每项包含 `provider`、`url` 和 `code`。 |
+| `get_resource` | 用 `id` 读取资源说明、标签、分类、网盘、时间和图片数量 `imageCount`。开启「允许读取本人分享」后，详情增加 `shareLinks`，每项包含 `provider`、`url` 和 `code`。 |
+| `get_resource_image` | 用资源 `id` 和序号 `index` 读取已保存的图片，`0` 为封面。图片字节放在 MCP `image` 内容块。 |
 | `list_resource_categories` | 列出用于筛选的标准分类和工作空间的自定义分类。 |
 
 搜索 `办公练习` 可命中标题中的连续片段。输入 `清单 办公` 时，两个词可按任意顺序出现在标题、标签或说明中，连续片段命中排在前面。文字没有命中时，按忽略大小写、全半角、空格和标点后的标题补查，四字及以上允许一处错字、多字、漏字或相邻字换位。需要只匹配连续片段时传入 `match: "literal"`。

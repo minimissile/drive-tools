@@ -1,3 +1,4 @@
+import { requireOperationPage } from "./browser-page-operation";
 import type { BitBrowser } from "./bitbrowser";
 import type { BrowserEnvironments } from "./browser-environments";
 import type {
@@ -263,8 +264,14 @@ export class BitBrowserManagement {
         this.deps.bit.withProfile(
           input.profileId,
           async (context) => {
-            const page = context.pages().find((page) => !page.isClosed());
-            if (page) await page.bringToFront();
+            const page =
+              context
+                .pages()
+                .find(
+                  (page) => !page.isClosed() && page.url() === "about:blank",
+                ) ?? (await context.newPage());
+            requireOperationPage(context, page);
+            await page.bringToFront();
             return true;
           },
           input.connectorKey,

@@ -235,7 +235,7 @@ export class AppService {
     this.repo = new Repository(this.db);
     this.baiduDiscovery = new BaiduDiscovery(this.db, ports, changed);
     this.secrets = new SecretStore(this.db, codec);
-    this.resourceMcp = new ResourceMcp(this.repo, this.secrets, changed);
+    this.resourceMcp = new ResourceMcp(this.repo, this.secrets, dataPath, changed);
     this.distribution = new Distribution(this.db, ports, this.secrets, changed);
     this.environments = new BrowserEnvironments(
       this.db,

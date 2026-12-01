@@ -904,7 +904,7 @@ export class Operations {
         "OWNERSHIP_UNVERIFIED",
         "拆分分享未通过本人UID、分享记录与文件核验，禁止分发。",
       );
-    await this.secrets.set(`split:${item.id}`, share.code);
+    await this.secrets.set(`split:${item.id}`, share.code, { preserveEmpty: true });
     this.db.run(
       "UPDATE split_items SET status='ready',share_id=?,share_url=?,owner_uid=?,verified_at=?,share_version=share_version+?,error=NULL WHERE id=?",
       share.id,

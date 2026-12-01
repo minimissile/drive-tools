@@ -199,7 +199,49 @@ test("Free4Share 用已保存的简介投稿，缺少简介的分享留待处理
     await f.cleanup();
   }
 });
-test("爱搜单条试分发绕开无关的未知批次，只发送一次并记录平台回执", async () => {
+test("暂停接入和已下架的渠道阻止分发操作，已有记录可读", async () => {
+  const f = await fixture();
+  try {
+    const { copyId } = await f.add(false, {
+      title: "历史渠道记录",
+      sourceText: "https://pan.quark.cn/s/archiveSource",
+    });
+    f.app.db.run(
+      `UPDATE copies SET status='ready',owner_uid=?,share_owner_uid=?,share_id=?,
+       share_url=?,verified_at=CURRENT_TIMESTAMP,share_verified_at=CURRENT_TIMESTAMP WHERE id=?`,
+      f.provider.uid, f.provider.uid, "archiveShare", "https://pan.quark.cn/s/archiveShare", copyId,
+    );
+    f.app.distribution.prepare("haisou");
+    await until(() => !f.app.distribution.isBusy);
+    f.app.db.run(
+      "UPDATE distribution_tasks SET platform_id='repanso' WHERE platform_id='haisou'",
+    );
+    const { platforms } = f.app.distribution.overview();
+    assert.equal(platforms.find(({ platform }) => platform.id === "esoua")?.platform.availability, "unavailable");
+    assert.ok(!platforms.some(({ platform }) => ["panku8", "repanso"].includes(platform.id)));
+    for (const [platformId, reason] of [
+      ["esoua", /暂不可用/],
+      ["panku8", /已下架/],
+      ["repanso", /已下架/],
+    ] as const) {
+      assert.throws(() => f.app.distribution.prepare(platformId), reason);
+      assert.throws(() => f.app.distribution.start(platformId), reason);
+      assert.throws(() => f.app.distribution.trial(platformId), reason);
+      assert.throws(() => f.app.distribution.retry(platformId), reason);
+      await assert.rejects(
+        f.app.invoke("distribution.open", { platformId, page: "submit" }),
+        reason,
+      );
+    }
+    const history = f.app.distribution.list({ platformId: "repanso", status: "all", query: "", page: 1 });
+    assert.equal(history.total, 1);
+    assert.equal(history.items[0]?.title, "历史渠道记录");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("皮卡搜索单条试分发绕开无关的未知批次，只发送一次并记录平台回执", async () => {
   const events: string[] = [];
   let completeVerification!: () => void;
   const humanVerification = new Promise<void>((resolve) => {
@@ -221,7 +263,7 @@ test("爱搜单条试分发绕开无关的未知批次，只发送一次并记�
           };
         },
         async submit(platformId, text, beforeSubmit, _signal, onWaiting) {
-          assert.equal(platformId, "esoua");
+          assert.equal(platformId, "pikasoo");
           assert.equal(text, "https://pan.quark.cn/s/firstEligible");
           events.push("submit:one");
           await beforeSubmit();
@@ -256,7 +298,7 @@ test("爱搜单条试分发绕开无关的未知批次，只发送一次并记�
     const unknown = await addShare("uncertainOriginal");
     await addShare("firstEligible");
     await addShare("nextEligible");
-    f.app.distribution.prepare("esoua");
+    f.app.distribution.prepare("pikasoo");
     await until(() => !f.app.distribution.isBusy);
 
     f.app.db.run(
@@ -273,7 +315,7 @@ test("爱搜单条试分发绕开无关的未知批次，只发送一次并记�
       "SELECT id FROM distribution_tasks WHERE title='nextEligible'",
     )!;
     f.app.db.run(
-      "INSERT INTO distribution_task_sources VALUES('esoua','copy:old-alias',?,?,?,NULL,0)",
+      "INSERT INTO distribution_task_sources VALUES('pikasoo','copy:old-alias',?,?,?,NULL,0)",
       alias.id,
       unknown.resourceId,
       unknown.copyId,
@@ -283,15 +325,15 @@ test("爱搜单条试分发绕开无关的未知批次，只发送一次并记�
         "SELECT status FROM distribution_tasks WHERE title=?",
         title,
       )?.status;
-    await f.app.invoke("distribution.trial", { platformId: "esoua" });
+    await f.app.invoke("distribution.trial", { platformId: "pikasoo" });
     await until(
       () =>
         f.app.db.get<{ state: string }>(
-          "SELECT state FROM distribution_runs WHERE platform_id='esoua'",
+          "SELECT state FROM distribution_runs WHERE platform_id='pikasoo'",
         )?.state === "waiting_verification",
     );
     assert.equal(storeStatus("firstEligible"), "submitting");
-    assert.deepEqual(events, ["open:esoua:submit", "submit:one"]);
+    assert.deepEqual(events, ["open:pikasoo:submit", "submit:one"]);
     completeVerification();
     await until(() => !f.app.distribution.isBusy);
 
@@ -312,18 +354,18 @@ test("爱搜单条试分发绕开无关的未知批次，只发送一次并记�
       )?.n,
       1,
     );
-    assert.throws(() => f.app.distribution.trial("esoua"), /没有可安全试分发/);
+    assert.throws(() => f.app.distribution.trial("pikasoo"), /没有可安全试分发/);
   } finally {
     completeVerification();
-    f.app.distribution.pause("esoua");
+    f.app.distribution.pause("pikasoo");
     await until(() => !f.app.distribution.isBusy);
     await f.cleanup();
   }
 });
 
-test("易搜试分发可使用带提取码的分享，只把地址填入官网", async () => {
+test("易搜准备时过滤 URL 和加密记录中的提取码，只试投已确认免码的链接", async () => {
   const platformId = "yiso";
-  const link = "https://pan.quark.cn/s/YisoTrial";
+  const publicLink = "https://pan.quark.cn/s/YisoPublic";
   const sent: string[] = [];
   const f = await fixture({}, {
     distributionSessions: {
@@ -343,24 +385,98 @@ test("易搜试分发可使用带提取码的分享，只把地址填入官网",
     },
   });
   try {
-    const { copyId } = await f.add(false, {
-      title: "本人分享",
-      sourceText: "https://pan.quark.cn/s/sourceYisoTrial",
-    });
+    const copies = new Map<string, string>();
+    for (const [name, url, code] of [
+      ["YisoEmbedded", "https://pan.quark.cn/s/YisoEmbedded?pwd=abcd", null],
+      ["YisoEncrypted", "https://pan.quark.cn/s/YisoEncrypted", "efgh"],
+      ["YisoMissing", "https://pan.quark.cn/s/YisoMissing", null],
+      ["YisoPublic", publicLink, ""],
+      ["YisoDuplicate", "https://pan.quark.cn/s/YisoEncrypted", ""],
+    ] as const) {
+      const { copyId } = await f.add(false, {
+        title: name,
+        sourceText: `https://pan.quark.cn/s/source${name}`,
+      });
+      copies.set(name, copyId);
+      if (code !== null) await f.app.secrets.set(`share:${copyId}`, code, { preserveEmpty: true });
+      f.app.db.run(
+        `UPDATE copies SET status='ready',owner_uid=?,share_owner_uid=?,share_id=?,share_url=?,
+         verified_at=CURRENT_TIMESTAMP,share_verified_at=CURRENT_TIMESTAMP WHERE id=?`,
+        f.provider.uid, f.provider.uid, name, url, copyId,
+      );
+    }
     f.app.db.run(
-      `UPDATE copies SET status='ready',owner_uid=?,share_owner_uid=?,share_id=?,share_url=?,
-       verified_at=CURRENT_TIMESTAMP,share_verified_at=CURRENT_TIMESTAMP WHERE id=?`,
-      f.provider.uid, f.provider.uid, "YisoTrial", `${link}?pwd=abcd`, copyId,
+      `INSERT INTO split_items(id,copy_id,file_id,file,ancestors,path,depth,status,share_id,share_url,owner_uid,verified_at)
+       VALUES(?,?,'fixture-file',?,'[]','/拆分分享',1,'ready','YisoSplit',?,?,CURRENT_TIMESTAMP)`,
+      "yiso-split", copies.get("YisoPublic")!, JSON.stringify({ name: "拆分分享" }),
+      "https://pan.quark.cn/s/YisoSplit", f.provider.uid,
     );
+    await f.app.secrets.set("split:yiso-split", "s493");
+    const progress = () => f.app.distribution.overview().platforms
+      .find(({ platform }) => platform.id === platformId)!;
     f.app.distribution.prepare(platformId);
     await until(() => !f.app.distribution.isBusy);
+    assert.equal(progress().pending, 1);
+    assert.equal(progress().total, 1);
+    assert.equal(progress().skipped, 4);
+    assert.equal(f.app.distribution.list({ platformId, query: "", page: 1, status: "skipped" }).total, 4);
     f.app.distribution.trial(platformId);
     await until(() => !f.app.distribution.isBusy);
-    assert.deepEqual(sent, [link]);
-    const progress = f.app.distribution.overview().platforms.find(({ platform }) => platform.id === platformId)!;
-    assert.equal(progress.delivered, 1);
+    assert.deepEqual(sent, [publicLink]);
+    assert.equal(progress().delivered, 1);
+    await f.app.secrets.set(`share:${copies.get("YisoEncrypted")}`, "", { preserveEmpty: true });
+    await f.app.secrets.set(`share:${copies.get("YisoPublic")}`, "rj49");
+    f.app.distribution.prepare(platformId);
+    await until(() => !f.app.distribution.isBusy);
+    assert.equal(progress().pending, 1, "改为免码的同一分享重新进入队列");
+    assert.equal(progress().skipped, 3);
+    assert.equal(progress().delivered, 1, "不改写历史提交");
+    assert.equal(await f.app.secrets.get(`share:${copies.get("YisoPublic")}`), "rj49");
   } finally {
     f.app.distribution.pause(platformId);
+    await until(() => !f.app.distribution.isBusy);
+    await f.cleanup();
+  }
+});
+
+test("易搜准备后新增提取码时，放行投稿前拦截旧队列链接", async () => {
+  let copyId: string;
+  let submitted = 0;
+  const f = await fixture({}, {
+    distributionSessions: {
+      async open() {},
+      isOpen: () => false,
+      async inspect() {
+        return { status: "ready", message: "官网就绪", checkedAt: new Date().toISOString() };
+      },
+      async submit(_platform, _text, beforeSubmit) {
+        await f.app.secrets.set(`share:${copyId}`, "late");
+        await beforeSubmit();
+        submitted++;
+        return { status: "accepted", message: "已接收", receipt: "" };
+      },
+    },
+  });
+  try {
+    ({ copyId } = await f.add(false));
+    await f.app.secrets.set(`share:${copyId}`, "", { preserveEmpty: true });
+    f.app.db.run(
+      `UPDATE copies SET status='ready',owner_uid=?,share_owner_uid=?,share_id='YisoLateCode',
+       share_url='https://pan.quark.cn/s/YisoLateCode',
+       verified_at=CURRENT_TIMESTAMP,share_verified_at=CURRENT_TIMESTAMP WHERE id=?`,
+      f.provider.uid, f.provider.uid, copyId,
+    );
+    f.app.distribution.prepare("yiso");
+    await until(() => !f.app.distribution.isBusy);
+    f.app.distribution.start("yiso");
+    await until(() => !f.app.distribution.isBusy);
+    assert.equal(submitted, 0);
+    const items = f.app.distribution.list({ platformId: "yiso", status: "skipped", page: 1, query: "" }).items;
+    assert.equal(items.length, 1);
+    assert.equal(items[0]?.status, "skipped_access");
+    assert.equal(f.app.db.get<{ n: number }>("SELECT COUNT(*) n FROM distribution_attempts")?.n, 0);
+  } finally {
+    f.app.distribution.pause("yiso");
     await until(() => !f.app.distribution.isBusy);
     await f.cleanup();
   }

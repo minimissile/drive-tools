@@ -8,7 +8,12 @@ import {
   tiebaRepostLinkPlacementSchema,
   tiebaPublishingResourceLimit,
   tiebaRepostImageUrl,
+  tiebaRepostIntakeSchema,
 } from "../../shared/tieba-publishing";
+import {
+  parseResourceKeywordText,
+  resourceKeywordLimit,
+} from "../../shared/resource-keywords";
 import { resourceImageLimit } from "../../shared/resource-images";
 import { providerSchema } from "../../shared/schemas";
 import {
@@ -19,6 +24,7 @@ import { ipc } from "../api/client";
 import { useIpcQuery } from "../api/useIpcQuery";
 import { useLocalDraft } from "../hooks/useLocalDraft";
 import { formatTime } from "../lib/format";
+import { parseResourceTagInput } from "../lib/resource-tag-input";
 import { useAppNavigation } from "../state";
 import { useFeedbackActions } from "../state/feedback";
 import {
@@ -43,15 +49,31 @@ import {
 import { tiebaAccountLabel } from "./account-label";
 import { AddForums } from "./AddForums";
 import { RepostResources } from "./RepostResources";
+import {
+  emptyRepostIntake,
+  RepostIntake,
+  repostIntakeDraftSchema,
+  repostIntakeKeywords,
+  type RepostIntakeDraft,
+} from "./RepostIntake";
 import "./repost.css";
 
 const steps = [
   "读取原帖",
+  "确认录入数据",
   "转存与分享",
   "选择账号与贴吧",
   "审阅并发帖",
   "标记已入库",
 ] as const;
+const [
+  readStep,
+  intakeStep,
+  transferStep,
+  accountStep,
+  publishStep,
+  recordStep,
+] = [0, 1, 2, 3, 4, 5] as const;
 
 export const repostPostSchema = z.object({
   id: z.string(),
@@ -117,39 +139,54 @@ const sourceSchema = z.object({
   repliesRead: z.boolean(),
   repliesCount: z.number().optional(),
 });
-const formSchema = z.object({
-  source: sourceSchema.nullable(),
-  extraLinks: z.array(linkSchema),
-  editedLinks: z.array(linkSchema).nullable().default(null),
-  linkText: z.string().nullable().default(null),
-  excluded: z.array(z.string()),
-  drives: z.record(z.string(), z.string()),
-  imageSelection: z
-    .array(z.string())
-    .max(resourceImageLimit)
-    .nullable()
-    .default(null),
-  title: z.string().nullable(),
-  body: z.string().nullable(),
-  addedShares: z.string(),
-  accountId: z.string().nullable(),
-  targetId: z.string().nullable(),
-  linkPlacement: tiebaRepostLinkPlacementSchema.nullable().default(null),
-  version: z.number().nullable(),
-  step: z
-    .number()
-    .int()
-    .min(0)
-    .max(steps.length - 1)
-    .nullable()
-    .default(null),
-  furthestStep: z
-    .number()
-    .int()
-    .min(0)
-    .max(steps.length - 1)
-    .default(0),
-});
+const formSchema = z
+  .object({
+    source: sourceSchema.nullable(),
+    extraLinks: z.array(linkSchema),
+    editedLinks: z.array(linkSchema).nullable().default(null),
+    linkText: z.string().nullable().default(null),
+    excluded: z.array(z.string()),
+    drives: z.record(z.string(), z.string()),
+    imageSelection: z
+      .array(z.string())
+      .max(resourceImageLimit)
+      .nullable()
+      .default(null),
+    intake: repostIntakeDraftSchema.optional(),
+    title: z.string().nullable(),
+    body: z.string().nullable(),
+    addedShares: z.string(),
+    accountId: z.string().nullable(),
+    targetId: z.string().nullable(),
+    linkPlacement: tiebaRepostLinkPlacementSchema.nullable().default(null),
+    version: z.number().nullable(),
+    step: z
+      .number()
+      .int()
+      .min(0)
+      .max(steps.length - 1)
+      .nullable()
+      .default(null),
+    furthestStep: z
+      .number()
+      .int()
+      .min(0)
+      .max(steps.length - 1)
+      .default(readStep),
+  })
+  .transform((draft) => {
+    if (draft.intake) return { ...draft, intake: draft.intake };
+    // Older drafts at the transfer step review the metadata first. Drafts that
+    // already picked an account or reached publishing resume their original step.
+    const resume = (index: number) =>
+      index >= transferStep ? Math.min(index + 1, recordStep) : index;
+    return {
+      ...draft,
+      intake: emptyRepostIntake,
+      step: draft.step === null ? null : resume(draft.step),
+      furthestStep: resume(draft.furthestStep),
+    };
+  });
 const defaults: z.infer<typeof formSchema> = {
   source: null,
   extraLinks: [],
@@ -158,6 +195,7 @@ const defaults: z.infer<typeof formSchema> = {
   excluded: [],
   drives: {},
   imageSelection: null,
+  intake: emptyRepostIntake,
   title: null,
   body: null,
   addedShares: "",
@@ -194,6 +232,7 @@ export function RepostWorkflow({
   const [postedUrl, setPostedUrl] = useState("");
   const [manualLink, setManualLink] = useState("");
   const [linkError, setLinkError] = useState("");
+  const [keywordSearching, setKeywordSearching] = useState(false);
   const [syncingForumKey, setSyncingForumKey] = useState("");
   const [forumSyncResults, setForumSyncResults] = useState<
     Record<string, { count?: number; error?: string }>
@@ -202,9 +241,32 @@ export function RepostWorkflow({
   const attemptedForumSync = useRef(new Set<string>());
   const automaticRead = useRef(false);
   const locked = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const stepRegion = useRef<HTMLDivElement>(null);
   const sourceLinksInput = useRef<HTMLTextAreaElement>(null);
   const source = value.source;
+  const intakeTitle =
+    value.intake.title ?? (source?.title || post.title).slice(0, 200);
+  const intakeFields = {
+    ...value.intake,
+    title: intakeTitle,
+    summary: value.intake.summary ?? source?.body ?? "",
+    keywords: value.intake.keywords ?? repostIntakeKeywords(intakeTitle),
+  };
+  const searchKeywords = parseResourceKeywordText(intakeFields.keywords.text);
+  const intake = tiebaRepostIntakeSchema.safeParse({
+    ...intakeFields,
+    tags: parseResourceTagInput(intakeFields.tags),
+    searchKeywords,
+  });
+  const updateIntake = (patch: Partial<RepostIntakeDraft>) =>
+    update({ intake: { ...value.intake, ...patch } });
   const links = value.editedLinks ?? [
     ...(source?.links ?? []),
     ...value.extraLinks,
@@ -367,27 +429,36 @@ export function RepostWorkflow({
   const validTarget =
     !syncingCurrentForums &&
     eligibleTargets.some((target) => target.id === targetId);
-  const step = value.step ?? (confirmed ? 4 : handedOff ? 3 : 0);
+  const step =
+    value.step ?? (confirmed ? recordStep : handedOff ? publishStep : readStep);
   const directory = useIpcQuery("tieba.autocare.snapshot", undefined, {
     enabled:
-      step === 2 && !handedOff && accountConnected && !eligibleTargets.length,
+      step === accountStep &&
+      !handedOff &&
+      accountConnected &&
+      !eligibleTargets.length,
   });
   const maxStep = confirmed
-    ? 4
+    ? recordStep
     : handedOff
-      ? 3
+      ? publishStep
       : !transferReady
-        ? 1
+        ? transferStep
         : !validTarget
-          ? 2
-          : 3;
+          ? accountStep
+          : publishStep;
   const furthestStep = Math.max(step, value.furthestStep);
   const canOpenStep = (index: number) =>
     !pending &&
+    !keywordSearching &&
     (index < step ||
       (index <= maxStep &&
         index <= Math.max(furthestStep, step + 1) &&
-        (step !== 0 || handedOff || !linksChanged || index === 1)));
+        (index <= intakeStep || handedOff || intake.success) &&
+        (step !== readStep ||
+          handedOff ||
+          !linksChanged ||
+          index === intakeStep)));
   const openStep = (index: number) => {
     if (index === step || !canOpenStep(index)) return;
     const advance = (patch: Partial<typeof value> = {}) => {
@@ -403,7 +474,7 @@ export function RepostWorkflow({
       });
     };
     const text = value.linkText;
-    if (step === 0 && !handedOff && linksChanged && text !== null) {
+    if (step === readStep && !handedOff && linksChanged && text !== null) {
       void run("source-links", async () => {
         try {
           const editedLinks = await parseRepostLinks(text, [
@@ -421,7 +492,9 @@ export function RepostWorkflow({
       });
       return;
     }
-    advance(step === 0 && !handedOff ? { linkText: null } : {});
+    if (!handedOff && step === intakeStep && index > intakeStep)
+      advance({ intake: intakeFields });
+    else advance(step === readStep && !handedOff ? { linkText: null } : {});
   };
   const stepStatus = [
     source
@@ -429,6 +502,13 @@ export function RepostWorkflow({
         ? "原帖已读取，转帖稿可直接编辑。"
         : "未识别到网盘链接，可在上方补录。"
       : "可抓取原帖，也可手动填写网盘链接和转帖稿。",
+    !intakeTitle.trim()
+      ? "请填写资源标题。"
+      : searchKeywords.length > resourceKeywordLimit
+        ? `最多录入 ${resourceKeywordLimit} 个关键词。`
+        : intake.success
+          ? "确认后继续转存。"
+          : "请检查资源分类、标签和说明。",
     transferReady ? "所选本人分享已就绪。" : "请准备所选链接的本人分享。",
     handedOff || validTarget
       ? "发帖账号与目标贴吧已选定。"
@@ -464,6 +544,20 @@ export function RepostWorkflow({
     },
     [notify],
   );
+  const generateIntakeMetadata = () => {
+    void run("intake-ai", async () => {
+      const { category, tags } = await ipc("resource.suggestIntakeMetadata", {
+        title: intakeFields.title,
+        summary: intakeFields.summary,
+      });
+      if (!mounted.current) return;
+      const mergedTags = parseResourceTagInput(
+        [intakeFields.tags, ...tags].join("\n"),
+      );
+      updateIntake({ category, tags: mergedTags.slice(0, 30).join("，") });
+      notify("已填入 AI 建议，请核对分类和标签。", "success");
+    });
+  };
   const { reload: reloadPublishing, setData: setPublishing } = publishing;
   const { setData: setDirectory } = directory;
   const syncFollowedForums = useCallback(
@@ -518,7 +612,7 @@ export function RepostWorkflow({
       : account?.unverified && identityPaused);
   useEffect(() => {
     if (
-      step !== 2 ||
+      step !== accountStep ||
       handedOff ||
       working ||
       syncingForumKey ||
@@ -559,11 +653,17 @@ export function RepostWorkflow({
       }),
     [post.id, value.extraLinks, run, update],
   );
+  const needsSourceRead =
+    source?.repliesCount === undefined ||
+    (source.links.length === 0 &&
+      value.extraLinks.length === 0 &&
+      value.editedLinks === null &&
+      value.linkText === null);
   useEffect(() => {
     if (
-      step !== 0 ||
+      step !== readStep ||
       handedOff ||
-      source?.repliesCount !== undefined ||
+      !needsSourceRead ||
       automaticRead.current ||
       (!publishing.data && !publishing.error)
     )
@@ -573,7 +673,7 @@ export function RepostWorkflow({
   }, [
     step,
     handedOff,
-    source?.repliesCount,
+    needsSourceRead,
     publishing.data,
     publishing.error,
     loadSource,
@@ -624,14 +724,14 @@ export function RepostWorkflow({
         <input
           value={title}
           maxLength={30}
-          disabled={handedOff || (step === 3 && working)}
+          disabled={handedOff || (step === publishStep && working)}
           onChange={(event) => edit({ title: event.target.value })}
         />
       </Field>
       <Field
         label="转帖正文"
         hint={
-          step === 0
+          step === readStep
             ? "可先整理正文，本人分享可在发帖前插入。"
             : inComment
               ? "80–10000 字，网盘链接放在评论。"
@@ -639,10 +739,10 @@ export function RepostWorkflow({
         }
       >
         <textarea
-          rows={step === 0 ? 4 : 6}
+          rows={step === readStep ? 4 : 6}
           value={body}
           maxLength={10000}
-          disabled={handedOff || (step === 3 && working)}
+          disabled={handedOff || (step === publishStep && working)}
           onChange={(event) => edit({ body: event.target.value })}
         />
       </Field>
@@ -821,14 +921,17 @@ export function RepostWorkflow({
       className="tieba-repost"
       footer={
         <ActionBar label="转帖步骤操作" status={stepStatus}>
-          {step > 0 && (
-            <Button disabled={!!pending} onClick={() => openStep(step - 1)}>
+          {step > readStep && (
+            <Button
+              disabled={!canOpenStep(step - 1)}
+              onClick={() => openStep(step - 1)}
+            >
               <ArrowLeft size={15} />
               上一步：{steps[step - 1]}
             </Button>
           )}
-          {step === 3 && publishActions}
-          {step === 4 &&
+          {step === publishStep && publishActions}
+          {step === recordStep &&
             (recorded ? (
               <Button primary disabled={!!pending} onClick={onBack}>
                 完成并返回流量帖
@@ -836,9 +939,9 @@ export function RepostWorkflow({
             ) : (
               markAction
             ))}
-          {step < 4 && (
+          {step < recordStep && (
             <Button
-              primary={step !== 3 || confirmed}
+              primary={step !== publishStep || confirmed}
               disabled={!canOpenStep(step + 1)}
               onClick={() => openStep(step + 1)}
             >
@@ -865,7 +968,7 @@ export function RepostWorkflow({
           onOpen={openStep}
         />
       </header>
-      {step > 0 && (
+      {step > readStep && (
         <div className="tieba-repost-post">
           <strong>{post.title}</strong>
           <small>{post.forum}</small>
@@ -881,7 +984,7 @@ export function RepostWorkflow({
         className="tieba-repost-step"
         data-step={step}
       >
-        {step === 0 && (
+        {step === readStep && (
           <Panel
             title={source?.title || post.title}
             extra={
@@ -1019,9 +1122,27 @@ export function RepostWorkflow({
           </Panel>
         )}
 
-        <div hidden={step !== 1}>
+        {step === intakeStep && (
+          <RepostIntake
+            value={intakeFields}
+            update={updateIntake}
+            locked={handedOff || !!pending}
+            generating={pending === "intake-ai"}
+            onGenerate={generateIntakeMetadata}
+            searching={keywordSearching}
+            onSearchingChange={setKeywordSearching}
+            wordCount={searchKeywords.length}
+          />
+        )}
+
+        <div hidden={step !== transferStep}>
           <RepostResources
-            title={source?.title || post.title}
+            intake={intake.data ?? null}
+            intakeSupported={
+              publishing.data
+                ? publishing.data.repostIntakeSupported === true
+                : undefined
+            }
             linkEntry={linkEntry}
             imageUrls={imageUrls}
             links={links}
@@ -1044,7 +1165,7 @@ export function RepostWorkflow({
           />
         </div>
 
-        {step === 2 && (
+        {step === accountStep && (
           <Panel
             title="选择账号与贴吧"
             extra={
@@ -1226,7 +1347,7 @@ export function RepostWorkflow({
           </Panel>
         )}
 
-        {step === 3 && (
+        {step === publishStep && (
           <Panel
             title="审阅并发帖"
             extra={
@@ -1352,7 +1473,7 @@ export function RepostWorkflow({
           </Panel>
         )}
 
-        {step === 4 && (
+        {step === recordStep && (
           <Panel title="标记流量帖已入库">
             <p className="muted">
               {recorded

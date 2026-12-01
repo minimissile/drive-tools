@@ -1,3 +1,4 @@
+import { withBrowserPageOperation } from "./browser-page-operation";
 import { chromium, type BrowserContext } from "playwright-core";
 import type { BrowserBinding } from "../shared/types";
 import { validateEditorUrl, validateLoopback } from "./links";
@@ -404,6 +405,7 @@ export class BitBrowser {
       // attested PID/lock/CDP endpoint avoids Local API launch calls (and their
       // timeouts) for every identity read and business action. No process changes.
       let endpoint = await this.existingEndpoint(profileId);
+      let launched = false;
       if (!endpoint) {
         try {
           const response = await this.call(
@@ -411,11 +413,14 @@ export class BitBrowser {
             {
               id: profileId,
               loadExtensions: true,
+              ignoreDefaultUrls: true,
+              newPageUrl: "about:blank",
               args: [this.lifecycle.token],
             },
             connector,
           );
           endpoint = String(response.data?.ws ?? "");
+          launched = true;
         } catch (error) {
           if (
             !(error instanceof AppError) ||
@@ -444,20 +449,35 @@ export class BitBrowser {
         const context = browser.contexts()[0];
         if (!context)
           throw new AppError("BIT_CONTEXT_MISSING", "未连接到指定指纹窗口。");
-        await this.lifecycle.attach(key, endpoint, context, async () => {
-          const pids = (
-            await this.call("/browser/pids", { ids: [profileId] }, connector)
-          ).data;
-          const mode = await browserProcessMode(
-            Number(pids?.[profileId]),
-            profileId,
-            Number(debug.port),
-            debug.pathname,
-            this.lifecycle.token,
+        await this.lifecycle.attach(
+          key,
+          endpoint,
+          context,
+          async () => {
+            const pids = (
+              await this.call("/browser/pids", { ids: [profileId] }, connector)
+            ).data;
+            const mode = await browserProcessMode(
+              Number(pids?.[profileId]),
+              profileId,
+              Number(debug.port),
+              debug.pathname,
+              this.lifecycle.token,
+            );
+            return mode?.owned === true;
+          },
+          { freshLaunch: launched, profileId },
+        );
+        await this.lifecycle.cleanOperationPages(key, context);
+        try {
+          return await withBrowserPageOperation(
+            context,
+            () => action(context),
+            () => this.lifecycle.canCleanOperation(key),
           );
-          return mode?.owned === true;
-        });
-        return await action(context);
+        } finally {
+          await this.lifecycle.cleanOperationPages(key, context);
+        }
       } finally {
         for (const context of browser.contexts())
           await freezePageLedger(context).catch(() => {});
@@ -495,6 +515,7 @@ export class BitBrowser {
           "后台环境需要保留登录态与固定指纹，请在比特中关闭每次启动随机指纹及启动清理 Cookie。",
         );
       let endpoint = await this.existingEndpoint(profileId);
+      let launched = false;
       if (!endpoint) {
         const response = await this.call(
           "/browser/open",
@@ -508,10 +529,12 @@ export class BitBrowser {
             ],
             loadExtensions: true,
             ignoreDefaultUrls: true,
+            newPageUrl: "about:blank",
           },
           connector,
         );
         endpoint = String(response.data?.ws ?? "");
+        launched = true;
       }
       const debug = validateLoopback(endpoint, true);
       if (!["ws:", "wss:"].includes(debug.protocol))
@@ -562,20 +585,35 @@ export class BitBrowser {
         const context = browser.contexts()[0];
         if (!context)
           throw new AppError("BIT_CONTEXT_MISSING", "未连接到指定比特环境。");
-        await this.lifecycle.attach(key, endpoint, context, async () => {
-          const pids = (
-            await this.call("/browser/pids", { ids: [profileId] }, connector)
-          ).data;
-          const mode = await browserProcessMode(
-            Number(pids?.[profileId]),
-            profileId,
-            Number(debug.port),
-            debug.pathname,
-            this.lifecycle.token,
+        await this.lifecycle.attach(
+          key,
+          endpoint,
+          context,
+          async () => {
+            const pids = (
+              await this.call("/browser/pids", { ids: [profileId] }, connector)
+            ).data;
+            const mode = await browserProcessMode(
+              Number(pids?.[profileId]),
+              profileId,
+              Number(debug.port),
+              debug.pathname,
+              this.lifecycle.token,
+            );
+            return mode?.owned === true;
+          },
+          { freshLaunch: launched, profileId },
+        );
+        await this.lifecycle.cleanOperationPages(key, context);
+        try {
+          return await withBrowserPageOperation(
+            context,
+            () => action(context, mode),
+            () => this.lifecycle.canCleanOperation(key),
           );
-          return mode?.owned === true;
-        });
-        return await action(context, mode);
+        } finally {
+          await this.lifecycle.cleanOperationPages(key, context);
+        }
       } finally {
         for (const context of browser.contexts())
           await freezePageLedger(context).catch(() => {});

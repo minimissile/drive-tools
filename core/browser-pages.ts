@@ -1,3 +1,7 @@
+import {
+  prepareOperationPage,
+  requireOperationPage,
+} from "./browser-page-operation";
 import type { BrowserContext, Page } from "playwright-core";
 import {
   pageLedger,
@@ -29,7 +33,10 @@ export async function lookupEnvironmentPage(
     if (page.isClosed() || (accepts && !accepts(page))) continue;
     const record = ledger.records.get(await pageTarget(context, page));
     // Target identity survives redirects and CDP reconnects. Page names only permit reuse.
-    if (record?.key === key) return page;
+    if (record?.key === key) {
+      requireOperationPage(context, page);
+      return page;
+    }
     if (new URL(page.url()).origin !== origin) continue;
     if (
       await page
@@ -42,8 +49,10 @@ export async function lookupEnvironmentPage(
           }
         }, key)
         .catch(() => false)
-    )
+    ) {
+      requireOperationPage(context, page);
       return page;
+    }
   }
   return null;
 }
@@ -60,13 +69,22 @@ export const findEnvironmentPage = async (
   const pending = ledger.pending.get(key);
   if (pending) {
     const page = await pending;
-    if (!page.isClosed() && (!accepts || accepts(page))) return page;
+    if (!page.isClosed() && (!accepts || accepts(page))) {
+      requireOperationPage(context, page);
+      return page;
+    }
     return findEnvironmentPage(context, key, url, accepts, role, createPage);
   }
   const run = async () => {
     const existing = await lookupEnvironmentPage(context, key, url, accepts);
-    if (existing) return existing;
+    if (existing) {
+      requireOperationPage(context, existing);
+      await prepareOperationPage(context);
+      return existing;
+    }
+    await prepareOperationPage(context);
     const page = await createPage();
+    requireOperationPage(context, page);
     try {
       const record = {
         key,

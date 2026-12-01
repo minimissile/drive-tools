@@ -6,10 +6,12 @@ import {
 import { AppError } from "../errors";
 import { parseShare } from "../links";
 import { readTiebaRepostMaterials } from "../tieba/analysis";
-import { tiebaOutboundUrl } from "../tieba/outbound-link";
+import {
+  tiebaOutboundLinkPattern,
+  tiebaOutboundUrl,
+} from "../tieba/outbound-link";
 
 type Materials = Awaited<ReturnType<typeof readTiebaRepostMaterials>>;
-const urls = /https?:\/\/[^\s<>"'，。；）)]+/giu;
 const codeLabel =
   /(?:提取码|访问码|密码)\s*[:：]?\s*[a-z0-9]{4,8}(?![a-z0-9])/giu;
 
@@ -42,7 +44,7 @@ export async function readTiebaRepostSource(
         )
         .join("")
         .slice(0, 50_000) ?? post.text;
-    const matches = [...text.matchAll(urls)];
+    const matches = [...text.matchAll(tiebaOutboundLinkPattern)];
     for (const [index, match] of matches.entries()) {
       const target = tiebaOutboundUrl(match[0]);
       if (!target) continue;
@@ -74,7 +76,7 @@ export async function readTiebaRepostSource(
     forum: source.forum,
     author: source.author,
     body: floor.text
-      .replace(urls, "")
+      .replace(tiebaOutboundLinkPattern, "")
       .replace(codeLabel, "")
       .replace(/\n{3,}/g, "\n\n")
       .trim(),

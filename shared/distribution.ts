@@ -45,6 +45,7 @@ export const distributionStatus = z.enum([
   "rejected",
   "failed",
   "skipped",
+  "skipped_access",
   "superseded",
 ]);
 export type DistributionStatus = z.infer<typeof distributionStatus>;
@@ -72,6 +73,7 @@ export const distributionStatusLabels: Record<DistributionStatus, string> = {
   rejected: "未通过",
   failed: "提交失败",
   skipped: "已跳过",
+  skipped_access: "已跳过",
   superseded: "旧链接已替换",
 };
 export interface DistributionPlatform {
@@ -82,6 +84,7 @@ export interface DistributionPlatform {
   loginUrl: string | null;
   login: "required" | "not_required" | "not_observed";
   format: "links" | "unverified";
+  availability?: "unavailable" | "retired";
   batchLimit: number | null;
   dailyLimit: number | null;
   dailyLimitCountsAccepted?: boolean;
@@ -97,7 +100,7 @@ export interface DistributionPlatform {
   manualSubmission?: boolean;
   submission?: "official_form" | "assisted" | "api" | "manual";
   hourlyLimit?: number;
-  codePolicy?: "omit" | "public_only" | "baidu_xunlei_only";
+  codePolicy?: "public_only" | "baidu_xunlei_only";
   manualSubmitLabel?: string;
   localBatchLimit?: number;
   defaultBatchSize?: number;
@@ -121,6 +124,7 @@ export const distributionPlatforms: readonly DistributionPlatform[] = [
     loginUrl: null,
     login: "not_observed",
     format: "links",
+    availability: "unavailable",
     manualVerification: "website",
     batchLimit: 500,
     dailyLimit: null,
@@ -149,6 +153,7 @@ export const distributionPlatforms: readonly DistributionPlatform[] = [
     loginUrl: "https://panku8.com/m/user/login",
     login: "required",
     format: "unverified",
+    availability: "retired",
     batchLimit: null,
     dailyLimit: null,
     characterLimit: null,
@@ -182,6 +187,7 @@ export const distributionPlatforms: readonly DistributionPlatform[] = [
     loginUrl: "https://repanso.net/login?redirect=%2Fsubmit",
     login: "required",
     format: "links",
+    availability: "retired",
     batchLimit: 1000,
     dailyLimit: 10000,
     characterLimit: 50000,
@@ -219,7 +225,7 @@ export const distributionPlatforms: readonly DistributionPlatform[] = [
     summary: "无需账号，逐条等待官网处理结果",
     rules: [
       "官网目前支持阿里、夸克、百度、迅雷；当前资源库可分发其中的夸克、百度和迅雷分享。",
-      "易搜要求永久有效、无密码的链接。盘序每行提交一个分享地址，有提取码时仅发送地址。",
+      "易搜要求永久有效、无提取码的链接。准备链接时跳过带提取码或缺少免码记录的分享。",
       "相同链接只收录一次；同一份资源反复霸屏可能被拉黑，盘序跳过整份资源的重复链接变体。",
       "每个会话只允许一个投稿页面。提交后必须等所有链接识别完成，不能立即关闭页面。",
       "盘序默认每批提交 1 条。可在设置中调整每次官网提交的条数，逐条记录官网回执。",
@@ -231,7 +237,7 @@ export const distributionPlatforms: readonly DistributionPlatform[] = [
     ],
     stages: commonStages,
     supportedProviders: ["quark", "baidu", "xunlei"],
-    codePolicy: "omit",
+    codePolicy: "public_only",
     distinctResource: true,
   },
   {
@@ -265,6 +271,9 @@ export const distributionPlatforms: readonly DistributionPlatform[] = [
   },
   ...newDistributionPlatforms,
 ];
+export const listedDistributionPlatforms = distributionPlatforms.filter(
+  (platform) => platform.availability !== "retired",
+);
 export function distributionBatchSize(
   platform: DistributionPlatform,
   requested?: number | null,
