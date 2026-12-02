@@ -1477,14 +1477,13 @@ export class TiebaPublishing {
     });
   }
   publications(): TiebaPublicationRef[] {
-    return this.store
-      .drafts()
-      .filter(
-        (draft) =>
-          !!draft.submittedAt &&
-          ["verified", "uncertain", "pending_review"].includes(draft.status),
-      )
-      .map((draft) => ({
+    return this.store.drafts().flatMap((draft) => {
+      if (!draft.submittedAt) return [];
+      const topicVerified = draft.status === "verified" ||
+        (draft.linkPlacement === "comment" && !!this.verifiedTopic(draft));
+      if (!topicVerified && !["uncertain", "pending_review"].includes(draft.status))
+        return [];
+      return [{
         id: draft.id,
         kind: "topic",
         accountId: draft.accountId,
@@ -1496,10 +1495,13 @@ export class TiebaPublishing {
         title: draft.title,
         url: draft.receipt?.url ?? null,
         body: draft.body,
-        submittedAt: draft.submittedAt!,
-        submissionStatus: draft.status as
-          "verified" | "uncertain" | "pending_review",
-      }));
+        submittedAt: draft.submittedAt,
+        submissionStatus: draft.status === "verified" || draft.status === "pending_review"
+          ? draft.status : "uncertain",
+        topicVerified,
+        driveProviders: draft.resources.map(({ provider }) => provider),
+      }];
+    });
   }
   dispose() {
     this.closed = true;

@@ -2,7 +2,9 @@ import { discoveryWordKey } from "../shared/baidu-discovery";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AppPorts } from "./ports";
 import { AppError, safeMessage } from "./errors";
+import type { Keyword } from "../shared/types";
 import {
+  keywordSourceChannels,
   mergeKeywordCandidates,
   normalizeResourceKeywords,
   resourceKeywordLimit,
@@ -15,9 +17,33 @@ import {
   type KeywordSourceChannel,
 } from "../shared/resource-keywords";
 
+export const resourceMarketingMonthlyThreshold = 50;
+
+export function selectResourceMarketingWords(keywords: readonly Keyword[]) {
+  return keywords
+    .map(({ word, metrics }) => {
+      const raw = metrics.averageMonthPv;
+      const value = typeof raw === "string" ? raw.trim() : raw;
+      const monthly =
+        typeof value === "number"
+          ? value
+          : typeof value === "string" &&
+              /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(value)
+            ? Number(value.replaceAll(",", ""))
+            : NaN;
+      return { word, monthly };
+    })
+    .filter(({ monthly }) =>
+      Number.isFinite(monthly) && monthly > resourceMarketingMonthlyThreshold,
+    )
+    .sort((a, b) => b.monthly - a.monthly)
+    .map(({ word }) => word);
+}
+
 export async function checkKeywordSources(
   ports: Pick<AppPorts, "baiduDiscovery" | "keywordWebBrowser">,
   checkMarketing?: () => Promise<void>,
+  channels: readonly KeywordSourceChannel[] = keywordSourceChannels,
 ): Promise<KeywordSourcesCheck> {
   const signal = AbortSignal.timeout(25_000);
   const check = async (
@@ -26,6 +52,8 @@ export async function checkKeywordSources(
   ): Promise<
     [KeywordSourceChannel, KeywordSourcesCheck["sources"][KeywordSourceChannel]]
   > => {
+    if (!channels.includes(channel))
+      return [channel, { status: "skipped", message: "" }];
     if (!action)
       return [
         channel,
@@ -180,6 +208,7 @@ export async function lookupResourceKeywords(
   seeds: string[],
   ports: KeywordPorts,
   readMarketingWords?: (words: string[]) => Promise<string[]>,
+  channels: readonly KeywordSourceChannel[] = keywordSourceChannels,
 ): Promise<KeywordLookup> {
   const words = normalizeResourceKeywords(seeds);
   if (words.length > resourceSeedLimit)
@@ -321,16 +350,16 @@ export async function lookupResourceKeywords(
     }
   };
   const [baidu, longtail, marketingResult] = await Promise.all([
-    channel("baidu"),
-    channel("5118"),
-    marketing(),
+    channels.includes("baidu") ? channel("baidu") : null,
+    channels.includes("5118") ? channel("5118") : null,
+    channels.includes("baidu-marketing") ? marketing() : null,
   ]);
   return {
     candidates: mergeKeywordCandidates(
-      marketingResult.candidates,
-      baidu.candidates,
-      longtail.candidates,
+      marketingResult?.candidates ?? [],
+      baidu?.candidates ?? [],
+      longtail?.candidates ?? [],
     ),
-    issues: [...marketingResult.issues, ...baidu.issues, ...longtail.issues],
+    issues: [marketingResult, baidu, longtail].flatMap((result) => result?.issues ?? []),
   };
 }

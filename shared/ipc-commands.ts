@@ -293,11 +293,11 @@ export interface IpcCommands {
     ImportPreview
   >;
   "resource.keywordLookup": Contract<
-    { seeds: string[]; baiduAccountId?: string },
+    z.input<typeof import("./resource-keywords").keywordLookupSchema>,
     import("./resource-keywords").KeywordLookup
   >;
   "resource.keywordCheckSources": Contract<
-    { baiduAccountId?: string },
+    z.input<typeof import("./resource-keywords").keywordCheckSourcesSchema>,
     import("./resource-keywords").KeywordSourcesCheck
   >;
   "resource.keywordOpen5118": Contract<undefined, void>;

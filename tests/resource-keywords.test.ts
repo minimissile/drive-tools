@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Database } from "../core/database";
 import { AppError } from "../core/errors";
+import { buildBaiduKeywordRequest } from "../core/baidu-keywords";
 import { fixture } from "./helpers";
 import {
   lookupResourceKeywords,
@@ -166,7 +167,7 @@ test("来源检查复用已登录账号，只检查页面，登录失败保留�
   }
 });
 
-test("intake reuses the website login, keeps public results on expiry and opens no login window", async () => {
+test("资源录入百度营销只保留月均搜索量大于 50 的词，降序合并并复用登录", async () => {
   const f = await fixture();
   let hasSession = true;
   let rejectSession = false;
@@ -196,16 +197,31 @@ test("intake reuses the website login, keeps public results on expiry and opens 
         assert.equal(used.id, account.id);
         assert.equal(input.accountId, used.id);
         assert.deepEqual(input.seeds, ["入门"]);
+        assert.equal(input.combinations, false);
+        const request = buildBaiduKeywordRequest(input);
+        assert.equal(request.addFrom, 181);
+        assert.deepEqual(request.wordQuerys, ["入门"]);
+        assert.equal(request.sortField, "averageMonthPv");
+        assert.equal(request.isDesc, true);
+        assert.deepEqual(request.keyWordRecommendFilter.fieldFilters, [
+          { field: "averageMonthPv", operator: "gte", values: [50] },
+        ]);
         return {
           status: rejectSession ? 403 : 200,
           userId: "12345",
           body: JSON.stringify({
             status: 0,
             data: {
-              totalCount: 2,
+              totalCount: 8,
               keywordRecommendItems: [
-                { keyword: "入门资料" },
-                { keyword: "入门教程" },
+                { keyword: "入门教程", averageMonthPv: 51 },
+                { keyword: "入门恰好五十", averageMonthPv: "50" },
+                { keyword: "入门资料", averageMonthPv: "1,250" },
+                { keyword: "入门缺少指标" },
+                { keyword: "入门低搜索量", averageMonthPv: "<5" },
+                { keyword: "入门低于五十", averageMonthPv: 49 },
+                { keyword: "入门略高于五十", averageMonthPv: "50.5" },
+                { keyword: "入门空值", averageMonthPv: null },
               ],
             },
           }),
@@ -232,12 +248,27 @@ test("intake reuses the website login, keeps public results on expiry and opens 
       [
         ["入门资料", ["baidu-marketing", "5118"]],
         ["入门教程", ["baidu-marketing"]],
+        ["入门略高于五十", ["baidu-marketing"]],
       ],
     );
     assert.equal(
       await f.app.invoke("baiduKeywords.latest", { accountId: account.id }),
       null,
     );
+    const only5118 = await f.app.invoke("resource.keywordLookup", {
+      seeds: ["入门"],
+      baiduAccountId: account.id,
+      channels: ["5118"],
+    }) as KeywordLookup;
+    assert.deepEqual(only5118.candidates.map(({ sources }) => sources), [["5118"]]);
+    assert.deepEqual(only5118.issues, []);
+    assert.equal(queryCount, 1);
+    await assert.rejects(f.app.invoke("resource.keywordLookup", {
+      seeds: ["入门"],
+      baiduAccountId: account.id,
+      channels: [],
+    }));
+    assert.equal(queryCount, 1);
     rejectSession = true;
     const expired = await lookup();
     assert.equal(hasSession, false);
@@ -259,6 +290,39 @@ test("intake reuses the website login, keeps public results on expiry and opens 
   } finally {
     await f.cleanup();
   }
+});
+
+test("只检索或检查所选渠道，未选渠道不发请求", async () => {
+  const calls: string[] = [];
+  const ports = {
+    baiduDiscovery: {
+      read: async () => { calls.push("baidu"); return ["示例联想"]; },
+      readSearchWords: async () => ({ related: ["示例相关"], people: [] }),
+      check: async () => { calls.push("baidu-check"); },
+      open: async () => {},
+      close: () => {},
+      isOpen: () => false,
+    },
+    keywordWebBrowser: {
+      check: async () => { calls.push("5118-check"); },
+      open: async () => {},
+      isOpen: () => false,
+      close: () => {},
+    },
+    read5118PublicKeywords: async () => { calls.push("5118"); return ["示例长尾"]; },
+  };
+  const marketing = async () => { calls.push("marketing"); return ["示例营销"]; };
+  const result = await lookupResourceKeywords(["示例"], ports, marketing, ["baidu", "5118"]);
+  assert.deepEqual(calls.sort(), ["5118", "baidu"]);
+  assert.deepEqual(result.candidates.map(({ word }) => word), ["示例联想", "示例相关", "示例长尾"]);
+  calls.length = 0;
+  const check = await checkKeywordSources(ports, async () => {
+    calls.push("marketing-check");
+  }, ["5118"]);
+  assert.deepEqual(calls, ["5118-check"]);
+  assert.equal(check.sources["5118"].status, "ready");
+  assert.equal(check.sources.baidu.status, "skipped");
+  assert.equal(check.sources["baidu-marketing"].status, "skipped");
 });
 
 test("selected keywords persist independently of tags and legacy saves do not clear them", async () => {

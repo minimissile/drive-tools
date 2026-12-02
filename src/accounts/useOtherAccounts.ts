@@ -8,13 +8,15 @@ import {
 } from "../../shared/website-accounts";
 
 export type OtherProvider = WebsiteProvider | "baidu-zhidao";
+export const isNativeOnlyOtherProvider = (provider: OtherProvider) =>
+  provider === "5118" || provider === "smzdm" || isDocumentProvider(provider);
+const visibleOtherProvider = (provider: OtherProvider) => provider !== "shimo";
 // Supported platforms default to fingerprint login; native-only integrations and marketing keep their existing defaults.
 export const defaultOtherAccountBrowser = (provider: OtherProvider) => ({
   fingerprint:
     provider !== "baidu-marketing" &&
-    provider !== "smzdm" &&
     provider !== "bilibili" &&
-    !isDocumentProvider(provider),
+    !isNativeOnlyOtherProvider(provider),
   environmentId: "",
 });
 export interface OtherAccount {
@@ -37,13 +39,17 @@ export interface OtherAccount {
 }
 export const otherProviderItems = [
   { value: "baidu-zhidao", label: "百度知道" },
-  ...Object.entries(websiteProviderSpecs).map(([value, spec]) => ({
-    value,
-    label: spec.name,
-  })),
+  ...Object.entries(websiteProviderSpecs)
+    .filter(([value]) => visibleOtherProvider(value as WebsiteProvider))
+    .map(([value, spec]) => ({
+      value,
+      label: spec.name,
+    })),
 ];
 export const otherProviderName = (provider: OtherProvider) =>
-  otherProviderItems.find((item) => item.value === provider)!.label;
+  provider === "baidu-zhidao"
+    ? "百度知道"
+    : websiteProviderSpecs[provider].name;
 
 export function useOtherAccounts() {
   const environments = useIpcQuery("environments.list", undefined, {
@@ -75,10 +81,12 @@ export function useOtherAccounts() {
       windowOpen: false,
       detail: `${account.nickname || "尚未识别账号身份"} · ${account.bulkPermission === null ? "快捷答题资格待检查" : account.bulkPermission ? "具有快捷答题资格" : "暂无快捷答题资格"}`,
     })),
-    ...(websites.data ?? []).map((account) => ({
-      ...account,
-      key: `website:${account.id}`,
-    })),
+    ...(websites.data ?? [])
+      .filter((account) => visibleOtherProvider(account.provider))
+      .map((account) => ({
+        ...account,
+        key: `website:${account.id}`,
+      })),
   ];
   const errors = [
     zhidao.error && `百度知道：${zhidao.error}`,

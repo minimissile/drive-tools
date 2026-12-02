@@ -32,6 +32,7 @@ import type {
 import { providerSchema } from "../../shared/schemas";
 import { publishingStatus } from "./view";
 import { ObserveForums } from "../tieba/ObserveForums";
+import { TodayPostStatistics, type TodayPostStatisticsQuery } from "../tieba/TodayPostStatistics";
 import "../tieba/tieba.css";
 
 const resourceSchema = z.object({
@@ -94,6 +95,7 @@ function initial(
 export function PublishingEditor({
   draft,
   snapshot,
+  todayStats,
   command,
   onSaved,
   formKey,
@@ -105,6 +107,7 @@ export function PublishingEditor({
   onNewDraft?(): void;
   draft?: TiebaPublishingDraft;
   snapshot: TiebaPublishingSnapshot;
+  todayStats: TodayPostStatisticsQuery;
   command: Command;
   onSaved(value: TiebaPublishingSnapshot): void;
 }) {
@@ -456,6 +459,10 @@ export function PublishingEditor({
             />
           </Field>
         </div>
+        <TodayPostStatistics
+          accounts={snapshot.accounts.filter((account) => account.id === value.accountId)}
+          query={todayStats}
+        />
         {draft ? (
           <div className="tieba-publishing-target-note">
             <small>更换账号或贴吧，请新建稿件。</small>

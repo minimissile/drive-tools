@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { useIpcQuery } from "../api/useIpcQuery";
 
-export function useKeywordAccount() {
+export function useKeywordAccount(enabled = true) {
   const [accountId, setAccountId] = useState("");
   const accounts = useIpcQuery(
     "websiteAccounts.list",
     { provider: "baidu-marketing" },
-    { keepPrevious: true },
+    { enabled, keepPrevious: true },
   );
   const choices = (accounts.data ?? []).filter(
     (item) => item.provider === "baidu-marketing",

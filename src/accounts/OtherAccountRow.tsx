@@ -17,7 +17,11 @@ import { formatTime } from "../lib/format";
 import { PlatformIcon } from "../platforms/PlatformIcon";
 import { Button, Status } from "../ui/primitives";
 import { DropdownMenu, MenuAction } from "../ui/DropdownMenu";
-import { otherProviderName, type OtherAccount } from "./useOtherAccounts";
+import {
+  isNativeOnlyOtherProvider,
+  otherProviderName,
+  type OtherAccount,
+} from "./useOtherAccounts";
 import type { ReactNode } from "react";
 
 export type OtherAccountAction =
@@ -135,7 +139,7 @@ export function OtherAccountRow({
       label: account.windowOpen ? "返回登录窗口" : "重新登录",
       icon: <LogIn />,
     });
-  if (account.provider !== "smzdm" && !document)
+  if (!isNativeOnlyOtherProvider(account.provider))
     menu.push({
       action: "environment",
       label: "关联浏览器环境",

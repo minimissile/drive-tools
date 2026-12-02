@@ -349,6 +349,7 @@ export const queryMethods = [
   "tieba.publishing.words",
   "tieba.publishing.resources",
   "tieba.publishing.repostResources",
+  "tieba.postStats.today",
   "tieba.postStats.snapshot",
   "tieba.discovery.snapshot",
   "tieba.discovery.tasks",

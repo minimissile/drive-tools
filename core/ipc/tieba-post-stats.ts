@@ -10,6 +10,7 @@ export function createTiebaPostStatsHandlers({
   tiebaPostStats: TiebaPostStats;
 }) {
   return {
+    "tieba.postStats.today": () => tiebaPostStats.today(),
     "tieba.postStats.snapshot": () => tiebaPostStats.snapshot(),
     "tieba.postStats.refresh": (raw: unknown) =>
       tiebaPostStats.refresh(tiebaPostStatsRefreshSchema.parse(raw)),

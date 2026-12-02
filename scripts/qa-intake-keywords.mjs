@@ -46,6 +46,7 @@ export async function run({ page, windowId }) {
       if(method==="websiteAccounts.login") throw new Error("录入页应该复用已有账号");
       if(method==="resource.keywordCheckSources") {
         window.__keywordSourceChecks = (window.__keywordSourceChecks || 0) + 1;
+        window.__keywordCheckedChannels = args.channels;
         const result = {checkedAt:new Date().toISOString(),sources:{
           "baidu-marketing":{status:"ready",message:"已有账号可用"},
           baidu:{status:"ready",message:"百度搜索页面可用"},
@@ -61,9 +62,13 @@ export async function run({ page, windowId }) {
         window.__keywordLookups = (window.__keywordLookups || 0) + 1;
         window.__keywordSeeds = args.seeds;
         window.__keywordAccount = args.baiduAccountId;
-        const candidates = [
-          {word:"商业分析简历",sources:["suggest","5118"],seeds:["商业分析","校招简历"]}
-        ];
+        window.__keywordChannels = args.channels;
+        const selected = args.channels ?? ["baidu-marketing", "baidu", "5118"];
+        const publicSources = ["baidu", "5118"].filter(channel => selected.includes(channel))
+          .map(channel => channel === "baidu" ? "suggest" : channel);
+        const candidates = publicSources.length
+          ? [{word:"商业分析简历",sources:publicSources,seeds:["商业分析","校招简历"]}]
+          : [];
         if (window.__failLookup) return Promise.reject(new Error("检索测试异常"));
         if (window.__emptyLookup) return Promise.resolve({candidates:[],issues:[]});
         const issues = [];
@@ -136,6 +141,12 @@ export async function run({ page, windowId }) {
   const seeds = page.getByLabel("搜索词", { exact: true });
   const candidates = page.getByLabel("候选关键词", { exact: true });
   const lookup = page.getByRole("button", { name: "检索流量词", exact: true });
+  const channels = page.getByRole("group", { name: "检索渠道" });
+  const marketing = channels.getByRole("checkbox", { name: "百度营销", exact: true });
+  const baidu = channels.getByRole("checkbox", { name: "百度搜索", exact: true });
+  const longtail = channels.getByRole("checkbox", { name: "5118", exact: true });
+  for (const channel of [marketing, baidu, longtail])
+    assert.equal(await channel.isChecked(), true);
   await candidates.fill("检查来源时需要保留的词");
   await page.getByRole("button", { name: "检查全部来源", exact: true }).click();
   await page.waitForFunction(
@@ -186,6 +197,9 @@ export async function run({ page, windowId }) {
     3,
   );
   assert.deepEqual(await page.evaluate(() => window.__keywordSeeds), fiveSeeds);
+  assert.deepEqual(await page.evaluate(() => window.__keywordChannels), [
+    "baidu-marketing", "baidu", "5118",
+  ]);
   assert.equal(
     await page.evaluate(() => window.__keywordAccount),
     "web_marketing_fixture",
@@ -281,6 +295,26 @@ export async function run({ page, windowId }) {
   await page.getByRole("button", { name: "打开 5118" }).click();
   assert.equal(await page.evaluate(() => window.__keywordInternal5118), 1);
   assert.equal(await page.evaluate(() => window.__keywordExternal), undefined);
+  await page.evaluate(() => { window.__emptyLookup = false; });
+  await marketing.uncheck();
+  await baidu.uncheck();
+  await lookup.click();
+  await page.getByText("5118 · 可用", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.__keywordChannels), ["5118"]);
+  assert.equal(await page.evaluate(() => window.__keywordAccount), undefined);
+  await page.getByRole("button", { name: "检查所选渠道", exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window.__keywordCheckedChannels), ["5118"]);
+  await page.evaluate(() => window.__releaseSourceCheck());
+  await page.getByText("5118 · 可用", { exact: true }).waitFor();
+  await longtail.uncheck();
+  await page.getByText("请至少选择一个检索渠道。").waitFor();
+  assert.equal(await lookup.isDisabled(), true);
+  assert.equal(await candidates.inputValue(), "商业分析简历");
+  await baidu.check();
+  await longtail.check();
+  await lookup.click();
+  await page.getByText("百度搜索 · 可用", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.__keywordChannels), ["baidu", "5118"]);
   await candidates.fill(
     Array.from({ length: 101 }, (_, i) => `关键词${i + 1}`).join("\n"),
   );
@@ -330,6 +364,9 @@ export async function run({ page, windowId }) {
   await page.reload();
   await page.getByRole("button", { name: "下一步：检索流量词" }).click();
   assert.equal(await candidates.inputValue(), editedText);
+  assert.equal(await marketing.isChecked(), false);
+  assert.equal(await baidu.isChecked(), true);
+  assert.equal(await longtail.isChecked(), true);
   await page.getByRole("button", { name: "保存资料草稿" }).click();
   await page.waitForFunction(() => !!window.__keywordSaved);
   const saved = await page.evaluate(() => window.__keywordSaved);

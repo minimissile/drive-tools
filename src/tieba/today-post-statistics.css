@@ -1,0 +1,73 @@
+.tieba-today-post-stats {
+  min-width: 0;
+}
+
+.tieba-today-post-stats:not(:first-child) {
+  margin-top: var(--space-3);
+}
+
+.tieba-today-post-stats-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.tieba-today-post-stats-heading h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.tieba-today-post-stats-heading small {
+  color: var(--muted);
+}
+
+.tieba-today-post-stats table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.tieba-today-post-stats :is(th, td) {
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.tieba-today-post-stats thead th {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.tieba-today-post-stats :is(th, td):nth-child(2) {
+  width: 88px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.tieba-today-post-stats tbody th {
+  width: 24%;
+  background: transparent;
+  color: var(--text);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.tieba-today-post-stats tr[data-active] {
+  background: var(--blue-bg);
+}
+
+.tieba-today-post-stats-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tieba-today-post-stats-breakdown li {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}

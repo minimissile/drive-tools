@@ -1091,7 +1091,7 @@ export class ZhidaoPublishingWorkflow {
         const remaining = generation.targets.filter(
           (index) => !generation.drafts.some((row) => row.index === index),
         );
-        const incomplete: string[] = [];
+        const incomplete: NonNullable<typeof generation.writingIssues> = [];
         for (const indexes of publishingDraftBatches(record, remaining)) {
           assertCurrent();
           const batch = await generatePublishingBatch(
@@ -1104,12 +1104,19 @@ export class ZhidaoPublishingWorkflow {
           assertCurrent();
           generation.drafts.push(...batch.drafts);
           incomplete.push(...batch.issues);
+          generation.writingIssues = [
+            ...(generation.writingIssues ?? []).filter(
+              (issue) => !indexes.includes(issue.index),
+            ),
+            ...batch.issues,
+          ];
+          if (!generation.writingIssues.length) delete generation.writingIssues;
           this.store(record);
         }
         if (incomplete.length)
           throw new AppError(
             "INVALID_AI_RESPONSE",
-            `还有 ${incomplete.length} 条问答需要补写。${incomplete[0]}。已保留完成的问答，继续时仅补写剩余内容。`,
+            `还有 ${incomplete.length} 条问答需要补写。第 ${incomplete[0].index + 1} 条${incomplete[0].reason}。已保留完成的问答，继续时仅补写剩余内容。`,
           );
         if (generation.planVersion) {
           // Rewriting has finished. If the review request fails, resuming only

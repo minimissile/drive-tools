@@ -1069,6 +1069,7 @@ export default function Intake() {
                 />
                 <IntakeKeywords
                   layout="columns"
+                  selectChannels
                   title={title}
                   value={keywords}
                   onChange={(keywords) => draft.update({ keywords })}

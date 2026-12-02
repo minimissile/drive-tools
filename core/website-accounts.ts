@@ -104,6 +104,15 @@ export class WebsiteAccounts {
   }
   add(provider: WebsiteProvider, alias?: string, environmentId?: string) {
     if (
+      provider === "5118" &&
+      environmentId &&
+      this.environments?.get(environmentId).engine !== "electron"
+    )
+      throw new AppError(
+        "WEBSITE_NATIVE_SESSION",
+        "5118 使用内置浏览器保存登录，请选择内置环境。",
+      );
+    if (
       isDocumentProvider(provider) &&
       environmentId &&
       this.environments?.get(environmentId).engine !== "electron"
@@ -290,7 +299,7 @@ export class WebsiteAccounts {
       fresh &&
       state.hasSession &&
       state.sessionOnly &&
-      isDocumentProvider(account.provider)
+      (isDocumentProvider(account.provider) || account.provider === "5118")
     )
       this.environments?.confirmSession(ref);
     const uid =
@@ -308,7 +317,9 @@ export class WebsiteAccounts {
       ? account.status
       : state.hasSession &&
           (uid ||
-            (state.sessionOnly && isDocumentProvider(account.provider))) &&
+            (state.sessionOnly &&
+              (isDocumentProvider(account.provider) ||
+                account.provider === "5118"))) &&
           !mismatch &&
           !duplicate
         ? "connected"
@@ -365,7 +376,9 @@ export class WebsiteAccounts {
             : state.error) ||
         (status === "connected"
           ? state.sessionOnly
-            ? "已识别本机文档工作台会话。未核实平台身份或开放平台授权；公开访问权限请在官方文档中设置。"
+            ? account.provider === "5118"
+              ? "已识别 5118 官网登录会话，使用独立内置浏览器保存。"
+              : "已识别本机文档工作台会话。未核实平台身份或开放平台授权；公开访问权限请在官方文档中设置。"
             : account.provider === "weibo"
               ? "已核实微博身份，发布交接前会再次检查。"
               : "已识别本机会话，使用时由平台核验。"

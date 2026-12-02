@@ -141,6 +141,8 @@ test("评论挂载先核实首帖，再在原账号填稿，核实本人评论�
     snapshot = await f.service.reconcile({ id });
     assert.equal(draft().receipt?.status, "verified");
     assert.equal(draft().status, "uncertain");
+    assert.equal(f.service.publications()[0].topicVerified, true);
+    assert.deepEqual(f.service.publications()[0].driveProviders, ["baidu"]);
     await f.service.openRepost({ id });
     assert.equal(commentOpened, true);
     snapshot = await f.service.reconcile({ id });
@@ -149,6 +151,7 @@ test("评论挂载先核实首帖，再在原账号填稿，核实本人评论�
     snapshot = await f.service.reconcile({ id });
     assert.equal(draft().status, "verified");
     assert.equal(draft().commentReceipt?.postId, "10002");
+    assert.equal(f.service.publications().length, 1);
     assert.equal(f.publishes, 0);
     assert.equal(f.reconciles, 1);
   } finally {

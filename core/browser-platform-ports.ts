@@ -67,6 +67,11 @@ export function createBrowserPlatformPorts(
     environments.forAccount(ref).engine === "bitbrowser";
   const observeIdentity = async (a: WebsiteAccount) =>
     profile(webRef(a), async (context) => {
+      if (a.provider === "5118")
+        throw new AppError(
+          "WEBSITE_NATIVE_SESSION",
+          "5118 账号请使用内置浏览器环境。",
+        );
       if (isDocumentProvider(a.provider))
         throw new AppError(
           "DOCUMENT_NATIVE_SESSION",
@@ -292,6 +297,11 @@ export function createBrowserPlatformPorts(
       login: async (a) => {
         if (!isBit(webRef(a)))
           return (native.websiteSessions ?? missing()).login(a);
+        if (a.provider === "5118")
+          throw new AppError(
+            "WEBSITE_NATIVE_SESSION",
+            "5118 账号请使用内置浏览器环境。",
+          );
         if (isDocumentProvider(a.provider))
           throw new AppError(
             "DOCUMENT_NATIVE_SESSION",

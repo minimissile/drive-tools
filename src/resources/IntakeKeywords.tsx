@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { z } from "zod";
 import {
+  keywordSourceChannels,
+  keywordSourceSelectionSchema,
   normalizeResourceKeywords,
   parseImportedResourceKeywords,
   parseResourceKeywordSeeds,
@@ -21,22 +23,32 @@ import {
   resourceKeywordsSchema,
   resourceSeedLimit,
   type KeywordLookup,
+  type KeywordSourceChannel,
   type KeywordSourcesCheck,
 } from "../../shared/resource-keywords";
 import { ipc } from "../api/client";
 import { useKeywordAccount } from "./useKeywordAccount";
 import { useAppActions, useAppNavigation } from "../state";
 import { QueryError } from "../ui/QueryError";
+import { CheckboxField } from "../ui/CheckboxField";
 import { Select } from "../ui/Select";
 import { Button, Field, Notice, Panel } from "../ui/primitives";
 import "./intake-keywords.css";
 
 const seedInputSchema = z.string().max(1000);
 export const intakeKeywordDraftSchema = z.union([
-  z.object({ seeds: seedInputSchema, text: z.string() }),
+  z.object({
+    seeds: seedInputSchema,
+    text: z.string(),
+    channels: keywordSourceSelectionSchema.optional(),
+  }),
   z
     .object({ seeds: seedInputSchema, selected: resourceKeywordsSchema })
-    .transform(({ seeds, selected }) => ({ seeds, text: selected.join("\n") })),
+    .transform(({ seeds, selected }) => ({
+      seeds,
+      text: selected.join("\n"),
+      channels: undefined,
+    })),
 ]);
 export type IntakeKeywordDraft = z.infer<typeof intakeKeywordDraftSchema>;
 export const initialIntakeKeywords = (
@@ -51,7 +63,6 @@ const sourceLabels = {
   baidu: "百度搜索",
   "5118": "5118",
 };
-const sourceChannels = ["baidu-marketing", "baidu", "5118"] as const;
 const statusIcons = {
   ready: CircleCheck,
   idle: CircleHelp,
@@ -74,6 +85,7 @@ export function IntakeKeywords({
   appendResults = false,
   formatCandidate,
   showResourceTitle = true,
+  selectChannels = false,
 }: {
   title: string;
   value: IntakeKeywordDraft;
@@ -87,6 +99,7 @@ export function IntakeKeywords({
   appendResults?: boolean;
   formatCandidate?(word: string): string;
   showResourceTitle?: boolean;
+  selectChannels?: boolean;
 }) {
   const active = useRef(false);
   const inFlight = useRef(false);
@@ -109,6 +122,10 @@ export function IntakeKeywords({
   const noResults = result && !result.candidates.length && !issues.length;
   const { navigate } = useAppNavigation();
   const { notify } = useAppActions();
+  const channels = selectChannels
+    ? (value.channels ?? keywordSourceChannels)
+    : keywordSourceChannels;
+  const marketingSelected = channels.includes("baidu-marketing");
   const {
     accounts,
     choices,
@@ -116,7 +133,11 @@ export function IntakeKeywords({
     setAccountId,
     accountAvailable,
     checkingAccount,
-  } = useKeywordAccount();
+  } = useKeywordAccount(marketingSelected);
+  const waitingForAccount = marketingSelected && checkingAccount;
+  const canSearch = channels.some(
+    (channel) => channel !== "baidu-marketing" || accountAvailable,
+  );
   const seeds = parseResourceKeywordSeeds(value.seeds);
   const seedIssue =
     seeds.length > resourceSeedLimit
@@ -127,7 +148,7 @@ export function IntakeKeywords({
   const marketingIssue = issues.find(
     ({ channel }) => channel === "baidu-marketing",
   );
-  const sourceStatuses = sourceChannels.map((channel) => {
+  const sourceStatuses = keywordSourceChannels.map((channel) => {
     const failures = issues.filter((issue) => issue.channel === channel);
     const checked = sourceCheck?.sources[channel];
     const hasWords = result?.candidates.some(({ sources }) =>
@@ -139,7 +160,9 @@ export function IntakeKeywords({
     );
     let state: keyof typeof statusIcons = "idle";
     let label = "待检查";
-    if (checkingSources) {
+    if (!channels.includes(channel)) {
+      label = "未选";
+    } else if (checkingSources) {
       state = "checking";
       label = "检查中";
     } else if (channel === "baidu-marketing" && checkingAccount) {
@@ -163,6 +186,7 @@ export function IntakeKeywords({
         login_required: "需登录",
         unavailable: "暂不可用",
         unconfigured: "未接入",
+        skipped: "未选",
       }[checked.status];
     } else if (running) {
       state = "checking";
@@ -194,13 +218,26 @@ export function IntakeKeywords({
   });
   const disabled = running || locked;
   const updateText = (text: string) => onChange({ ...value, text });
+  const toggleChannel = (channel: KeywordSourceChannel, checked: boolean) => {
+    onChange({
+      ...value,
+      channels: keywordSourceChannels.filter((item) =>
+        item === channel ? checked : channels.includes(item),
+      ),
+    });
+    setSourceCheck(null);
+    setResult(null);
+    setError("");
+    setLookupError("");
+  };
 
   const search = async () => {
     if (
       inFlight.current ||
       disabled ||
       lookupLocked ||
-      checkingAccount ||
+      waitingForAccount ||
+      !canSearch ||
       !seeds.length ||
       seedIssue
     )
@@ -215,7 +252,8 @@ export function IntakeKeywords({
     try {
       const result = await ipc("resource.keywordLookup", {
         seeds,
-        ...(accountAvailable ? { baiduAccountId: account.id } : {}),
+        ...(selectChannels ? { channels: [...channels] } : {}),
+        ...(marketingSelected && accountAvailable ? { baiduAccountId: account.id } : {}),
       });
       if (!active.current) return;
       const text = result.candidates.map(({ word }) => formatCandidate?.(word) ?? word).join("\n");
@@ -249,7 +287,10 @@ export function IntakeKeywords({
     }
   };
   const checkSources = async () => {
-    if (inFlight.current || disabled || lookupLocked || checkingAccount) return;
+    if (
+      inFlight.current || disabled || lookupLocked ||
+      waitingForAccount || !channels.length
+    ) return;
     inFlight.current = true;
     setCheckingSources(true);
     onRunningChange(true);
@@ -259,11 +300,12 @@ export function IntakeKeywords({
     setSourceCheck(null);
     try {
       const checked = await ipc("resource.keywordCheckSources", {
-        ...(account ? { baiduAccountId: account.id } : {}),
+        ...(selectChannels ? { channels: [...channels] } : {}),
+        ...(marketingSelected && account ? { baiduAccountId: account.id } : {}),
       });
       if (active.current) {
         setSourceCheck(checked);
-        accounts.reload();
+        if (marketingSelected) accounts.reload();
       }
     } catch (cause) {
       if (active.current)
@@ -299,18 +341,18 @@ export function IntakeKeywords({
         extra={
           <div
             className="intake-keyword-sources"
-            role="status"
-            aria-live="polite"
-            aria-label="检索来源状态"
+            role={selectChannels ? "group" : "status"}
+            aria-live={selectChannels ? undefined : "polite"}
+            aria-label={selectChannels ? "检索渠道" : "检索来源状态"}
           >
             {sourceStatuses.map(({ channel, state, label, detail }) => {
               const Icon = statusIcons[state];
-              return (
+              const status = (
                 <span
-                  key={channel}
                   className="intake-keyword-source"
                   data-state={state}
                   title={detail || undefined}
+                  aria-live={selectChannels ? "polite" : undefined}
                 >
                   <Icon
                     size={14}
@@ -319,6 +361,19 @@ export function IntakeKeywords({
                   />
                   {sourceLabels[channel]} · {label}
                 </span>
+              );
+              return selectChannels ? (
+                <CheckboxField
+                  key={channel}
+                  className="intake-keyword-source-choice"
+                  aria-label={sourceLabels[channel]}
+                  label={status}
+                  checked={channels.includes(channel)}
+                  disabled={disabled || lookupLocked}
+                  onChange={(event) => toggleChannel(channel, event.target.checked)}
+                />
+              ) : (
+                <span key={channel}>{status}</span>
               );
             })}
           </div>
@@ -360,7 +415,8 @@ export function IntakeKeywords({
             disabled={
               disabled ||
               lookupLocked ||
-              checkingAccount ||
+              waitingForAccount ||
+              !canSearch ||
               !seeds.length ||
               !!seedIssue
             }
@@ -371,10 +427,13 @@ export function IntakeKeywords({
           </Button>
         </div>
         {seedIssue ? <Notice warning>{seedIssue}</Notice> : null}
+        {!channels.length ? (
+          <p className="muted intake-keyword-help">请至少选择一个检索渠道。</p>
+        ) : null}
         <div className="intake-keyword-tools">
           <Button
             size="compact"
-            disabled={disabled || lookupLocked || checkingAccount}
+            disabled={disabled || lookupLocked || waitingForAccount || !channels.length}
             onClick={() => void checkSources()}
           >
             {checkingSources ? (
@@ -382,9 +441,13 @@ export function IntakeKeywords({
             ) : (
               <ShieldCheck size={14} aria-hidden="true" />
             )}
-            {checkingSources ? "正在检查来源…" : "检查全部来源"}
+            {checkingSources
+              ? "正在检查来源…"
+              : channels.length === keywordSourceChannels.length
+                ? "检查全部来源"
+                : "检查所选渠道"}
           </Button>
-          {choices.length > 1 ? (
+          {marketingSelected && choices.length > 1 ? (
             <Select
               aria-label="百度营销账号"
               value={account?.id ?? ""}
@@ -408,10 +471,10 @@ export function IntakeKeywords({
               }))}
             />
           ) : null}
-          {choices.length === 1 ? (
+          {marketingSelected && choices.length === 1 ? (
             <span className="muted intake-keyword-help">{account?.alias}</span>
           ) : null}
-          {!checkingAccount &&
+          {marketingSelected && !checkingAccount &&
           (!accountAvailable || marketingIssue?.code === "login_required") ? (
             <Button
               size="compact"
@@ -431,12 +494,14 @@ export function IntakeKeywords({
             <AppWindow size={13} aria-hidden="true" /> 打开 5118
           </Button>
         </div>
-        <QueryError
-          error={accounts.error}
-          loading={accounts.loading}
-          onRetry={accounts.reload}
-          title="无法检查百度营销账号"
-        />
+        {marketingSelected ? (
+          <QueryError
+            error={accounts.error}
+            loading={accounts.loading}
+            onRetry={accounts.reload}
+            title="无法检查百度营销账号"
+          />
+        ) : null}
         {error || lookupError ? (
           <Notice warning>{error || lookupError}</Notice>
         ) : null}

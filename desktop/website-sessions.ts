@@ -13,6 +13,7 @@ import { createZhihuIdentitySession } from "./zhihu-session";
 import { createBilibiliIdentitySession } from "./bilibili-session";
 import { createBilibiliContent } from "./bilibili-content";
 import { createWebsiteIdentitySession } from "./website-identity-session";
+import { website5118IdentityScript } from "./website-5118-identity";
 import { tiebaIdentityScript } from "../core/tieba/identity";
 import { createSmzdmSession } from "./smzdm-session";
 import { createWechatSession } from "./wechat-session";
@@ -475,7 +476,10 @@ export function createWebsiteSessions(
   const jianshu = createJianshuSession(context, (image) =>
     readContentImage(workspace(), image),
   );
-  const bilibiliContent = createBilibiliContent(context, bilibiliIdentity.verify);
+  const bilibiliContent = createBilibiliContent(
+    context,
+    bilibiliIdentity.verify,
+  );
   const tiebaIdentity = createWebsiteIdentitySession(context, {
     provider: "tieba",
     label: "贴吧",
@@ -485,11 +489,23 @@ export function createWebsiteSessions(
     script: tiebaIdentityScript(),
   });
   const smzdm = createSmzdmSession(context);
+  const site5118 = createWebsiteIdentitySession(context, {
+    provider: "5118",
+    label: "5118",
+    home: "https://www.5118.com/",
+    cookieNames: /^(?!Hm_|HMACCOUNT|_ga|_gid).+/i,
+    cookieDomain: /(^|\.)5118\.com$/,
+    script: website5118IdentityScript(),
+    sessionOnly: true,
+  });
   const articleReader = smzdm.port.readArticle;
   let articleReading = false;
   smzdm.port.readArticle = async (url) => {
     if (articleReading)
-      throw new AppError("WECHAT_ARTICLE_BUSY", "另一篇公众号文章正在读取，请等待完成后重试。");
+      throw new AppError(
+        "WECHAT_ARTICLE_BUSY",
+        "另一篇公众号文章正在读取，请等待完成后重试。",
+      );
     articleReading = true;
     try { return await articleReader(url); }
     finally { articleReading = false; }
@@ -517,56 +533,62 @@ export function createWebsiteSessions(
       jianshu.isOpen(),
     login: (account) => adapter(account).login(account),
     status: (account) =>
-      account.provider === "jianshu"
-        ? Promise.resolve(jianshu.status(account))
-        : isDocumentProvider(account.provider)
-        ? Promise.resolve(documents.status(account))
-        : account.provider === "wechat"
-          ? Promise.resolve(wechat.status(account))
-        : account.provider === "bilibili"
-          ? Promise.resolve(bilibiliIdentity.status(account))
-        : account.provider === "smzdm"
-          ? Promise.resolve(smzdm.status(account))
-          : account.provider === "tieba"
-            ? Promise.resolve(tiebaIdentity.status(account))
-            : account.provider === "zhihu"
-              ? Promise.resolve(zhihuIdentity.status(account))
-              : adapter(account).status(account),
+      account.provider === "5118"
+        ? Promise.resolve(site5118.status(account))
+        : account.provider === "jianshu"
+          ? Promise.resolve(jianshu.status(account))
+          : isDocumentProvider(account.provider)
+            ? Promise.resolve(documents.status(account))
+            : account.provider === "wechat"
+              ? Promise.resolve(wechat.status(account))
+              : account.provider === "bilibili"
+                ? Promise.resolve(bilibiliIdentity.status(account))
+                : account.provider === "smzdm"
+                  ? Promise.resolve(smzdm.status(account))
+                  : account.provider === "tieba"
+                    ? Promise.resolve(tiebaIdentity.status(account))
+                    : account.provider === "zhihu"
+                      ? Promise.resolve(zhihuIdentity.status(account))
+                      : adapter(account).status(account),
     clear: (account) => adapter(account).clear(account),
     invalidate: async (account) =>
-      account.provider === "jianshu"
-        ? jianshu.invalidate(account)
-        : isDocumentProvider(account.provider)
-        ? documents.invalidate(account)
-        : account.provider === "wechat"
-          ? wechat.invalidate(account)
-        : account.provider === "bilibili"
-          ? bilibiliIdentity.invalidate(account)
-        : account.provider === "smzdm"
-          ? smzdm.invalidate(account)
-          : account.provider === "tieba"
-            ? tiebaIdentity.invalidate(account)
-            : account.provider === "zhihu"
-              ? zhihuIdentity.invalidate(account)
-              : adapter(account).invalidate(account),
+      account.provider === "5118"
+        ? site5118.invalidate(account)
+        : account.provider === "jianshu"
+          ? jianshu.invalidate(account)
+          : isDocumentProvider(account.provider)
+            ? documents.invalidate(account)
+            : account.provider === "wechat"
+              ? wechat.invalidate(account)
+              : account.provider === "bilibili"
+                ? bilibiliIdentity.invalidate(account)
+                : account.provider === "smzdm"
+                  ? smzdm.invalidate(account)
+                  : account.provider === "tieba"
+                    ? tiebaIdentity.invalidate(account)
+                    : account.provider === "zhihu"
+                      ? zhihuIdentity.invalidate(account)
+                      : adapter(account).invalidate(account),
     verify: (account) =>
-      account.provider === "jianshu"
-        ? jianshu.verify(account)
-        : isDocumentProvider(account.provider)
-        ? documents.verify(account)
-        : account.provider === "wechat"
-          ? wechat.verify(account)
-        : account.provider === "bilibili"
-          ? bilibiliIdentity.verify(account)
-        : account.provider === "smzdm"
-          ? smzdm.verify(account)
-          : account.provider === "tieba"
-            ? tiebaIdentity.verify(account)
-            : account.provider === "zhihu"
-              ? zhihuIdentity.verify(account)
-              : account.provider === "weibo"
-                ? weiboSessions.verify(account)
-                : baiduSessions.status(account),
+      account.provider === "5118"
+        ? site5118.verify(account)
+        : account.provider === "jianshu"
+          ? jianshu.verify(account)
+          : isDocumentProvider(account.provider)
+            ? documents.verify(account)
+            : account.provider === "wechat"
+              ? wechat.verify(account)
+              : account.provider === "bilibili"
+                ? bilibiliIdentity.verify(account)
+                : account.provider === "smzdm"
+                  ? smzdm.verify(account)
+                  : account.provider === "tieba"
+                    ? tiebaIdentity.verify(account)
+                    : account.provider === "zhihu"
+                      ? zhihuIdentity.verify(account)
+                      : account.provider === "weibo"
+                        ? weiboSessions.verify(account)
+                        : baiduSessions.status(account),
     openDocument: (account, url) => documents.openDocument(account, url),
     open: async (account, expectedUid) => {
       if (account.provider !== "weibo")

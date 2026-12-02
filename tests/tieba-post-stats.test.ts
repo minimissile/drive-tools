@@ -24,16 +24,15 @@ async function fixture() {
     createdAt: "",
     updatedAt: "",
   };
-  db.run(
-    "INSERT INTO website_accounts(id,provider,alias,uid,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
-    account.id,
-    account.provider,
-    account.alias,
-    account.uid,
-    account.status,
-    "",
-    "",
-  );
+  const accounts = new Map<string, typeof account>();
+  function addAccount(item: typeof account) {
+    db.run(
+      "INSERT INTO website_accounts(id,provider,alias,uid,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+      item.id, item.provider, item.alias, item.uid, item.status, item.createdAt, item.updatedAt,
+    );
+    accounts.set(item.id, item);
+  }
+  addAccount(account);
   let time = Date.parse("2026-11-07T03:00:00Z"),
     count = 0,
     failure: Error | null = null;
@@ -74,7 +73,7 @@ async function fixture() {
   const dependencies = {
     db,
     accounts: {
-      get: () => ({ ...account }),
+      get: (id: string) => ({ ...accounts.get(id)! }),
       list: () => [{ ...account }],
       verify: async () => ({ ...account }),
     } as unknown as WebsiteAccounts,
@@ -112,6 +111,7 @@ async function fixture() {
     db,
     service,
     account,
+    addAccount,
     stamp,
     publications,
     dependencies,
@@ -140,6 +140,50 @@ async function fixture() {
     },
   };
 }
+
+test("今日发帖按北京时间和账号统计，混合网盘分别计数，同一主题去重", async () => {
+  const f = await fixture();
+  try {
+    f.addAccount({ ...f.account, id: "web_other", uid: "222" });
+    f.addAccount({ ...f.account, id: "web_empty", uid: "333" });
+    const [post] = f.publications;
+    f.publications.push(
+      // The same thread occurs in two local ledgers. Count it once per provider.
+      { ...post, id: "duplicate", driveProviders: ["baidu", "cmcc"] },
+      {
+        ...post, id: "comment", threadId: "1001", body: "正文，链接见首评",
+        driveProviders: ["cmcc", "cmcc"], topicVerified: true, submissionStatus: "uncertain",
+      },
+      {
+        ...post, id: "today-start", threadId: "1002", body: "图文主题",
+        submittedAt: "2026-11-06T16:00:00.000Z",
+      },
+      {
+        ...post, id: "yesterday", threadId: "1003",
+        submittedAt: "2026-11-06T15:59:59.999Z",
+      },
+      { ...post, id: "reply", kind: "reply", threadId: "1004" },
+      { ...post, id: "unknown", threadId: "1005", submissionStatus: "uncertain" },
+      { ...post, id: "reviewing", threadId: "1006", submissionStatus: "pending_review" },
+      { ...post, id: "unverified-identity", threadId: "1007", uid: "999" },
+      {
+        ...post, id: "other", threadId: "1008", accountId: "web_other", uid: "222",
+        body: "https://yun.139.com/shareweb/#/w/i/share-id",
+      },
+    );
+    assert.deepEqual(f.service.today(), {
+      day: "2026-11-07",
+      accounts: [
+        { accountId: "web_empty", total: 0, providers: {}, unclassified: 0 },
+        { accountId: "web_other", total: 1, providers: { cmcc: 1 }, unclassified: 0 },
+        { accountId: f.account.id, total: 3, providers: { baidu: 1, cmcc: 2 }, unclassified: 1 },
+      ],
+    });
+    assert.equal(f.reads, 0);
+  } finally {
+    await f.close();
+  }
+});
 test("网盘链接按现有分享解析白名单，域名提及/假host/外部凭据/正文外链接不作分享", () => {
   assert.deepEqual(
     tiebaBodyDriveLinks(

@@ -21,6 +21,7 @@ import {
   otherProviderItems,
   otherProviderName,
   defaultOtherAccountBrowser,
+  isNativeOnlyOtherProvider,
   type OtherAccount,
   type OtherProvider,
 } from "./useOtherAccounts";
@@ -73,8 +74,7 @@ export default function OtherAccounts({
     useState<OtherAccount | null>(null);
   const [provider, setProvider] = useState<OtherProvider>(initialProvider);
   const singleSmzdm = provider === "smzdm";
-  const documentProvider = isDocumentProvider(provider);
-  const nativeOnly = singleSmzdm || documentProvider;
+  const nativeOnly = isNativeOnlyOtherProvider(provider);
   const hasSmzdm = accounts.data.some(
     (account) => account.provider === "smzdm",
   );
@@ -147,7 +147,9 @@ export default function OtherAccounts({
     }
   };
   const needle = query.trim().normalize("NFKC").toLocaleLowerCase();
-  const environmentMap = new Map(accounts.environments.map((env) => [env.id, env]));
+  const environmentMap = new Map(
+    accounts.environments.map((env) => [env.id, env]),
+  );
   const filtered = useBrowserAccountOrder(
     accounts.data.filter(
       (account) =>
@@ -166,7 +168,13 @@ export default function OtherAccounts({
     },
     data!.settings.bitUrl,
   );
-  const batch=useAccountBatch({scope:"other",provider:filter==="all"?null:filter,accounts:accounts.data,visible:filtered,onFinished:accounts.reload});
+  const batch = useAccountBatch({
+    scope: "other",
+    provider: filter === "all" ? null : filter,
+    accounts: accounts.data,
+    visible: filtered,
+    onFinished: accounts.reload,
+  });
   const changeProvider = (value: OtherProvider) => {
     setProvider(value);
     setCookie("");
@@ -201,11 +209,17 @@ export default function OtherAccounts({
         navigate("zhihu-operations");
         break;
       case "weibo-statistics":
-        prepareWeiboWorkspace(data!.dataPath,{accountId:account.id,tab:"statistics"});
+        prepareWeiboWorkspace(data!.dataPath, {
+          accountId: account.id,
+          tab: "statistics",
+        });
         navigate("weibo-marketing");
         break;
       case "weibo-compose":
-        prepareWeiboWorkspace(data!.dataPath,{accountId:account.id,create:true});
+        prepareWeiboWorkspace(data!.dataPath, {
+          accountId: account.id,
+          create: true,
+        });
         navigate("weibo-marketing");
         break;
       case "weibo-marketing":
@@ -434,7 +448,15 @@ export default function OtherAccounts({
                 <OtherAccountRow
                   key={account.key}
                   account={account}
-                  selection={{checked:batch.selected.includes(account.id),disabled:filter==="all"||batch.active||batch.submitting||!!pending,onChange:checked=>batch.select(account.id,checked)}}
+                  selection={{
+                    checked: batch.selected.includes(account.id),
+                    disabled:
+                      filter === "all" ||
+                      batch.active ||
+                      batch.submitting ||
+                      !!pending,
+                    onChange: (checked) => batch.select(account.id, checked),
+                  }}
                   environment={
                     environmentMap.get(account.environmentId ?? "")?.name ??
                     (accounts.environmentsReady

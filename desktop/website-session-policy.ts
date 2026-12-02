@@ -9,6 +9,16 @@ export const websiteLoginSpecs: Record<
   WebsiteProvider,
   { home: string; title: string; hosts: readonly string[] }
 > = {
+  "5118": {
+    home: "https://account.5118.com/signin",
+    title: "5118 · 官方登录",
+    hosts: [
+      "www.5118.com",
+      "account.5118.com",
+      "ci.5118.com",
+      "open.weixin.qq.com",
+    ],
+  },
   jianshu: {
     home: "https://www.jianshu.com/sign_in",
     title: "简书 · 官方登录",
@@ -17,7 +27,15 @@ export const websiteLoginSpecs: Record<
   bilibili: {
     home: "https://passport.bilibili.com/login",
     title: "哔哩哔哩 · 官方扫码登录",
-    hosts: ["www.bilibili.com", "passport.bilibili.com", "account.bilibili.com", "member.bilibili.com", "api.bilibili.com", "t.bilibili.com", "space.bilibili.com"],
+    hosts: [
+      "www.bilibili.com",
+      "passport.bilibili.com",
+      "account.bilibili.com",
+      "member.bilibili.com",
+      "api.bilibili.com",
+      "t.bilibili.com",
+      "space.bilibili.com",
+    ],
   },
   wechat: {
     home: "https://mp.weixin.qq.com/",

@@ -338,6 +338,14 @@ export class BrowserEnvironments {
         "文档平台当前使用内置浏览器保存会话，请选择内置环境。",
       );
     if (
+      info.platform === "5118" &&
+      this.get(environmentId).engine !== "electron"
+    )
+      throw new AppError(
+        "WEBSITE_NATIVE_SESSION",
+        "5118 使用内置浏览器保存登录，请选择内置环境。",
+      );
+    if (
       info.platform === "smzdm" &&
       this.get(environmentId).engine !== "electron"
     )
@@ -558,11 +566,11 @@ export class BrowserEnvironments {
       ref.id,
     );
   }
-  /** Confirm a local document workspace session without manufacturing an external UID. */
+  /** Confirm a supported local web session without manufacturing an external UID. */
   confirmSession(ref: EnvironmentAccountRef) {
     if (
       ref.kind !== "website" ||
-      !["feishu", "tencent-docs", "shimo"].includes(
+      !["feishu", "tencent-docs", "shimo", "5118"].includes(
         this.accountInfo(ref).platform,
       )
     )

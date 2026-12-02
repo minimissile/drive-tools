@@ -4,6 +4,8 @@ import type { WebsiteAccounts } from "../website-accounts";
 import type { BrowserEnvironments } from "../browser-environments";
 import type { BrowserEnvironmentQueue } from "../browser-environment-queue";
 import type { TiebaPublicationRef } from "../../shared/tieba-insights";
+import { tiebaDay } from "../tieba/day";
+import type { Provider } from "../../shared/types";
 import {
   tiebaPostStatsScopeMessage,
   tiebaPostStatsDiscoverSchema,
@@ -12,6 +14,7 @@ import {
   type TiebaPostStat,
   type TiebaPostStatsReading,
   type TiebaPostStatsSnapshot,
+  type TiebaTodayPostStats,
 } from "../../shared/tieba-post-stats";
 import type { TiebaPostStatsBrowser } from "./types";
 import { AppError, safeMessage } from "../errors";
@@ -19,7 +22,7 @@ import {
   tiebaThreadIdFromUrl,
   tiebaThreadUrl,
 } from "../tieba/participation-page";
-import { tiebaBodyDriveLinks } from "./links";
+import { tiebaBodyDriveLinks, tiebaBodyDriveShares } from "./links";
 
 const stateKey = "tiebaPostStats:v1";
 const ref = (id: string) => ({ kind: "website" as const, id });
@@ -77,14 +80,57 @@ export class TiebaPostStats {
   private save(value: StatState) {
     this.d.db.setSetting(stateKey, value);
   }
-  snapshot(): TiebaPostStatsSnapshot {
-    this.alive();
-    const state = this.state();
-    const accounts = this.d.db
+  private accounts() {
+    return this.d.db
       .all<{ id: string }>(
         "SELECT id FROM website_accounts WHERE provider='tieba' ORDER BY created_at,id",
       )
       .map(({ id }) => this.d.accounts.get(id));
+  }
+  today(): TiebaTodayPostStats {
+    this.alive();
+    const now = this.time();
+    const day = tiebaDay(now);
+    const accounts = new Map(this.accounts().map(({ id, uid }) => [
+      id,
+      { uid, threads: new Map<string, Set<Provider>>() },
+    ]));
+    for (const post of this.d.publications()) {
+      const account = accounts.get(post.accountId);
+      const submittedAt = Date.parse(post.submittedAt);
+      if (
+        post.kind !== "topic" ||
+        !post.threadId ||
+        !account?.uid ||
+        account.uid !== post.uid ||
+        !(post.topicVerified ?? post.submissionStatus === "verified") ||
+        !Number.isFinite(submittedAt) ||
+        submittedAt > now ||
+        tiebaDay(submittedAt) !== day
+      ) continue;
+
+      const providers = account.threads.get(post.threadId) ?? new Set<Provider>();
+      for (const provider of post.driveProviders ?? []) providers.add(provider);
+      for (const share of tiebaBodyDriveShares(post.body)) providers.add(share.provider);
+      account.threads.set(post.threadId, providers);
+    }
+    return {
+      day,
+      accounts: Array.from(accounts, ([accountId, { threads }]) => {
+        const providers: Partial<Record<Provider, number>> = {};
+        let unclassified = 0;
+        for (const types of threads.values()) {
+          if (!types.size) unclassified++;
+          for (const type of types) providers[type] = (providers[type] ?? 0) + 1;
+        }
+        return { accountId, total: threads.size, providers, unclassified };
+      }),
+    };
+  }
+  snapshot(): TiebaPostStatsSnapshot {
+    this.alive();
+    const state = this.state();
+    const accounts = this.accounts();
     const posts = state.posts
       .filter(
         (post) =>

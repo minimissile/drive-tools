@@ -62,6 +62,7 @@ import {
   publishingStatus,
 } from "../tieba-publishing/view";
 import { tiebaAccountLabel } from "./account-label";
+import { TodayPostStatistics, useTodayPostStatistics } from "./TodayPostStatistics";
 import { AddForums } from "./AddForums";
 import { RepostResources } from "./RepostResources";
 import {
@@ -408,6 +409,7 @@ export function RepostWorkflow({
         ),
     ) ?? [];
   const accounts = publishing.data?.accounts ?? [];
+  const todayStats = useTodayPostStatistics(step === accountStep && accounts.length > 0);
   const preferredAccount = batchLocked
     ? saved?.accountId
     : (value.accountId ?? saved?.accountId);
@@ -1592,6 +1594,7 @@ export function RepostWorkflow({
                 在账号管理添加并登录百度贴吧账号，返回后会自动同步关注列表。
               </Empty>
             )}
+            <TodayPostStatistics accounts={accounts} activeAccountId={accountId} query={todayStats} />
           </Panel>
         )}
 

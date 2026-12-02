@@ -9,6 +9,9 @@ import { websiteAccountIdSchema } from "./website-accounts";
 export const resourceSeedLimit = 5;
 export const resourceKeywordLimit = 100;
 export const resourceCandidateLimit = 750;
+export const keywordSourceChannels = ["baidu-marketing", "baidu", "5118"] as const;
+export type KeywordSourceChannel = (typeof keywordSourceChannels)[number];
+export const keywordSourceSelectionSchema = z.array(z.enum(keywordSourceChannels)).max(keywordSourceChannels.length);
 export const resourceKeywordSources = [
   "suggest",
   "people",
@@ -31,9 +34,12 @@ export const keywordCandidateSchema = z.object({
   seeds: z.array(keywordWordSchema).max(resourceSeedLimit),
 });
 export type KeywordCandidate = z.infer<typeof keywordCandidateSchema>;
-export const keywordLookupSchema = z.object({
-  seeds: z.array(keywordWordSchema).min(1).max(resourceSeedLimit),
+export const keywordCheckSourcesSchema = z.object({
   baiduAccountId: websiteAccountIdSchema.optional(),
+  channels: keywordSourceSelectionSchema.min(1).optional(),
+});
+export const keywordLookupSchema = keywordCheckSourcesSchema.extend({
+  seeds: z.array(keywordWordSchema).min(1).max(resourceSeedLimit),
 });
 export const keywordBatchSchema = z.object({
   id: z.string().uuid(),
@@ -68,19 +74,18 @@ export interface KeywordBatch {
 export interface KeywordLookup {
   candidates: KeywordCandidate[];
   issues: {
-    channel: "baidu" | "5118" | "baidu-marketing";
+    channel: KeywordSourceChannel;
     seed?: string;
     message: string;
     code?: "login_required";
   }[];
 }
-export type KeywordSourceChannel = KeywordLookup["issues"][number]["channel"];
 export interface KeywordSourcesCheck {
   checkedAt: string;
   sources: Record<
     KeywordSourceChannel,
     {
-      status: "ready" | "login_required" | "unavailable" | "unconfigured";
+      status: "ready" | "login_required" | "unavailable" | "unconfigured" | "skipped";
       message: string;
     }
   >;

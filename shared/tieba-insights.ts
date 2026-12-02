@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { RuntimeLogPage } from "./runtime-logs";
+import type { Provider } from "./types";
 
 export type TiebaVisibility =
   "visible" | "pending_review" | "unavailable" | "unknown";
@@ -30,6 +31,8 @@ export interface TiebaPublicationRef {
   body: string;
   submittedAt: string;
   submissionStatus: "verified" | "uncertain" | "pending_review";
+  topicVerified?: boolean;
+  driveProviders?: Provider[];
 }
 export interface TiebaVisibilityReading {
   visibility: TiebaVisibility;

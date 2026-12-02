@@ -114,6 +114,7 @@ export interface PublishingGeneration {
   status: "running" | "paused" | "failed" | "completed";
   targets: number[];
   drafts: PublishingGenerationDraft[];
+  writingIssues?: Pick<PublishingCheckIssue, "index" | "reason">[];
   rejectedDrafts?: PublishingGenerationDraft[];
   message?: string;
   upgradeLegacy?: true;

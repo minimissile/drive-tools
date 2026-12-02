@@ -26,6 +26,7 @@ export function createWebsiteIdentitySession(
     cookieDomain: RegExp;
     cookieNames: RegExp;
     script: string;
+    sessionOnly?: boolean;
   },
 ) {
   const identities = new WeakMap<WebsiteIdentityContext, CachedIdentity>();
@@ -37,6 +38,8 @@ export function createWebsiteIdentitySession(
         state: {
           hasSession: false,
           uid: null,
+          sessionOnly: spec.sessionOnly,
+          unverified: spec.sessionOnly || undefined,
           windowOpen: false,
           error: `请完成${spec.label}登录后点击检查登录。`,
         },
@@ -53,6 +56,7 @@ export function createWebsiteIdentitySession(
         identity.state = {
           hasSession: false,
           uid: null,
+          sessionOnly: spec.sessionOnly,
           windowOpen: false,
           error: `${spec.label}登录状态已变化，请重新检查登录。`,
         };
@@ -101,14 +105,15 @@ export function createWebsiteIdentitySession(
       try {
         await verifier.loadURL(spec.home);
         const revision = cached.revision;
-        // Read the official viewer endpoint in its own session, never infer UID from a profile URL.
+        // Read official account state in its own session, never infer UID from a profile URL.
         const identity = (await verifier.webContents.executeJavaScript(
           spec.script,
-        )) as { uid: string; nickname: string } | null;
+        )) as { uid: string | null; nickname: string | null } | null;
         if (revision !== cached.revision) return status(account);
         cached.state = {
           hasSession: !!identity,
           uid: identity?.uid ?? null,
+          sessionOnly: spec.sessionOnly,
           nickname: identity?.nickname ?? null,
           windowOpen: false,
           error: identity
@@ -120,6 +125,7 @@ export function createWebsiteIdentitySession(
         cached.state = {
           hasSession: false,
           uid: null,
+          sessionOnly: spec.sessionOnly,
           windowOpen: false,
           error: `${spec.label}身份检查未完成，请检查网络并在官方窗口完成登录或安全验证后重试。`,
         };
@@ -144,6 +150,7 @@ export function createWebsiteIdentitySession(
       cached.state = {
         hasSession: false,
         uid: null,
+        sessionOnly: spec.sessionOnly,
         windowOpen: false,
         expired: true,
         error: `${spec.label}会话需要重新登录并检查。`,

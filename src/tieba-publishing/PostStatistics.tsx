@@ -1,4 +1,5 @@
 import { tiebaAccountLabel, tiebaAccountName } from "../tieba/account-label";
+import { TodayPostStatistics, type TodayPostStatisticsQuery } from "../tieba/TodayPostStatistics";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import {
@@ -33,7 +34,7 @@ import type {
 } from "../../shared/tieba-post-stats";
 import { postDelta, postNumber, publishingBackendPending } from "./view";
 
-export function PostStatistics() {
+export function PostStatistics({ todayStats }: { todayStats: TodayPostStatisticsQuery }) {
   const { data } = useAppData();
   const { command, notify } = useAppActions();
   const query = useIpcQuery("tieba.postStats.snapshot", undefined, {
@@ -267,6 +268,11 @@ export function PostStatistics() {
           </div>
         ) : null}
       </Panel>
+      {snapshot?.accounts.length ? (
+        <Panel>
+          <TodayPostStatistics accounts={snapshot.accounts} query={todayStats} />
+        </Panel>
+      ) : null}
       {!snapshot && !query.error ? (
         <LoadingState label="正在读取帖子统计…" />
       ) : snapshot ? (

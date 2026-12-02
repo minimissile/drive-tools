@@ -16,6 +16,7 @@ import { Tabs, TabList, TabPanel } from "../ui/Tabs";
 import { formatTime } from "../lib/format";
 import { PublishingEditor } from "./PublishingEditor";
 import { PostStatistics } from "./PostStatistics";
+import { useTodayPostStatistics } from "../tieba/TodayPostStatistics";
 import {
   tiebaDraftSelectionDefaults,
   tiebaDraftSelectionKey,
@@ -36,6 +37,7 @@ export default function TiebaPublishingWorkflow() {
   const snapshot = useIpcQuery("tieba.publishing.snapshot", undefined, {
     keepPrevious: true,
   });
+  const todayStats = useTodayPostStatistics(!!snapshot.data?.accounts.length);
   const drafts = snapshot.data?.drafts.filter((draft) => !draft.sourceThreadId) ?? [];
   const current = drafts.find(
     (draft) => draft.id === selection.value.id,
@@ -99,6 +101,7 @@ export default function TiebaPublishingWorkflow() {
                     formKey={current?.id ?? `new-${selection.value.newKey}`}
                     draft={current}
                     snapshot={snapshot.data}
+                    todayStats={todayStats}
                     command={command}
                     onSaved={(value) => {
                       snapshot.setData(value);
@@ -157,7 +160,7 @@ export default function TiebaPublishingWorkflow() {
           ) : null}
         </TabPanel>
         <TabPanel value="statistics" keepMounted>
-          <PostStatistics />
+          <PostStatistics todayStats={todayStats} />
         </TabPanel>
       </Tabs>
     </div>

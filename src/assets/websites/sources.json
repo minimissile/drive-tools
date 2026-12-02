@@ -1,4 +1,11 @@
 {
+  "5118": {
+    "name": "5118",
+    "home": "https://www.5118.com/",
+    "icon": "https://s0.5118img.com/favicon.ico",
+    "file": "5118.ico",
+    "fetchedAt": "2026-12-02"
+  },
   "baidu-zhidao": {
     "name": "百度知道",
     "home": "https://zhidao.baidu.com/",

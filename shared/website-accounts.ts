@@ -12,12 +12,14 @@ export const websiteProviderSchema = z.enum([
   "feishu",
   "tencent-docs",
   "shimo",
+  "5118",
 ]);
 export type WebsiteProvider = z.infer<typeof websiteProviderSchema>;
 export const websiteProviderSpecs: Record<
   WebsiteProvider,
   { name: string; description: string }
 > = {
+  "5118": { name: "5118", description: "营销大数据与内置浏览器登录会话" },
   tieba: {
     name: "百度贴吧",
     description: "贴吧官方登录、账号身份与浏览器会话",

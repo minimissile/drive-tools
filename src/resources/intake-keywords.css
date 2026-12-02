@@ -39,6 +39,12 @@
   gap: var(--space-1);
   color: var(--muted);
 }
+.intake-keyword-source-choice {
+  align-items: center;
+}
+.intake-keyword-source-choice > input {
+  margin-top: 0;
+}
 .intake-keyword-source[data-state="ready"] {
   color: var(--green);
 }

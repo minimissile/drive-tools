@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { WebsiteAccount } from "./website-accounts";
+import type { Provider } from "./types";
 
 export const tiebaPostStatsScopeMessage =
   "当前仅统计已核实为本人发布、且首帖正文中包含受支持网盘分享链接的主题帖；标题、回帖和评论中的链接不计入。浏览、回复和获赞仅按官网实际返回记录，首次读取建立基线，不计算增量。";
@@ -48,6 +49,15 @@ export interface TiebaPostStatsSnapshot {
   };
   discoveryResult?: { found: number; nextPage: number | null; message: string };
 }
+export interface TiebaTodayPostStats {
+  day: string;
+  accounts: {
+    accountId: string;
+    total: number;
+    providers: Partial<Record<Provider, number>>;
+    unclassified: number;
+  }[];
+}
 export const tiebaPostStatsRefreshSchema = z.object({
   accountId: z.string().min(1).max(150),
   threadIds: z
@@ -65,6 +75,7 @@ export const tiebaPostStatsDiscoverSchema = z.object({
 });
 type Contract<A> = { args: A; value: TiebaPostStatsSnapshot };
 export interface TiebaPostStatsContract {
+  "tieba.postStats.today": { args: undefined; value: TiebaTodayPostStats };
   "tieba.postStats.snapshot": Contract<undefined>;
   "tieba.postStats.refresh": Contract<
     z.infer<typeof tiebaPostStatsRefreshSchema>

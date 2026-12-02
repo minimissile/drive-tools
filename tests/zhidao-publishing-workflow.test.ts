@@ -26,6 +26,7 @@ import {
 } from "../core/zhidao/publishing-generation";
 import coverageReplay from "./fixtures/zhidao-keyword-coverage-20261125.json";
 import clockReplay from "./fixtures/zhidao-clock-siliconflow-plan.json";
+import seasonReplay from "./fixtures/zhidao-season-range-replay.json";
 
 type GenerationInput = {
   resource: {
@@ -1910,6 +1911,104 @@ for (const { label, mode, plan, rows, draftBatches } of [
       result.generation.id,
     );
     assert.equal(saved.rows.filter((row) => row.reviewed).length, rows);
+    assert.equal(f.counts().creates, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("1至11季真实回执：保留首批八条并修正单集问法，完成二十条", async () => {
+  const f = await setup();
+  try {
+    const [file] = seasonReplay.files;
+    f.app.db.run(
+      "UPDATE copies SET files=? WHERE id=?",
+      JSON.stringify([{ ...file, id: "series-folder", size: null, parentId: "" }]),
+      f.resource.copyId,
+    );
+    const resource = { ...f.resource, ...seasonReplay.resource };
+    const [record] = f.flow.planMany([resource]);
+    const topics = seasonReplay.topics.map((topic) => ({
+      ...topic,
+      kind: "resource" as const,
+      id: randomUUID(),
+    }));
+    f.app.db.setSetting(`zhidao-publishing-resource:${record.id}`, {
+      ...record,
+      generation: {
+        id: "resume-series",
+        status: "failed",
+        targets: topics.map((_, index) => index),
+        topics,
+        drafts: seasonReplay.drafts,
+        planVersion: 3,
+        excludedKeywords: seasonReplay.excluded,
+      },
+    });
+    const simulatedRemaining = [
+      ["《无耻之徒》的百度网盘分享从哪进？", "打开百度网盘分享页可查看这份美版整理资料。目录标的是 S01 到 S11，按季选择就行。"],
+      ["《无耻之徒》的网盘分享能免费查看吗？", "这份资料说明只写了百度网盘分享，没有标注免费或付费。打开后先看分享页的访问提示。"],
+      ["拿到《无耻之徒》的网盘分享后怎么选一季看？", "先按想看的季数找对应文件，打开文件后看网盘是否提供预览。如果无法预览，可先保存到自己的网盘再查看。"],
+      ["《无耻之徒》美版全十一季合集包含哪些季？", "目录标注 S01–S11（美版），对应从第一季到第十一季。需要核对某一集时，可以按实际文件名查找。"],
+    ];
+    const writeBatch = ({ rows, resource: evidence }: GenerationInput) => {
+      assert.deepEqual(evidence.files, seasonReplay.files);
+      if (rows[0].index === 8) return seasonReplay.batch;
+      if (rows[0].index === 16)
+        return {
+          rows: simulatedRemaining.map(([question, introduction], index) => ({
+            index: index + 16,
+            question,
+            introduction,
+          })),
+        };
+      assert.deepEqual(rows.map(({ index }) => index), [15]);
+      assert.match(rows[0].corrections?.[0] ?? "", /8集.*缺少资源依据/);
+      return {
+        rows: [{
+          index: 15,
+          question: "《无耻之徒》第二季第8集能在网盘里找到吗？",
+          introduction:
+            "这份美版目录标的是第1至11季，找第二季时可以按季数查看。目录未说明是否包含第8集，打开分享后可按文件名确认。",
+        }],
+      };
+    };
+    const model = "siliconflow:deepseek-ai/DeepSeek-V4.1-Flash";
+    await f.app.secrets.set("siliconflow", "fixture-key");
+    f.app.db.setSetting("aiModels", { copy: model });
+    f.app.db.setSetting("modelCatalog", [
+      { id: model, structured: true, responseFormat: "prompt_json" },
+    ]);
+    f.app.db.setSetting("dailySiliconflowBudgetMicros", 10_000_000);
+    const phases: string[] = [];
+    const ai = new AiService(f.app.repo, f.app.secrets, () => {}, async (url, init) => {
+      assert.equal(url, "https://api.siliconflow.cn/v1/chat/completions");
+      const payload = JSON.parse(String(init?.body));
+      const input = JSON.parse(payload.messages[1].content);
+      assert.deepEqual(input.resource.files, seasonReplay.files);
+      const review = payload.stream === true;
+      phases.push(review ? "review" : `write-${input.rows.length}`);
+      if (review) assert.equal(input.rows.length, 20);
+      const output = review ? { issues: [] } : writeBatch(input);
+      return {
+        usage: { prompt_tokens: 100, completion_tokens: 50 },
+        choices: [{ finish_reason: "stop", message: { content: JSON.stringify(output) } }],
+      };
+    });
+    f.app.ai.resourceExport = ai.resourceExport.bind(ai);
+    await assert.rejects(
+      () => f.flow.generate(record.id),
+      /还有 1 条问答需要补写.*8集/,
+    );
+    const partial = f.flow.get(record.id);
+    assert.equal(partial.generation?.drafts.length, 19);
+    assert.equal(partial.generation?.writingIssues?.[0].index, 15);
+    assert.deepEqual(partial.generation?.drafts.slice(0, 8), seasonReplay.drafts);
+    const result = await f.flow.generate(record.id);
+    assert.deepEqual(phases, ["write-8", "write-4", "write-1", "review"]);
+    assert.equal(result.generation?.writingIssues, undefined);
+    assert.equal(result.generation?.validation?.status, "passed");
+    assert.equal(result.rows.length, 20);
     assert.equal(f.counts().creates, 0);
   } finally {
     await f.cleanup();

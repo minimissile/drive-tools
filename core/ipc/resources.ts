@@ -10,9 +10,9 @@ import { readResourceCover } from "../cover-assets";
 import {
   keywordLookupSchema,
   keywordBatchSchema,
+  keywordCheckSourcesSchema,
   type KeywordBatch,
 } from "../../shared/resource-keywords";
-import { websiteAccountIdSchema } from "../../shared/website-accounts";
 import { AppError } from "../errors";
 import { baiduKeywordInputSchema } from "../../shared/baidu-keywords";
 import { readBaiduKeywords } from "../baidu-keywords";
@@ -20,6 +20,8 @@ import {
   lookupResourceKeywords,
   lookupResourceKeywordBatch,
   checkKeywordSources,
+  resourceMarketingMonthlyThreshold,
+  selectResourceMarketingWords,
 } from "../resource-keywords";
 import { similarResources } from "../resource-duplicates";
 import { resourceShareSearchUrl } from "../resource-search";
@@ -50,22 +52,24 @@ export function createResourcesHandlers(
           const input = baiduKeywordInputSchema.parse({
             accountId,
             seeds: words,
+            mode: "seed",
+            combinations: false,
+            sort: "averageMonthPv",
+            descending: true,
+            // The remote filter is inclusive; the intake filter is strictly > 50.
+            minimumMonthly: resourceMarketingMonthlyThreshold,
           });
           const result = await services.websiteAccounts.use(
             accountId,
             "baidu-marketing",
             (account) => readBaiduKeywords(account, input, services),
           );
-          return result.keywords.map(({ word }) => word);
+          return selectResourceMarketingWords(result.keywords);
         }
       : undefined;
   return {
     "resource.keywordCheckSources": async (object) => {
-      const { baiduAccountId } = z
-        .object({
-          baiduAccountId: websiteAccountIdSchema.optional(),
-        })
-        .parse(object);
+      const { baiduAccountId, channels } = keywordCheckSourcesSchema.parse(object);
       if (keywordLookupRunning)
         throw new AppError(
           "KEYWORD_BUSY",
@@ -84,6 +88,7 @@ export function createResourcesHandlers(
                   async () => {},
                 )
             : undefined,
+          channels,
         );
       } finally {
         keywordLookupRunning = false;
@@ -144,7 +149,7 @@ export function createResourcesHandlers(
       }
     },
     "resource.keywordLookup": async (object) => {
-      const { seeds, baiduAccountId } = keywordLookupSchema.parse(object);
+      const { seeds, baiduAccountId, channels } = keywordLookupSchema.parse(object);
       if (keywordLookupRunning)
         throw new Error("已有流量词检索正在运行，请稍后再试。");
       keywordLookupRunning = true;
@@ -154,6 +159,7 @@ export function createResourcesHandlers(
           seeds,
           services.ports,
           marketing(baiduAccountId),
+          channels,
         );
       } finally {
         keywordLookupRunning = false;
