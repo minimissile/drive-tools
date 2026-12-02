@@ -7,6 +7,7 @@ import type { BrowserContext } from "playwright-core";
 import { lookupEnvironmentPage, officialBrowserPage } from "../browser-pages";
 import { hasBrowserPageDraft, limitOperationPageReplacement } from "../browser-page-operation";
 import { openTiebaEditorPage } from "./browser-tabs";
+import { useLegacyTiebaPublishing } from "./legacy-publishing";
 import { captureTiebaModernPage, tiebaModernThread } from "./modern-page";
 import {
   modernRepostEntry,
@@ -30,6 +31,7 @@ import {
   assertTiebaViewer,
   clickTiebaControl,
   withTiebaBusinessPage,
+  withTiebaPageReader,
 } from "./browser-runtime";
 import { tiebaForumUrl } from "./autocare-page";
 import {
@@ -77,6 +79,7 @@ export function tiebaTopicPublisher(
     pageTimeoutMs?: number;
     resultTimeoutMs?: number;
     visibleProfile?: TiebaBrowserProfile;
+    preferLegacyRepost?: boolean;
   } = {},
 ): TiebaTopicPublisher {
   const snapshot = (p: Page) =>
@@ -324,12 +327,22 @@ export function tiebaTopicPublisher(
   const repostKey = (account: WebsiteAccount) =>
     `panxu-tieba-repost:${account.id}`;
   const visible = options.visibleProfile ?? profile;
+  const preferLegacy = options.preferLegacyRepost ?? true;
+  const publicationLimit = /(?:发帖|发布|回帖|回复).{0,24}(?:达到上限|已达上限|数量上限|次数上限|过于频繁)|(?:超过|达到).{0,12}(?:发帖|发布|回复).{0,8}(?:上限|限制)|(?:操作|请求)(?:太|过于|过)?频繁/u;
+  const assertPublicationLimit = async (page: Page) => {
+    if (publicationLimit.test((await snapshot(page)).statusText))
+      throw new AppError("TIEBA_RATE_LIMITED", "官网提示发布频率或数量受限，本次提交已停止。");
+  };
   const verificationScript = `(() => {
     const host = location.hostname;
     if (!['tieba.baidu.com','passport.baidu.com','wappass.baidu.com'].includes(host)) return false;
     return (${tiebaParticipationPageScript}).challenge ||
       (host === 'wappass.baidu.com' && /\\/(?:vcode|captcha|verify)(?:[/?]|$)/i.test(location.href));
   })()`;
+  const canNavigateRepostPage = async (page: Page) =>
+    officialBrowserPage(page, ["tieba.baidu.com"]) &&
+    !(await page.evaluate<boolean>(verificationScript)) &&
+    !(await hasBrowserPageDraft(page));
   const waitForVerification = async (page: Page, report: TiebaRepostVerification) => {
     if (!(await page.evaluate<boolean>(verificationScript))) return false;
     report(true);
@@ -356,6 +369,7 @@ export function tiebaTopicPublisher(
     label: RegExp,
   ) => {
     await waitForVerification(page, report);
+    await assertPublicationLimit(page);
     if ((await button.count()) !== 1 || !label.test((await button.innerText()).trim()))
       throw new AppError("TIEBA_REPOST_SUBMIT", "官网未找到唯一可用的发布按钮。");
     const timeout = options.pageTimeoutMs ?? 6000;
@@ -379,7 +393,8 @@ export function tiebaTopicPublisher(
 
     const resultScript = `(args) => {
       if (${verificationScript}) return true;
-      if (location.href !== args.url || (${tiebaTopicPageScript}).topicReview) return true;
+      const state = ${tiebaTopicPageScript};
+      if (location.href !== args.url || state.topicReview || (${publicationLimit}).test(state.statusText)) return true;
       const editor = [...document.querySelectorAll(args.selector)].find(el => el.getClientRects().length);
       return !editor || !(editor.value ?? editor.innerText).trim();
     }`;
@@ -393,6 +408,7 @@ export function tiebaTopicPublisher(
         if (!(error instanceof errors.TimeoutError)) throw error;
       }
     } while (await waitForVerification(page, report));
+    await assertPublicationLimit(page);
   };
   const openRepostPage = async (
     context: BrowserContext,
@@ -400,6 +416,7 @@ export function tiebaTopicPublisher(
     payload: Pick<TiebaTopicPayload, "forumName">,
     url = tiebaForumUrl(payload.forumName),
     verification?: TiebaRepostVerification,
+    prepare = false,
   ) => {
     limitOperationPageReplacement(context, (page) =>
       officialBrowserPage(page, ["tieba.baidu.com"]),
@@ -422,7 +439,7 @@ export function tiebaTopicPublisher(
       url,
       matchesTarget,
     );
-    captureTiebaModernPage(page);
+    const capture = captureTiebaModernPage(page);
     if (verification) await waitForVerification(page, verification);
     if (!matchesTarget(page)) {
       const current = await snapshot(page);
@@ -453,6 +470,10 @@ export function tiebaTopicPublisher(
           "官网未打开本次选择的贴吧或帖子，请在原浏览器检查。",
         );
       }
+    } else if (prepare && !capture.observedNavigation() && await canNavigateRepostPage(page)) {
+      // A reconnect to an existing tab has no record of the document's first
+      // requests. Read them again on that tab while its editor is still empty.
+      await withTiebaPageReader(page, (_page, go) => go(page.url()));
     }
     await page.bringToFront();
     return page;
@@ -543,6 +564,27 @@ export function tiebaTopicPublisher(
     verifyRepostThread(snapshot, uid, comment);
     return findRepostReply(snapshot, uid, comment);
   };
+  const readCommentInPage = async (
+    page: Page,
+    go: Go,
+    uid: string,
+    comment: TiebaRepostComment,
+    first: TiebaTopicPageSnapshot,
+    returnToEditor = false,
+  ) => {
+    verifyRepostThread(first, uid, comment);
+    const reply = await findLatestRepostReply(page, first, uid, comment);
+    if (reply) return reply;
+    const last = first.lastHref && tiebaSafeThreadPage(first.lastHref, comment.threadId);
+    if (!last || last === page.url()) return null;
+    const original = page.url();
+    try {
+      await go(last);
+      return findRepostReply(await settledRepost(page), uid, comment);
+    } finally {
+      if (returnToEditor) await go(original);
+    }
+  };
   const readComment = (
     context: BrowserContext,
     uid: string,
@@ -553,16 +595,7 @@ export function tiebaTopicPublisher(
       async (page, go) => {
         const url = tiebaThreadUrl(comment.threadId);
         await go(url);
-        const first = await settledRepost(page);
-        verifyRepostThread(first, uid, comment);
-        const reply = await findLatestRepostReply(page, first, uid, comment);
-        if (reply) return reply;
-        const last =
-          first.lastHref &&
-          tiebaSafeThreadPage(first.lastHref, comment.threadId);
-        if (!last || last === page.url()) return null;
-        await go(last);
-        return findRepostReply(await settledRepost(page), uid, comment);
+        return readCommentInPage(page, go, uid, comment, await settledRepost(page));
       },
       true,
     );
@@ -573,7 +606,11 @@ export function tiebaTopicPublisher(
       const { topic, threadId, body } = comment;
       return visible(account, async (context) => {
         const url = tiebaThreadUrl(threadId);
-        const page = await openRepostPage(context, account, topic, url, submission?.verification);
+        const page = await openRepostPage(context, account, topic, url, submission?.verification, true);
+        if (submission && preferLegacy) {
+          await assertPublicationLimit(page);
+          await useLegacyTiebaPublishing(page, tiebaReplyEditorSelector, options.pageTimeoutMs ?? 6000);
+        }
         const current = await snapshot(page);
         if (
           !officialBrowserPage(page, ["tieba.baidu.com"]) ||
@@ -585,16 +622,20 @@ export function tiebaTopicPublisher(
             "请在原浏览器完成登录或验证，再打开官网评论框。",
           );
         const capture = captureTiebaModernPage(page);
-        const local = !current.forum
-          ? (capture.thread() ?? (await capture.waitThread()))
-          : null;
+        const local = current.forum ? null : (capture.thread() ?? await capture.waitThread());
+        const canReadHere = await canNavigateRepostPage(page);
         let existing;
-        if (local) {
+        if (canReadHere && (submission || !local)) {
+          existing = await withTiebaPageReader(page, async (page, go) => {
+            await go(page.url());
+            const first = await settledRepost(page);
+            await assertTiebaEditorViewer(page, uid, topic.forumName);
+            return readCommentInPage(page, go, uid, comment, first, true);
+          });
+        } else if (local && !submission) {
           const observed = { ...current, ...local, url: page.url() };
           verifyRepostThread(observed, uid, comment);
-          existing = submission
-            ? await readComment(context, uid, comment)
-            : await findLatestRepostReply(page, observed, uid, comment);
+          existing = await findLatestRepostReply(page, observed, uid, comment);
         } else {
           await assertTiebaEditorViewer(page, uid, topic.forumName);
           existing = await readComment(context, uid, comment);
@@ -668,6 +709,16 @@ export function tiebaTopicPublisher(
     reconcileRepostComment(account, uid, comment) {
       assertTiebaAccount(account, uid);
       return profile(account, async (context) => {
+        const url = tiebaThreadUrl(comment.threadId);
+        const editor = await lookupEnvironmentPage(context, repostKey(account), url);
+        if (editor && await canNavigateRepostPage(editor)) {
+          return withTiebaPageReader(editor, async (page, go) => {
+            await go(tiebaThreadIdFromUrl(page.url()) === comment.threadId ? page.url() : url);
+            const first = await settledRepost(page);
+            await assertTiebaEditorViewer(page, uid, comment.topic.forumName);
+            return readCommentInPage(page, go, uid, comment, first);
+          });
+        }
         await assertTiebaViewer(context, uid, comment.topic.forumName);
         return readComment(context, uid, comment);
       });
@@ -676,7 +727,11 @@ export function tiebaTopicPublisher(
       assertTiebaAccount(account, uid);
       validate(p, true);
       return visible(account, async (context) => {
-        const page = await openRepostPage(context, account, p, tiebaForumUrl(p.forumName), verification);
+        const page = await openRepostPage(context, account, p, tiebaForumUrl(p.forumName), verification, true);
+        if (verification && preferLegacy) {
+          await assertPublicationLimit(page);
+          await useLegacyTiebaPublishing(page, tiebaTopicTitleSelector, options.pageTimeoutMs ?? 6000);
+        }
         await page
           .locator(
             `${modernRepostEntry}, ${modernRepostForm}, ${tiebaTopicTitleSelector}`,
@@ -778,12 +833,22 @@ export function tiebaTopicPublisher(
           created <= Date.now() + 5000
         );
       };
-      const fromTab = await profile(account, async (context) => {
-        if (threadId) {
+      return profile(account, async (context) => {
+        const forumUrl = tiebaForumUrl(p.forumName);
+        const page = await lookupEnvironmentPage(context, repostKey(account), forumUrl);
+        const read = async (action: (page: Page, go: Go) => Promise<TiebaTopicReceipt>) => {
+          if (page && await canNavigateRepostPage(page)) {
+            return withTiebaPageReader(page, async (page, go) => {
+              const result = await action(page, go);
+              await assertTiebaEditorViewer(page, uid, p.forumName);
+              return result;
+            });
+          }
           await assertTiebaViewer(context, uid, p.forumName);
-          return withTiebaBusinessPage(
-            context,
-            async (page, go) => {
+          return withTiebaBusinessPage(context, action, true);
+        };
+        if (threadId) {
+          return read(async (page, go) => {
               await go(tiebaThreadUrl(threadId));
               const current = await settledRepost(page);
               const receipt = fresh(current)
@@ -797,49 +862,41 @@ export function tiebaTopicPublisher(
                   p.images,
                 )
               );
-            },
-            true,
-          );
+          });
         }
         // A retained tab can show the publication before it is listed on the forum.
-        const forumUrl = tiebaForumUrl(p.forumName);
-        const page = await lookupEnvironmentPage(
-          context,
-          repostKey(account),
-          forumUrl,
-        );
-        if (!page || !officialBrowserPage(page, ["tieba.baidu.com"]))
-          return null;
-        const current = tiebaThreadIdFromUrl(page.url())
-          ? await settledRepost(page)
-          : await snapshot(page);
-        if (current.challenge || current.login) return null;
-        if (tiebaThreadIdFromUrl(current.url)) {
-          if (!fresh(current)) return null;
-          let receipt: TiebaTopicReceipt | null;
-          try {
-            receipt = topicReceipt(current, uid, p, p.images);
-          } catch {
-            // The retained tab may now display another forum or a restricted thread.
-            return null;
+        if (page && officialBrowserPage(page, ["tieba.baidu.com"])) {
+          let current = await snapshot(page);
+          const shownThread = tiebaThreadIdFromUrl(current.url);
+          if (!current.challenge && !current.login && shownThread) {
+            const captured = captureTiebaModernPage(page).thread();
+            if (captured) current = { ...current, ...captured };
+            else if (!current.forum && await canNavigateRepostPage(page)) {
+              current = await withTiebaPageReader(page, async (page, go) => {
+                await go(tiebaThreadUrl(shownThread));
+                return settledRepost(page);
+              });
+            }
+            let receipt: TiebaTopicReceipt | null = null;
+            try {
+              if (fresh(current)) receipt = topicReceipt(current, uid, p, p.images);
+            } catch {
+              // The tab can have moved to a different forum after submitting.
+            }
+            if (receipt) {
+              await assertTiebaEditorViewer(page, uid, p.forumName);
+              return receipt;
+            }
+          } else if (!current.challenge && !current.login && current.topicReview) {
+            assertTopicForum(current, uid, p);
+            await assertTiebaEditorViewer(page, uid, p.forumName);
+            return {
+              ...topicUnknown(p, "官网显示发布内容审核中。", p.images),
+              status: "pending_review" as const,
+            };
           }
-          if (receipt) await assertTiebaEditorViewer(page, uid, p.forumName);
-          return receipt;
-        } else if (current.topicReview) {
-          assertTopicForum(current, uid, p);
-          await assertTiebaEditorViewer(page, uid, p.forumName);
-          return {
-            ...topicUnknown(p, "官网显示发布内容审核中。", p.images),
-            status: "pending_review" as const,
-          };
         }
-        return null;
-      });
-      if (fromTab) return fromTab;
-      return profile(account, async (context) => {
-        await assertTiebaViewer(context, uid, p.forumName);
-        return withTiebaBusinessPage(
-          context,
+        return read(
           (page, go) =>
             readReceipt(
               page,
@@ -851,7 +908,6 @@ export function tiebaTopicPublisher(
               at,
               true,
             ),
-          true,
         );
       });
     },

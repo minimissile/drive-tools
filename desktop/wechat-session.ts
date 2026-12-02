@@ -42,6 +42,22 @@ import {
 
 type Context = WechatReaderContext;
 type Identity = NonNullable<ReturnType<typeof readWechatIdentity>>;
+const draftPage = "https://mp.weixin.qq.com/cgi-bin/appmsg";
+
+function editorDraftId(raw: string) {
+  const url = URL.parse(raw);
+  const id = url?.searchParams.get("appmsgid");
+  return url?.origin === "https://mp.weixin.qq.com" &&
+    url.pathname === "/cgi-bin/appmsg" &&
+    id &&
+    /^\d{1,30}$/.test(id)
+    ? id
+    : undefined;
+}
+
+function draftEditorUrl(draftId: string, token: string) {
+  return `${draftPage}?t=media/appmsg_edit&action=edit&type=77&appmsgid=${draftId}&token=${token}&lang=zh_CN`;
+}
 
 export function createWechatSession(
   context: (account: WebsiteAccount) => NativeWechatContext,
@@ -103,7 +119,6 @@ export function createWechatBrowserSession(
       );
     return result.value;
   };
-  const reader = (ctx: Context, show = false) => ctx.reader(show);
   const waitForRead = async (
     win: WechatReader,
     fn: Function,
@@ -154,7 +169,7 @@ export function createWechatBrowserSession(
     ensureObserved(ctx);
     if (pending.has(ctx)) return pending.get(ctx)!;
     const task = (async () => {
-      const win = await reader(ctx),
+      const win = await ctx.reader(),
         timeout = setTimeout(() => {
           if (!win.isDestroyed()) void win.destroy();
         }, 35000);
@@ -251,63 +266,72 @@ export function createWechatBrowserSession(
     for (const pair of result.images)
       await samePixels(pair.expected, pair.actual);
   };
+  const showDraft = async (
+    ctx: Context,
+    win: WechatReader,
+    identity: Identity,
+    draftId?: string,
+    refresh = false,
+  ) => {
+    if (refresh || !draftId || editorDraftId(win.getURL()) !== draftId) {
+      const url = draftId
+        ? draftEditorUrl(draftId, identity.token)
+        : `${draftPage}?t=media/appmsg_list&type=77&action=list_card&begin=0&count=10&token=${identity.token}&lang=zh_CN`;
+      try {
+        await win.loadURL(url);
+      } catch (error) {
+        if (!isAbortedNavigation(error)) throw error;
+      }
+      if (draftId && editorDraftId(win.getURL()) !== draftId)
+        throw new AppError(
+          "WECHAT_EDITOR_PAGE",
+          "微信未打开对应草稿的编辑页。",
+        );
+    }
+    await win.show(draftId);
+    ctx.window = win;
+  };
   const port: WechatPort = {
     readArticle,
     async open(account, raw) {
+      const draftId = raw ? editorDraftId(raw) : undefined;
+      if (raw && !draftId)
+        throw new AppError(
+          "WECHAT_DRAFT_URL",
+          "微信草稿地址无效，请先打开微信草稿箱核对。",
+        );
       const ctx = context(account);
+      const existing = ctx.window;
       const win =
-        ctx.window && !ctx.window.isDestroyed()
-          ? ctx.window
-          : await reader(ctx, true);
-      ctx.window = win;
-      const identity = await identify(win, ctx);
+        existing &&
+        !existing.isDestroyed() &&
+        editorDraftId(existing.getURL()) === draftId
+          ? existing
+          : await ctx.reader(true, draftId);
+      const currentDraft = draftId && editorDraftId(win.getURL()) === draftId;
+      let identity = currentDraft
+        ? await evaluate<Identity | null>(win, readWechatIdentity).catch(
+            () => null,
+          )
+        : await identify(win, ctx);
+      if (!identity) {
+        const check = await ctx.reader();
+        try {
+          identity = await identify(check, ctx);
+        } finally {
+          if (!check.isDestroyed()) await check.destroy();
+        }
+      }
       if (identity.uid !== account.uid)
         throw new AppError(
           "WECHAT_ACCOUNT_MISMATCH",
           "当前登录的公众号与所选账号不一致，请重新登录原账号。",
         );
-      const target = new URL("https://mp.weixin.qq.com/cgi-bin/appmsg");
-      target.search = new URLSearchParams({
-        t: "media/appmsg_list",
-        type: "77",
-        action: "list_card",
-        begin: "0",
-        count: "10",
-        token: identity.token,
-        lang: "zh_CN",
-      }).toString();
-      if (raw) {
-        const supplied = new URL(raw),
-          draftId = supplied.searchParams.get("appmsgid");
-        if (
-          supplied.origin !== "https://mp.weixin.qq.com" ||
-          supplied.pathname !== "/cgi-bin/appmsg" ||
-          !draftId ||
-          !/^\d{1,30}$/.test(draftId)
-        )
-          throw new AppError(
-            "WECHAT_DRAFT_URL",
-            "微信草稿地址无效，请先打开微信草稿箱核对。",
-          );
-        target.search = new URLSearchParams({
-          t: "media/appmsg_edit",
-          action: "edit",
-          type: "77",
-          appmsgid: draftId,
-          token: identity.token,
-          lang: "zh_CN",
-        }).toString();
-      }
-      try {
-        await win.loadURL(target.href);
-      } catch (error) {
-        if (!isAbortedNavigation(error)) throw error;
-      }
-      await win.show();
+      await showDraft(ctx, win, identity, draftId);
     },
     async verifyDraft(account, proof) {
       const ctx = context(account),
-        win = await reader(ctx);
+        win = await ctx.reader();
       const timeout = setTimeout(() => {
         if (!win.isDestroyed()) void win.destroy();
       }, 180000);
@@ -320,9 +344,7 @@ export function createWechatBrowserSession(
           );
         if (!/^\d{1,30}$/.test(proof.draftId))
           throw new AppError("WECHAT_DRAFT_ID", "微信草稿编号无效。");
-        await win.loadURL(
-          `https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit&action=edit&type=77&appmsgid=${proof.draftId}&token=${identity.token}&lang=zh_CN`,
-        );
+        await win.loadURL(draftEditorUrl(proof.draftId, identity.token));
         // This is a read-only receipt check. Content is bound to the saved
         // draft ID; article-count protection belongs only before an update.
         await verifySavedContent(win, proof);
@@ -334,7 +356,8 @@ export function createWechatBrowserSession(
     },
     async saveDraft(account, payload, beforeSubmit, onReceipt) {
       const ctx = context(account),
-        win = await reader(ctx);
+        win = await ctx.reader();
+      let handedOff = false;
       const timeout = setTimeout(() => {
         if (!win.isDestroyed()) void win.destroy();
       }, 5 * 60000);
@@ -348,9 +371,7 @@ export function createWechatBrowserSession(
         if (payload.draftId) {
           if (!/^\d{1,30}$/.test(payload.draftId))
             throw new AppError("WECHAT_DRAFT_ID", "微信草稿编号无效。");
-          await win.loadURL(
-            `https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit&action=edit&type=77&appmsgid=${payload.draftId}&token=${identity.token}&lang=zh_CN`,
-          );
+          await win.loadURL(draftEditorUrl(payload.draftId, identity.token));
           await waitForRead(win, assertWechatSingleDraft);
         }
         const uploaded = new Map<string, { url: string; id?: string }>();
@@ -498,11 +519,18 @@ export function createWechatBrowserSession(
           sourceUrl: payload.sourceUrl || "",
         };
         await onReceipt?.(proof);
-        return receipt;
+        try {
+          // Refresh an updated editor after the write so it shows the saved revision.
+          await showDraft(ctx, win, identity, receipt.draftId, true);
+          handedOff = true;
+        } catch {
+          return { ...receipt, draftEditorOpened: false };
+        }
+        return { ...receipt, draftEditorOpened: true };
       } finally {
         clearTimeout(timeout);
         await ctx.flush().catch(() => {});
-        if (!win.isDestroyed()) await win.destroy();
+        if (!handedOff && !win.isDestroyed()) await win.destroy().catch(() => {});
       }
     },
   };

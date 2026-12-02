@@ -78,6 +78,14 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
   const item = overview.data?.platforms.find(
     (item) => item.platform.id === platformId,
   );
+  const channels = listedDistributionPlatforms
+    .map((platform) => {
+      const summary = overview.data?.platforms.find(
+        (item) => item.platform.id === platform.id,
+      );
+      return { platform, summary, status: channelStatus(platform, summary) };
+    })
+    .sort((a, b) => Number(!!a.status?.unavailable) - Number(!!b.status?.unavailable));
   const unavailable = distributionPlatform(platformId).availability === "unavailable";
   const manual = item?.platform.submission === "manual";
   const detailTabs: [View, string][] = [["records", "分发记录"], ["rules", "投稿须知"]];
@@ -89,11 +97,7 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
       <aside className="distribution-platforms" aria-label="分发平台">
         <h2 className="distribution-rail-heading">分发平台</h2>
         <nav aria-label="选择分发平台" tabIndex={0}>
-          {listedDistributionPlatforms.map((platform) => {
-            const summary = overview.data?.platforms.find(
-              (item) => item.platform.id === platform.id,
-            );
-            const status = channelStatus(platform, summary);
+          {channels.map(({ platform, summary, status }) => {
             const count = summary
               ? `${summary.delivered.toLocaleString()} / ${summary.total.toLocaleString()}`
               : overview.error ? "进度读取失败" : "正在读取…";
@@ -120,12 +124,12 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
                 </span>
                 {summary ? (
                   <span className="distribution-platform-progress">
+                    <span className="distribution-platform-counts" title={progressLabel}>{count}</span>
                     <progress
                       max={Math.max(1, summary.total)}
                       value={summary.delivered}
                       aria-hidden="true"
                     />
-                    <span className="distribution-platform-counts" title={progressLabel}>{count}</span>
                   </span>
                 ) : (
                   <span className="distribution-platform-counts">{count}</span>

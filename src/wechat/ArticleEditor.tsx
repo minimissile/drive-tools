@@ -402,11 +402,24 @@ export function ArticleEditor({
           accountId,
           confirmed: true,
         });
-        if (alive.current && next.article.stage === "synced")
+        if (alive.current && next.article.stage === "synced") {
           setDeliveryOpen(false);
+          if (next.draftEditorOpened === false)
+            notify(
+              "微信草稿已保存，编辑页暂未打开。请点击「查看微信草稿」。",
+              "warning",
+            );
+          else
+            notify(
+              next.draftEditorOpened
+                ? "已保存并打开微信草稿。"
+                : "已保存到微信草稿箱。",
+              "success",
+            );
+        }
         return next;
       },
-      "已保存到微信草稿箱，请到微信后台预览后发文。",
+      undefined,
       deliveryOpen ? "delivery" : "editor",
     );
   const generateTitles = async () => {
@@ -476,7 +489,7 @@ export function ArticleEditor({
         onChanged();
         onSelect(next.article.id);
         notify(
-          `已创建第 ${next.article.edition?.number ?? 2} 稿，可继续改写、换图或保存为新微信草稿。`,
+          `已创建第 ${next.article.edition?.number ?? 2} 稿，可继续改写、换图或保存到微信并查看。`,
           "success",
         );
       }
@@ -625,8 +638,8 @@ export function ArticleEditor({
                   : synced
                     ? "查看微信草稿"
                     : target
-                      ? "更新本次微信草稿"
-                      : "保存为新微信草稿"}
+                      ? "更新并查看草稿"
+                      : "保存并查看草稿"}
           </Button>
         </div>
       </div>
@@ -1086,8 +1099,8 @@ export function ArticleEditor({
                   {pending === "发送到微信草稿箱"
                     ? "正在保存到微信…"
                     : target
-                      ? "更新本次微信草稿"
-                      : "保存为新微信草稿"}
+                      ? "更新并查看草稿"
+                      : "保存并查看草稿"}
                 </Button>
               ) : null}
               {accountId && target ? (
@@ -1115,7 +1128,7 @@ export function ArticleEditor({
           }
         >
           <p className="wechat-delivery-caption muted">
-            保存后，可在微信后台预览和发文。
+            保存后会打开微信草稿编辑页，可在微信后台预览和发文。
           </p>
           <QueryError
             error={accounts.error}

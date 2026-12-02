@@ -177,11 +177,14 @@ export function createBrowserPlatformPorts(
                     beforeSubmit,
                     onReceipt,
                   )
-                : profile(webRef(account), (context) =>
-                    (native.wechatBrowserSession ?? missing())(
-                      context,
-                      account,
-                    ).port.saveDraft(account, payload, beforeSubmit, onReceipt),
+                : profile(
+                    webRef(account),
+                    (context) =>
+                      (native.wechatBrowserSession ?? missing())(
+                        context,
+                        account,
+                      ).port.saveDraft(account, payload, beforeSubmit, onReceipt),
+                    true,
                   ),
             verifyDraft: (account, proof) =>
               !isBit(webRef(account))

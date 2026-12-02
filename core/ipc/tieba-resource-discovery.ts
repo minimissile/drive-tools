@@ -11,6 +11,7 @@ import {
   tiebaFilterAuditPageSchema,
   tiebaRecycledPageSchema,
   tiebaOldResourceDeleteSchema,
+  tiebaTrafficPostDeleteSchema,
   tiebaResourceSeedsSchema,
 } from "../../shared/tieba-resource-discovery";
 import type { TiebaResourceDiscovery } from "../tieba-resource-discovery/service";
@@ -71,6 +72,8 @@ export function createTiebaResourceDiscoveryHandlers({
     },
     "tieba.discovery.deleteOldResource": (input) =>
       tiebaResourceDiscovery.deleteOldResource(tiebaOldResourceDeleteSchema.parse(input).id),
+    "tieba.discovery.deleteTrafficPost": (input) =>
+      tiebaResourceDiscovery.deleteTrafficPost(tiebaTrafficPostDeleteSchema.parse(input).id),
     "tieba.discovery.seeds": (input) =>
       tiebaResourceDiscovery.saveSeeds(
         tiebaResourceSeedsSchema.parse(input).seeds,

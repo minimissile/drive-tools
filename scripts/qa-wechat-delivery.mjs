@@ -98,6 +98,7 @@ export async function run({ page, windowId }) {
         detail.article.message =
           "微信已返回草稿编号 900001，但保存后核对未通过，请核对微信草稿箱。";
       } else {
+        detail.draftEditorOpened = mode !== "editor-failure";
         detail.article.stage = "synced";
         detail.article.remote = {
           accountId: args.accountId,
@@ -141,12 +142,18 @@ export async function run({ page, windowId }) {
     name: "送到微信草稿箱",
     exact: true,
   });
+  const openSetup = async (label) => {
+    const button = editor.getByRole("button", { name: label, exact: true });
+    await button.waitFor();
+    assert(await button.isEnabled());
+    await button.press("Enter");
+    await setup.waitFor();
+  };
   const submit = async (label) => {
     const previous = calls.filter(
       (call) => call.method === "wechat.send",
     ).length;
-    await editor.getByRole("button", { name: label, exact: true }).click();
-    await setup.waitFor();
+    await openSetup(label);
     assert.equal(
       calls.filter((call) => call.method === "wechat.send").length,
       previous,
@@ -156,7 +163,7 @@ export async function run({ page, windowId }) {
   };
   try {
     await editor
-      .getByRole("button", { name: "保存为新微信草稿", exact: true })
+      .getByRole("button", { name: "保存并查看草稿", exact: true })
       .waitFor({ timeout: 10000 });
   } catch (cause) {
     await page.screenshot({ path: join(out, "initial-failure.png") });
@@ -180,7 +187,7 @@ export async function run({ page, windowId }) {
   assert(Math.abs(labels[0] - labels[1]) < 1, "字段标签对齐");
   await page.screenshot({ path: join(out, "metadata.png") });
   await author.fill("编辑部");
-  await submit("保存为新微信草稿");
+  await submit("保存并查看草稿");
   const pending = setup.getByRole("button", {
     name: "正在保存到微信…",
     exact: true,
@@ -204,6 +211,10 @@ export async function run({ page, windowId }) {
     ["wechat.save", "wechat.send"],
   );
   assert.equal(calls[0].args.author, "编辑部");
+  await page
+    .locator('.toast[data-tone="success"]')
+    .filter({ hasText: "已保存并打开微信草稿" })
+    .waitFor();
   assert.equal(
     await editor
       .getByText("正在后台确认微信保存结果", { exact: false })
@@ -274,8 +285,9 @@ export async function run({ page, windowId }) {
     await page.getByRole("checkbox", { name: /有权使用/ }).count(),
     0,
   );
+  mode = "editor-failure";
   await digest.fill("了解测试的适用范围，按需查看结果。");
-  await submit("更新本次微信草稿");
+  await submit("更新并查看草稿");
   for (let i = 0; !release && i < 30; i++) await page.waitForTimeout(50);
   assert(release);
   release();
@@ -285,9 +297,13 @@ export async function run({ page, windowId }) {
     .waitFor();
   assert.equal(calls.filter((x) => x.method === "wechat.send").length, 2);
   assert.equal(await page.getByRole("dialog").count(), 0);
+  await page
+    .locator('.toast[data-tone="warning"]')
+    .filter({ hasText: "微信草稿已保存，编辑页暂未打开" })
+    .waitFor();
   mode = "failure";
   await digest.fill("查看内容前，请先了解适用条件。");
-  await submit("更新本次微信草稿");
+  await submit("更新并查看草稿");
   for (let i = 0; !release && i < 30; i++) await page.waitForTimeout(50);
   assert(release);
   release();
@@ -299,7 +315,7 @@ export async function run({ page, windowId }) {
   assert.equal(await setup.count(), 1, "发送失败保留设置和重试入口");
   mode = "uncertain";
   await setup
-    .getByRole("button", { name: "更新本次微信草稿", exact: true })
+    .getByRole("button", { name: "更新并查看草稿", exact: true })
     .click();
   for (let i = 0; !release && i < 30; i++) await page.waitForTimeout(50);
   assert(release);
@@ -379,9 +395,7 @@ export async function run({ page, windowId }) {
   detail.article.coverUrl = "";
   detail.article.revision++;
   await page.reload();
-  await editor
-    .getByRole("button", { name: "保存为新微信草稿", exact: true })
-    .click();
+  await openSetup("保存并查看草稿");
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "添加封面", exact: true })
@@ -403,13 +417,11 @@ export async function run({ page, windowId }) {
   ];
   mode = "success";
   await page.reload();
-  await editor
-    .getByRole("button", { name: "保存为新微信草稿", exact: true })
-    .click();
+  await openSetup("保存并查看草稿");
   await setup.getByRole("combobox", { name: "目标公众号" }).click();
   await page.getByRole("option", { name: /易搜网盘/ }).click();
   await setup
-    .getByRole("button", { name: "保存为新微信草稿", exact: true })
+    .getByRole("button", { name: "保存并查看草稿", exact: true })
     .click();
   for (let i = 0; !release && i < 30; i++) await page.waitForTimeout(50);
   assert(release, "缓存登录状态不阻止显式发送，由后端重新核验");
@@ -423,13 +435,11 @@ export async function run({ page, windowId }) {
   detail.article.stage = "editing";
   detail.article.revision++;
   await page.reload();
-  await editor
-    .getByRole("button", { name: "保存为新微信草稿", exact: true })
-    .click();
+  await openSetup("保存并查看草稿");
   await setup.getByRole("combobox", { name: "目标公众号" }).click();
   await page.getByRole("option", { name: "另一个公众号", exact: true }).click();
   await setup
-    .getByRole("button", { name: "保存为新微信草稿", exact: true })
+    .getByRole("button", { name: "保存并查看草稿", exact: true })
     .click();
   for (let i = 0; !release && i < 30; i++) await page.waitForTimeout(50);
   assert(release);
@@ -447,6 +457,7 @@ export async function run({ page, windowId }) {
       "首次发送集中选择后一次提交",
       "先保存本地修改",
       "成功回执直接完成且不显示后台确认提示",
+      "自动打开失败时仍显示已保存和查看入口",
       "发送中防重复",
       "查看微信草稿直接打开无弹窗",
       "打开中loading与防重复",

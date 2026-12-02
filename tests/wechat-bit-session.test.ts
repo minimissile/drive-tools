@@ -1,7 +1,7 @@
 import { before, after, test } from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -76,12 +76,17 @@ after(async () => {
 async function fixture() {
   const context = await browser.newContext({ serviceWorkers: "block" });
   const workspace = await mkdtemp(join(root, "workspace-"));
-  const calls: { path: string; method: string; fields?: URLSearchParams }[] =
-    [];
+  const calls: {
+    path: string;
+    method: string;
+    page: Page;
+    fields?: URLSearchParams;
+  }[] = [];
   const tiebaReferers: (string | undefined)[] = [];
   let uid = account.uid,
     multi = false,
     badReceipt = false,
+    editorUnavailable = false,
     loggedIn = true;
   await context.route("**/*", async (route) => {
     const request = route.request(),
@@ -97,7 +102,12 @@ async function fixture() {
       request.method() === "POST" && url.pathname === "/cgi-bin/operate_appmsg"
         ? new URLSearchParams(request.postData() ?? "")
         : undefined;
-    calls.push({ path: url.pathname, method: request.method(), fields });
+    calls.push({
+      path: url.pathname,
+      method: request.method(),
+      page: request.frame().page(),
+      fields,
+    });
     if (url.pathname === "/" && loggedIn)
       return route.fulfill({
         status: 302,
@@ -124,6 +134,8 @@ async function fixture() {
               },
         ),
       });
+    if (editorUnavailable && url.pathname === "/cgi-bin/appmsg")
+      return route.fulfill({ status: 503, body: "编辑页暂时不可用" });
     const html = `<!doctype html><meta charset="utf-8"><script>${loggedIn ? `window.wx={data:{user_name:${JSON.stringify(uid)},nick_name:'离线公众号',token:'123456'}};` : ""}window.appmsgData={app_id:'100001',multi_item:${JSON.stringify(multi ? [{}, {}] : [{}])}};</script><p>公众号离线页面</p>`;
     await route.fulfill({ contentType: "text/html", body: html });
   });
@@ -141,18 +153,19 @@ async function fixture() {
     coverUrl: imageUrl,
     sourceUrl: "https://pan.baidu.com/s/example",
   };
-  const session = create(
+  const sessionFor = create(
     () => workspace,
     async () => {
       throw Error("Article reader not used");
     },
-  )(context, account);
+  );
   return {
     context,
     calls,
     tiebaReferers,
     payload,
-    session,
+    session: sessionFor(context, account),
+    newSession: () => sessionFor(context, account),
     setUid(value: string) {
       uid = value;
     },
@@ -161,6 +174,9 @@ async function fixture() {
     },
     setBad() {
       badReceipt = true;
+    },
+    setEditorUnavailable() {
+      editorUnavailable = true;
     },
     setLoggedOut() {
       loggedIn = false;
@@ -195,13 +211,13 @@ test("比特公众号在所选环境读取贴吧配图并将其作为微信素�
     const html = f.calls.find(({ fields }) => fields)?.fields?.get("content0");
     assert.match(html ?? "", /mmbiz\.qpic\.cn/);
     assert.doesNotMatch(html ?? "", /tiebapic\.baidu\.com/);
-    assert.equal(f.context.pages().length, 0);
+    assert.equal(f.context.pages().length, 1);
   } finally {
     await f.close();
   }
 });
 
-test("比特公众号读取原始ID，图片上传与草稿新建/更新在同一上下文，临时页关闭且无额外回读", async () => {
+test("比特公众号保存并查看复用发稿页，更新后保留已打开的页面", async () => {
   const f = await fixture();
   try {
     const unrelated = await f.context.newPage();
@@ -221,16 +237,25 @@ test("比特公众号读取原始ID，图片上传与草稿新建/更新在同�
       },
     );
     assert.equal(saved.draftId, "100001");
+    assert.equal(saved.draftEditorOpened, true);
     assert.equal(saved.url.includes("token="), false);
     assert.equal(
       f.calls.filter((c) => c.path === "/cgi-bin/filetransfer").length,
       1,
     );
-    assert.equal(f.calls.filter((c) => c.path === "/cgi-bin/appmsg").length, 0);
+    const submissions = () => f.calls.filter((c) => c.fields);
+    const savedPage = submissions()[0].page;
+    const editorRequests = () => f.calls.filter((c) => c.path === "/cgi-bin/appmsg");
+    assert.deepEqual(editorRequests().map((c) => c.page), [savedPage]);
+    assert.deepEqual(f.context.pages(), [unrelated, savedPage]);
+    assert.equal(new URL(savedPage.url()).searchParams.get("appmsgid"), "100001");
+    await f.newSession().port.open(account, saved.url);
+    assert.deepEqual(f.context.pages(), [unrelated, savedPage]);
+    assert.equal(editorRequests().length, 1, "再次查看直接聚焦现有编辑页");
     const posted = f.calls.find((c) => c.fields)?.fields!;
     assert.equal(posted.get("sourceurl0"), f.payload.sourceUrl);
     assert.match(posted.get("content0")!, /mmbiz.qpic.cn/);
-    await f.session.port.saveDraft(
+    const updated = await f.session.port.saveDraft(
       account,
       { ...f.payload, draftId: saved.draftId },
       async () => {
@@ -244,11 +269,35 @@ test("比特公众号读取原始ID，图片上传与草稿新建/更新在同�
     );
     assert.equal(before, 2);
     assert.equal(receipts, 1);
-    assert.deepEqual(f.context.pages(), [unrelated]);
-    await f.session.port.open(account, saved.url);
-    const editor = f.context.pages().find((p) => p !== unrelated)!;
-    assert.equal(new URL(editor.url()).searchParams.get("appmsgid"), "100001");
-    assert.equal(unrelated.isClosed(), false);
+    assert.equal(updated.draftEditorOpened, true);
+    const updatedPage = submissions()[1].page;
+    assert.deepEqual(f.context.pages(), [unrelated, savedPage, updatedPage]);
+    assert.equal(new URL(updatedPage.url()).searchParams.get("appmsgid"), "100001");
+  } finally {
+    await f.close();
+  }
+});
+
+test("保存成功后编辑页打开失败，保留成功回执且不会再次提交", async () => {
+  const f = await fixture();
+  try {
+    f.setEditorUnavailable();
+    let acknowledged = false;
+    const result = await f.session.port.saveDraft(
+      account,
+      f.payload,
+      async () => {},
+      async (proof) => {
+        assert.equal(f.calls.some((c) => c.path === "/cgi-bin/appmsg"), false);
+        assert.equal(proof.draftId, "100001");
+        acknowledged = true;
+      },
+    );
+    assert(acknowledged);
+    assert.equal(result.draftId, "100001");
+    assert.equal(result.draftEditorOpened, false);
+    assert.equal(f.calls.filter((c) => c.fields).length, 1);
+    assert.equal(f.context.pages().length, 0);
   } finally {
     await f.close();
   }

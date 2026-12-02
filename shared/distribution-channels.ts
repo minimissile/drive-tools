@@ -17,6 +17,7 @@ type Channel = Pick<
   Partial<
     Pick<
       DistributionPlatform,
+      | "availability"
       | "loginUrl"
       | "checkedAt"
       | "login"
@@ -333,6 +334,7 @@ export const newDistributionPlatforms = [
   channel({
     id: "sopanya",
     name: "搜盘鸭",
+    availability: "unavailable",
     submitUrl: "https://sopanya.com/login.html?next=submit-resource",
     loginUrl: "https://sopanya.com/login.html?next=submit-resource",
     login: "required",

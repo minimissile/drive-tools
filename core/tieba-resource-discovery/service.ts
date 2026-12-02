@@ -402,6 +402,7 @@ export class TiebaResourceDiscovery {
       oldTraffic: oldTrafficSummary(this.db, rules),
       oldResourceReady: true,
       oldResourceAdmission: true,
+      trafficDeleteSupported: true,
       oldResourcePending: rules.oldResourceCheckEnabled ? pendingOldResourceCount(this.db) : 0,
       historyProgress: this.historyProgress,
       filterAudit: this.filterAudit.summary(),
@@ -492,6 +493,7 @@ export class TiebaResourceDiscovery {
   }> {
     if (this.closed || this.active || this.refreshActive)
       throw new AppError("TIEBA_DISCOVERY_BUSY", "请等当前巡查或刷新结束后再试。");
+    this.assertTrafficPostNotDeleted(id);
     const controller = new AbortController();
     this.refreshActive = controller;
     this.changed();
@@ -504,6 +506,7 @@ export class TiebaResourceDiscovery {
       const read = this.read.thread ?? readTiebaDiscoveryThread;
       const { views, publishedAt, uid, ...metadata } = await read(id, send);
       signal.throwIfAborted();
+      this.assertTrafficPostNotDeleted(id);
       const at = this.now();
       if (views === null || !metadata.forum || !publishedAt ||
           !(Date.parse(publishedAt) <= at))
@@ -602,8 +605,7 @@ export class TiebaResourceDiscovery {
   private async importOldTraffic(reading: OldTrafficReading, send: typeof fetch, signal: AbortSignal) {
     const { id } = reading.post;
     const oldStatus = (rules: TiebaDiscoveryRules) => {
-      if (this.db.get("SELECT 1 FROM tieba_discovery_old_resource_deleted WHERE thread_id = ?", id))
-        throw new AppError("TIEBA_DISCOVERY_DELETED", "这篇老帖已被手动删除，已保留排除记录。");
+      this.assertTrafficPostNotDeleted(id);
       return !!this.db.get(
         `SELECT 1 FROM tieba_discovery_old_traffic t
          LEFT JOIN tieba_discovery_old_resource r USING (thread_id)
@@ -1123,15 +1125,33 @@ export class TiebaResourceDiscovery {
       db.prepare("UPDATE tieba_discovery_old_resource_queue SET next_check_at = ? WHERE thread_id = ?").run(retryAt, id);
   }
 
-  deleteOldResource(id: string) {
+  private assertTrafficPostNotDeleted(id: string) {
+    if (this.db.get("SELECT 1 FROM tieba_discovery_old_resource_deleted WHERE thread_id = ?", id))
+      throw new AppError("TIEBA_DISCOVERY_DELETED", "这篇帖子已从流量帖列表删除，不再收录。");
+  }
+
+  private excludeTrafficPost(id: string, kind: "oldTraffic" | "traffic") {
     this.db.transaction(() => {
-      if (!this.db.get("SELECT 1 FROM tieba_discovery_old_traffic WHERE thread_id = ?", id)) return;
       const db = this.db.db;
       db.prepare("INSERT OR IGNORE INTO tieba_discovery_old_resource_deleted (thread_id) VALUES (?)").run(id);
       db.prepare("DELETE FROM tieba_discovery_old_resource_queue WHERE thread_id = ?").run(id);
       db.prepare("DELETE FROM tieba_discovery_old_traffic WHERE thread_id = ?").run(id);
+      if (kind === "traffic")
+        db.prepare("DELETE FROM tieba_discovery_traffic WHERE thread_id = ?").run(id);
     });
     this.changed();
+  }
+
+  deleteOldResource(id: string) {
+    if (this.db.get("SELECT 1 FROM tieba_discovery_old_traffic WHERE thread_id = ?", id))
+      this.excludeTrafficPost(id, "oldTraffic");
+  }
+
+  deleteTrafficPost(id: string) {
+    const kind = this.trafficRefreshKind(id);
+    if (!kind)
+      throw new AppError("TIEBA_DISCOVERY_POST_NOT_FOUND", "这条帖子已移出流量帖，请刷新列表。");
+    this.excludeTrafficPost(id, kind);
   }
 
   saveRules(rules: TiebaDiscoveryRules) {

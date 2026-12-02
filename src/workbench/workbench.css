@@ -51,6 +51,9 @@
 .workbench-group--compact {
   grid-column: span 2;
 }
+.workbench-group--full {
+  grid-column: 1 / -1;
+}
 .workbench-group-heading {
   display: flex;
   flex-wrap: wrap;

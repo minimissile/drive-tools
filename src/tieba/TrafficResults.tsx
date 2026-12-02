@@ -17,6 +17,7 @@ import { useIpcQuery } from "../api/useIpcQuery";
 import { useAppActions } from "../state";
 import { useFeedbackActions } from "../state/feedback";
 import { Button, Empty, LoadingState, Notice } from "../ui/primitives";
+import { Dialog } from "../ui/Dialog";
 import { QueryError } from "../ui/QueryError";
 import { Select } from "../ui/Select";
 import { DiscoveryPageRefresh } from "./DiscoveryPageRefresh";
@@ -57,6 +58,7 @@ export function TrafficResults({
   result,
   resourceReady,
   resourceAdmission,
+  trafficDeleteSupported,
   resourcePending,
   threshold,
   enabled,
@@ -72,6 +74,7 @@ export function TrafficResults({
   result: TiebaDiscoverySnapshot["oldTraffic"];
   resourceReady: boolean;
   resourceAdmission: boolean;
+  trafficDeleteSupported: boolean;
   resourcePending?: number;
   threshold: number;
   enabled: boolean;
@@ -92,6 +95,7 @@ export function TrafficResults({
   const [sort, setSort] = useState<TiebaTrafficSort>("archivedAt");
   const [direction, setDirection] = useState<TiebaTrafficSortDirection>("desc");
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Pick<TiebaTrafficPost, "id" | "title"> | null>(null);
   const [marking, setMarking] = useState<string | null>(null);
   const oldOnly = view === "screened" || view === "qualified";
   const ready = result?.total !== undefined && progress !== undefined;
@@ -124,10 +128,13 @@ export function TrafficResults({
     if (deleting) return;
     setDeleting(id);
     try {
-      await ipc("tieba.discovery.deleteOldResource", { id });
+      if (trafficDeleteSupported)
+        await ipc("tieba.discovery.deleteTrafficPost", { id, confirmed: true });
+      else await ipc("tieba.discovery.deleteOldResource", { id });
+      setDeleteTarget(null);
       reload();
       refreshSnapshot();
-      notify("已删除老帖", "success");
+      notify("已从流量帖列表删除", "success");
     } catch (error) {
       notify(
         error instanceof Error ? error.message : "删除失败，请重试",
@@ -371,15 +378,17 @@ export function TrafficResults({
                     <td className="tieba-traffic-action">
                       <div className="tieba-traffic-row-actions">
                         <Button id={`tieba-repost-${post.id}`} size="compact" onClick={() => onRepost(post)}>转帖</Button>
-                        {resourceAdmission && post.kind === "old" ? <Button
+                        <Button
                           quiet
                           size="compact"
-                          disabled={loading || deleting !== null || marking === post.id}
-                          aria-label={`删除老帖 ${post.title}`}
-                          onClick={() => void deletePost(post.id)}
+                          disabled={loading || deleting !== null || marking === post.id ||
+                            (!trafficDeleteSupported && !(resourceAdmission && post.kind === "old"))}
+                          title={!trafficDeleteSupported && post.kind === "high" ? "应用后端更新后可删除此帖" : undefined}
+                          aria-label={`删除流量帖 ${post.title}`}
+                          onClick={() => setDeleteTarget(post)}
                         >
                           {deleting === post.id ? "删除中…" : "删除"}
-                        </Button> : null}
+                        </Button>
                       </div>
                     </td>
                   </tr>
@@ -409,6 +418,27 @@ export function TrafficResults({
               ? `两次读数相隔至少 ${oldTrafficObservationDays} 天后，按实际间隔计算日均新增。关闭应用期间的间隔也计入。`
               : `发帖满 ${oldTrafficMinimumAgeDays} 天的帖子需通过流量初筛${resourceCheckEnabled ? "和资源检查" : ""}。`}
         </Empty>
+      ) : null}
+      {deleteTarget ? (
+        <Dialog
+          title="删除流量帖"
+          busy={deleting !== null}
+          focus="container"
+          onClose={() => setDeleteTarget(null)}
+          footer={
+            <>
+              <Button disabled={deleting !== null} onClick={() => setDeleteTarget(null)}>
+                取消
+              </Button>
+              <Button primary disabled={deleting !== null} onClick={() => void deletePost(deleteTarget.id)}>
+                {deleting ? "删除中…" : "确认删除"}
+              </Button>
+            </>
+          }
+        >
+          <p><strong>{deleteTarget.title}</strong></p>
+          <p>删除的是盘序中的流量帖记录。之后扫描会跳过此帖，百度贴吧原帖仍保留。</p>
+        </Dialog>
       ) : null}
     </>
   );

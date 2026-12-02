@@ -220,10 +220,13 @@ test("暂停接入和已下架的渠道阻止分发操作，已有记录可读",
       "UPDATE distribution_tasks SET platform_id='repanso' WHERE platform_id='haisou'",
     );
     const { platforms } = f.app.distribution.overview();
-    assert.equal(platforms.find(({ platform }) => platform.id === "esoua")?.platform.availability, "unavailable");
+    for (const id of ["esoua", "sopanya"]) {
+      assert.equal(platforms.find(({ platform }) => platform.id === id)?.platform.availability, "unavailable");
+    }
     assert.ok(!platforms.some(({ platform }) => ["panku8", "repanso"].includes(platform.id)));
     for (const [platformId, reason] of [
       ["esoua", /暂不可用/],
+      ["sopanya", /暂不可用/],
       ["panku8", /已下架/],
       ["repanso", /已下架/],
     ] as const) {
@@ -239,6 +242,9 @@ test("暂停接入和已下架的渠道阻止分发操作，已有记录可读",
     const history = f.app.distribution.list({ platformId: "repanso", status: "all", query: "", page: 1 });
     assert.equal(history.total, 1);
     assert.equal(history.items[0]?.title, "历史渠道记录");
+    f.app.db.run("UPDATE distribution_tasks SET platform_id='sopanya' WHERE platform_id='repanso'");
+    const sopanyaHistory = f.app.distribution.list({ platformId: "sopanya", status: "all", query: "", page: 1 });
+    assert.equal(sopanyaHistory.items[0]?.title, "历史渠道记录");
   } finally {
     await f.cleanup();
   }

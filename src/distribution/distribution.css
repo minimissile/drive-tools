@@ -79,13 +79,10 @@
 }
 .distribution-platform-progress {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(12ch, max-content);
-  align-items: center;
-  gap: var(--space-2);
-  font-size: 12px;
+  gap: var(--space-1);
 }
 .distribution-platform-progress .distribution-platform-counts {
-  text-align: right;
+  justify-self: end;
 }
 .distribution-platform-counts,
 .distribution-library-summary {
@@ -162,14 +159,10 @@
   padding-block: var(--space-2);
   border-block: 1px solid var(--line);
 }
-.distribution-progress-summary {
-  display: grid;
-  flex: 1 1 200px;
-  min-width: 0;
-  gap: var(--space-1);
-}
 .distribution-progress-caption {
   display: flex;
+  flex: 1 1 200px;
+  min-width: 0;
   justify-content: space-between;
   gap: var(--space-3);
   align-items: baseline;
@@ -192,6 +185,9 @@
   border-radius: var(--control-radius);
   overflow: hidden;
   background: var(--line);
+}
+.distribution-overview > .distribution-progress {
+  flex: 0 0 100%;
 }
 .distribution-progress::-webkit-progress-bar,
 .distribution-platforms progress::-webkit-progress-bar {

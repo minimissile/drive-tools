@@ -188,6 +188,7 @@ export interface WechatArticle extends WechatText {
 }
 export interface WechatDetail {
   article: WechatArticle;
+  draftEditorOpened?: boolean;
   resourceTransferSupport?: true;
   templateSupport?: true;
   unifiedCoverSupport?: true;
@@ -270,7 +271,7 @@ export interface WechatPort {
     payload: WechatDraftPayload,
     beforeSubmit: () => Promise<void>,
     onReceipt?: (proof: WechatDraftVerification) => Promise<void>,
-  ): Promise<WechatDraftReceipt>;
+  ): Promise<WechatDraftReceipt & { draftEditorOpened?: boolean }>;
   verifyDraft?(
     account: WebsiteAccount,
     proof: WechatDraftVerification,

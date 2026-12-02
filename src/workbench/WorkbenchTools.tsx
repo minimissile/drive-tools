@@ -22,7 +22,7 @@ interface ToolGroup {
   title: string;
   platform?: string;
   entries: readonly WorkbenchEntry[];
-  layout?: "compact";
+  layout?: "compact" | "full";
   columns?: 2;
   shortcut?: { label: string } & ({ page: Page } | { bindings: true });
 }
@@ -30,11 +30,19 @@ interface ToolGroup {
 const groups: readonly ToolGroup[] = [
   { title: "资源发现与采集", entries: discoveryEntries },
   { title: "资源与网盘操作", entries: resourceOperations, columns: 2 },
-  { title: "通用内容操作", entries: contentOperations, columns: 2 },
+  { title: "通用内容操作", entries: contentOperations, columns: 2, layout: "full" },
+  {
+    title: "百度贴吧",
+    platform: "tieba",
+    entries: tiebaOperations,
+    layout: "compact",
+    shortcut: { label: "管理贴吧账号", page: "website-accounts" },
+  },
   {
     title: "百度知道答题",
     platform: "baidu-zhidao",
     entries: operationEntries,
+    layout: "compact",
     shortcut: { label: "管理知道账号", page: "zhidao-accounts" },
   },
   {
@@ -77,13 +85,6 @@ const groups: readonly ToolGroup[] = [
     platform: "zhihu",
     entries: zhihuOperations,
     layout: "compact",
-  },
-  {
-    title: "百度贴吧",
-    platform: "tieba",
-    entries: tiebaOperations,
-    layout: "compact",
-    shortcut: { label: "管理贴吧账号", page: "website-accounts" },
   },
   {
     title: "什么值得买",

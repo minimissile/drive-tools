@@ -218,6 +218,9 @@ export type TiebaTrafficPost = (
 export const tiebaOldResourceDeleteSchema = z.object({
   id: z.string().regex(/^[1-9]\d{0,18}$/),
 });
+export const tiebaTrafficPostDeleteSchema = tiebaOldResourceDeleteSchema.extend({
+  confirmed: z.literal(true),
+});
 export const tiebaTrafficResourceMarkSchema = tiebaOldResourceDeleteSchema.extend({ recorded: z.boolean() });
 
 export interface TiebaHistoryProgress {
@@ -318,6 +321,7 @@ export interface TiebaDiscoverySnapshot {
   oldTraffic?: { tracked: number; total: number };
   oldResourceReady?: boolean;
   oldResourceAdmission?: boolean;
+  trafficDeleteSupported?: boolean;
   oldResourcePending?: number;
   historyProgress?: TiebaHistoryProgress;
   filterAudit?: TiebaDiscoveryFilterAuditSummary | null;
@@ -388,6 +392,10 @@ export interface TiebaResourceDiscoveryContract {
   };
   "tieba.discovery.deleteOldResource": {
     args: z.input<typeof tiebaOldResourceDeleteSchema>;
+    value: void;
+  };
+  "tieba.discovery.deleteTrafficPost": {
+    args: z.input<typeof tiebaTrafficPostDeleteSchema>;
     value: void;
   };
   "tieba.discovery.scan": { args: undefined; value: TiebaDiscoverySnapshot };

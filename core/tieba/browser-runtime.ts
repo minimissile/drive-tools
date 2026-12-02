@@ -4,7 +4,7 @@ import {
 } from "../browser-page-lifecycle";
 import { captureTiebaModernPage } from "./modern-page";
 import { tiebaPageError } from "./page-errors";
-import type { BrowserContext, Page, Locator } from "playwright-core";
+import type { BrowserContext, Page, Locator, Route } from "playwright-core";
 import type { WebsiteAccount } from "../../shared/website-accounts";
 import { AppError } from "../errors";
 import { officialBrowserPage } from "../browser-pages";
@@ -62,6 +62,19 @@ export async function assertTiebaEditorViewer(
     );
   }
   if (viewer?.openUidOnly) {
+    const capture = captureTiebaModernPage(page);
+    const document = page.url();
+    const current = await capture.readCurrentViewer();
+    if (current) {
+      const repeated = await page.evaluate<TiebaPageViewer | null>(tiebaPageIdentityScript());
+      if (page.url() !== document || !repeated?.openUidOnly || repeated.uid !== viewer.uid)
+        throw new AppError(
+          "TIEBA_IDENTITY_UNVERIFIED",
+          "贴吧编辑页的登录身份已变化，请在原浏览器检查后重试。",
+        );
+      assertExpectedViewer(current.uid, expectedUid);
+      return;
+    }
     const checked = await verifyBitTieba(page.context(), forumName);
     if (checked.tiebaOpenUid !== viewer.uid)
       throw new AppError(
@@ -103,10 +116,21 @@ export async function withTiebaBusinessPage<T>(
   ).catch((error) => {
     throw tiebaPageError(error);
   });
+  try {
+    return await withTiebaPageReader(page, action);
+  } finally {
+    await releaseTemporaryPage(page);
+  }
+}
+
+/** Read on a task-owned tab whose caller has already checked for a draft. */
+export async function withTiebaPageReader<T>(
+  page: Page,
+  action: (page: Page, go: (url: string) => Promise<void>) => Promise<T>,
+) {
   captureTiebaModernPage(page);
   let blocked = false;
-  try {
-    await page.route("**/*", async (route) => {
+  const guardNavigation = async (route: Route) => {
       const request = route.request();
       if (
         request.isNavigationRequest() &&
@@ -125,7 +149,9 @@ export async function withTiebaBusinessPage<T>(
         }
       }
       await route.fallback();
-    });
+  };
+  try {
+    await page.route("**/*", guardNavigation);
     const go = async (url: string) => {
       try {
         const target = new URL(url);
@@ -187,7 +213,7 @@ export async function withTiebaBusinessPage<T>(
   } catch (error) {
     throw tiebaPageError(error);
   } finally {
-    await releaseTemporaryPage(page);
+    await page.unroute("**/*", guardNavigation).catch(() => {});
   }
 }
 

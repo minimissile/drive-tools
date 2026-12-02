@@ -167,6 +167,7 @@ function tiebaModernPost(
   };
 }
 type ModernThread = NonNullable<ReturnType<typeof tiebaModernThread>>;
+type ViewerRead = { path: string; body: number[] | null; contentType: string | null };
 const captures = new WeakMap<
   Page,
   {
@@ -175,6 +176,8 @@ const captures = new WeakMap<
     wait(): Promise<ModernForum | null>;
     thread(): ModernThread | null;
     waitThread(): Promise<ModernThread | null>;
+    observedNavigation(): boolean;
+    readCurrentViewer(): Promise<ReturnType<typeof tiebaModernViewer>>;
   }
 >();
 export function captureTiebaModernPage(page: Page) {
@@ -184,6 +187,7 @@ export function captureTiebaModernPage(page: Page) {
     current: ModernForum | null = null;
   let viewer: ReturnType<typeof tiebaModernViewer> = null;
   let thread: ModernThread | null = null;
+  let viewerRead: ViewerRead | null = null;
   const requests = new WeakMap<Request, number>();
   let resolve: ((v: ModernForum | null) => void) | undefined;
   let resolveThread: ((v: ModernThread | null) => void) | undefined;
@@ -193,6 +197,7 @@ export function captureTiebaModernPage(page: Page) {
       current = null;
       viewer = null;
       thread = null;
+      viewerRead = null;
       resolveThread?.(null);
       resolve?.(null);
       resolve = undefined;
@@ -200,8 +205,9 @@ export function captureTiebaModernPage(page: Page) {
     requests.set(request, epoch);
   });
   page.on("response", async (response) => {
+    const request = response.request();
     const url = new URL(response.url()),
-      generation = requests.get(response.request());
+      generation = requests.get(request);
     if (
       url.origin !== "https://tieba.baidu.com" ||
       !["/c/f/frs/page_pc", "/c/f/pb/page_pc"].includes(url.pathname) ||
@@ -211,6 +217,19 @@ export function captureTiebaModernPage(page: Page) {
     try {
       const data = await response.json();
       if (generation !== epoch) return;
+      if (
+        request.frame() === page.mainFrame() && request.method() === "POST" &&
+        request.redirectedFrom() === null && tiebaModernViewer(data)
+      ) {
+        const body = request.postDataBuffer();
+        if (!body || body.byteLength <= 32000) {
+          viewerRead = {
+            path: url.pathname + url.search,
+            body: body && [...body],
+            contentType: request.headers()["content-type"] ?? null,
+          };
+        }
+      }
       if (url.pathname === "/c/f/pb/page_pc") {
         if (response.request().frame() !== page.mainFrame()) return;
         const parsed = tiebaModernThread(data);
@@ -234,6 +253,32 @@ export function captureTiebaModernPage(page: Page) {
     read: () => current,
     viewer: () => viewer,
     thread: () => thread,
+    observedNavigation: () => epoch > 0,
+    readCurrentViewer: async (): Promise<ReturnType<typeof tiebaModernViewer>> => {
+      if (!viewerRead && epoch > 0) {
+        if (tiebaThreadIdFromUrl(page.url())) await capture.waitThread();
+        else await capture.wait();
+      }
+      const read = viewerRead;
+      if (!read) return null;
+      const currentEpoch = epoch;
+      // Replay only the official document's own read request, with this tab's
+      // current session. Cached viewer data cannot establish the current UID.
+      const data = await page.evaluate(async ({ path, body, contentType }) => {
+        if (location.origin !== "https://tieba.baidu.com") return null;
+        const response = await fetch(path, {
+          method: "POST",
+          credentials: "same-origin",
+          redirect: "error",
+          cache: "no-store",
+          body: body ? Uint8Array.from(body) : null,
+          headers: contentType ? { "Content-Type": contentType } : {},
+          signal: AbortSignal.timeout(10000),
+        });
+        return response.ok ? response.json() : null;
+      }, read).catch(() => null);
+      return currentEpoch === epoch ? tiebaModernViewer(data) : null;
+    },
     waitThread: () =>
       thread
         ? Promise.resolve(thread)

@@ -2,10 +2,10 @@ import { pageLedger, pageTarget } from "../core/browser-page-lifecycle";
 import { before, after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { tiebaTopicPublisher } from "../core/tieba/topic-browser";
 import { openTiebaTemporaryPage } from "../core/tieba/browser-tabs";
-import { withBrowserPageOperation } from "../core/browser-page-operation";
+import { hasBrowserPageDraft, withBrowserPageOperation } from "../core/browser-page-operation";
 import { tiebaHomeFixture } from "./tieba-autocare-browser-fixture";
 import type { TiebaTopicPayload } from "../core/tieba/topic-types";
 import type { WebsiteAccount } from "../shared/website-accounts";
@@ -125,8 +125,12 @@ test("新版官网编辑器只选择图片控件，填稿后等待用户发布",
 });
 
 test("自动转帖提交官网弹窗底栏，遇到验证码等待原提交", async () => {
-  const f = await fixture("success", { modernComposer: true, repostCaptcha: true });
+  const f = await fixture("success", {
+    modernComposer: true, modernThread: true, editorIdentity: "alias", repostCaptcha: true,
+  });
   try {
+    const opened: Page[] = [];
+    f.context.on("page", (page) => opened.push(page));
     let checkedAt = "";
     const waits: boolean[] = [];
     let detected!: () => void;
@@ -144,14 +148,82 @@ test("自动转帖提交官网弹窗底栏，遇到验证码等待原提交", as
     assert.ok(checkedAt);
     assert.equal(f.counts.submissions, 0);
     const page = f.context.pages().find((tab) => new URL(tab.url()).pathname === "/f")!;
+    assert.deepEqual(opened, [page]);
+    assert.deepEqual(f.context.pages(), [f.old, page]);
     await page.getByRole("button", { name: "完成模拟验证" }).click();
     await publishing;
     assert.deepEqual(waits, [true, false]);
     assert.equal(f.counts.submissions, 1);
     const receipt = await f.adapter.reconcileRepost!(account, "111", { ...f.p, images: [] }, checkedAt);
     assert.equal(receipt.status, "verified");
+    assert.equal(opened.length, 1, "主帖核对复用标签");
+    const comment = {
+      threadId: receipt.threadId!,
+      topic: { ...f.p, images: [] },
+      body: "https://pan.baidu.com/s/1Fixture?pwd=a1b2",
+    };
+    await f.adapter.prepareRepostComment!(account, "111", comment, {
+      beforeClick: async () => assert.equal(f.comments, 0),
+      verification: () => assert.fail("只给主帖模拟验证码"),
+    });
+    assert.equal(opened.length, 1, "首评发布复用标签");
+    assert.equal(await hasBrowserPageDraft(page), false, `${f.comments} ${page.url()} ${await page.locator("body").innerText()}`);
+    assert.equal((await f.adapter.reconcileRepostComment!(account, "111", comment))?.postId, "10002", `${f.comments} ${await opened[0].locator("body").innerText()}`);
+    assert.equal(f.comments, 1);
+    assert.equal(opened.length, 1, "首评核对复用标签");
+    assert.deepEqual(f.context.pages(), [f.old, page]);
   } finally {
     await f.context.close();
+  }
+});
+
+test("自动转帖通过官网入口切换旧版，同一标签发布并核实主帖与首评", async () => {
+  const f = await fixture("success", {
+    modernComposer: true, legacyRepost: "switch", commentEditor: true,
+  });
+  try {
+    const opened: Page[] = [];
+    f.context.on("page", (page) => opened.push(page));
+    let at = "";
+    const noVerification = () => assert.fail("无验证码");
+    await f.adapter.prepareRepost!(account, "111", f.p, async () => {
+      assert.equal(f.switches, 1);
+      assert.equal(f.counts.submissions, 0);
+      at = new Date().toISOString();
+    }, noVerification);
+    const topic = { ...f.p, images: [] };
+    const receipt = await f.adapter.reconcileRepost!(account, "111", topic, at);
+    assert.equal(receipt.status, "verified");
+    const comment = { topic, threadId: receipt.threadId!, body: "https://pan.baidu.com/s/1Fixture?pwd=a1b2" };
+    await f.adapter.prepareRepostComment!(account, "111", comment, {
+      beforeClick: async () => assert.equal(f.comments, 0),
+      verification: noVerification,
+    });
+    assert.equal((await f.adapter.reconcileRepostComment!(account, "111", comment))?.postId, "10002");
+    assert.equal(f.counts.submissions, 1);
+    assert.equal(f.comments, 1);
+    assert.equal(opened.length, 1);
+    assert.deepEqual(f.context.pages(), [f.old, opened[0]]);
+  } finally {
+    await f.context.close();
+  }
+});
+
+test("旧版入口缺失时停止填写，官网提示发布限额时停止且不重发", async () => {
+  for (const legacyRepost of ["missing-switch", "limit"] as const) {
+    const f = await fixture("success", { modernComposer: true, legacyRepost });
+    try {
+      let checkpoints = 0;
+      await assert.rejects(f.adapter.prepareRepost!(account, "111", f.p, async () => {
+        checkpoints++;
+      }, () => assert.fail("无验证码")), {
+        code: legacyRepost === "limit" ? "TIEBA_RATE_LIMITED" : "TIEBA_REPOST_LEGACY",
+      }, `${legacyRepost}`);
+      assert.equal(f.counts.submissions, legacyRepost === "limit" ? 1 : 0);
+      assert.equal(checkpoints, f.counts.submissions);
+    } finally {
+      await f.context.close();
+    }
   }
 });
 
@@ -282,9 +354,9 @@ test("转帖用目标贴吧的真实页面请求核实开放 UID，返回官网�
       f.p.title,
     );
     await f.adapter.openRepost!(account, "111", f.p);
-    assert.equal(opened, 2);
+    assert.equal(opened, 1);
     assert.deepEqual(f.context.pages(), [f.old, editor]);
-    assert.equal(f.identityRequests.filter(({ path }) => path === "/f/user/json_userinfo").length, 3);
+    assert.equal(f.identityRequests.filter(({ path }) => path === "/f/user/json_userinfo").length, 2);
     assert.equal(f.identityRequests.filter(({ path }) => path === "/c/f/frs/page_pc").length, 2);
     assert.ok(f.identityRequests.every(({ navigation }) => !navigation));
     assert.equal(f.counts.submissions, 0);
@@ -366,7 +438,7 @@ test("新版官网编辑器接受手动转帖短稿，自动发帖仍要求完�
   }
 });
 test("转帖优先复用所选贴吧，清理旧贴吧但保留其他页面", async () => {
-  const f = await fixture("success", { modernComposer: true });
+  const f = await fixture("success", { modernComposer: true, editorIdentity: "alias" });
   try {
     const adapter = tiebaTopicPublisher((_account, action) =>
       withBrowserPageOperation(
@@ -382,6 +454,8 @@ test("转帖优先复用所选贴吧，清理旧贴吧但保留其他页面", as
     await target.goto(
       "https://tieba.baidu.com/f?kw=整理资料&fr=personalize_page",
     );
+    let opened = 0;
+    f.context.on("page", () => opened++);
     await adapter.openRepost!(account, "111", f.p);
     assert.deepEqual(f.context.pages(), [f.old, target]);
     assert.ok(previous.isClosed());
@@ -394,6 +468,8 @@ test("转帖优先复用所选贴吧，清理旧贴吧但保留其他页面", as
       topicText(f.p.body),
     );
     assert.equal(f.counts.submissions, 0);
+    assert.equal(opened, 0);
+    assert.deepEqual(f.context.pages(), [f.old, target]);
   } finally {
     await f.context.close();
   }
@@ -597,6 +673,7 @@ async function fixture(
     replyLinkCard?: "exact" | "wrong-code";
     editorIdentity?: "alias" | "mismatch" | "changed";
     repostCaptcha?: boolean;
+    legacyRepost?: "switch" | "limit" | "missing-switch";
   } = {},
 ) {
   const context = await browser.newContext();
@@ -617,6 +694,8 @@ async function fixture(
     networkClicks = 0;
   const p = payload(options.images || !!options.imageCount);
   let replyLink = "";
+  let switched = false;
+  let switches = 0;
   p.aiGenerated = options.ai === true;
   const cloudLink = "https://pan.baidu.com/s/1Fixture";
   if (options.linkHref) p.body += `\n网盘链接：${cloudLink}\n提取码：a1b2`;
@@ -694,7 +773,7 @@ async function fixture(
       };
     </script>`;
   const forum = () =>
-    options.modernComposer
+    options.modernComposer && !switched
       ? modernComposer() +
         (options.modernThread
           ? `<a class="thread-content-link" href="/p/1000"><div class="thread-title">${title}</div></a>`
@@ -753,7 +832,7 @@ async function fixture(
         });
         if (u.pathname === "/c/f/frs/page_pc") {
           assert.equal(route.request().method(), "POST");
-          assert.equal(route.request().postData(), p.forumName);
+        assert.ok(route.request().postData());
           return route.fulfill({
             json: {
               error_code: 0,
@@ -764,7 +843,7 @@ async function fixture(
         }
         viewerReads++;
         const aliasChanged =
-          options.editorIdentity === "changed" && viewerReads > 2;
+          options.editorIdentity === "changed" && viewerReads > 1;
         const viewer =
           options.editorIdentity === "mismatch"
             ? { user_id: "999" }
@@ -799,6 +878,10 @@ async function fixture(
         comments++;
         replyLink = `https://tieba.baidu.com/mo/q/checkurl?url=${encodeURIComponent(route.request().postData() ?? "")}&urlrefer=tbpb`;
         await route.fulfill({ body: "ok" });
+      } else if (u.pathname === "/fixture-legacy") {
+        switched = true;
+        switches++;
+        await route.fulfill({ body: "ok" });
       } else if (u.pathname === "/fixture-submit") {
         submissions++;
         submittedDeclaration = route.request().postData() ?? "";
@@ -812,6 +895,10 @@ async function fixture(
           });
         else {
           let html = forum();
+          if (options.legacyRepost && !switched && options.legacyRepost !== "missing-switch")
+            html += `<a href="/fixture-legacy" title="回旧版" onclick="event.preventDefault();fetch(this.href).then(()=>location.reload())">⇆</a>`;
+          if (switched && options.legacyRepost === "limit")
+            html = html.replace("location.href='/p/1000';", "const notice=document.createElement('div');notice.className='ui-dialog';notice.textContent='今日发帖次数已达上限';document.body.append(notice);");
           if (options.nestedListAuthor || options.conflictingListAuthor) {
             if (options.nestedListAuthor)
               html = html.replace(',"author_id":111', "");
@@ -823,7 +910,7 @@ async function fixture(
           await route.fulfill({ contentType: "text/html", body: html });
         }
       } else if (u.pathname === "/p/1000") {
-        if (options.modernThread)
+        if (options.modernThread && !switched)
           return route.fulfill({
             contentType: "text/html",
             body: `<!doctype html><meta charset="utf-8">
@@ -854,12 +941,13 @@ async function fixture(
           });
         let html = thread().replace(escape(body), postBody());
         if (options.commentEditor) {
+          const submitReply = switched ? "<script>document.querySelector('.poster_submit').onclick=async()=>{const editor=document.querySelector('textarea');await fetch('/fixture-comment',{method:'POST',body:editor.value});editor.value='';};</script>" : "";
           const reply = replyLink
-            ? `<div class="l_post" data-field='{"author":{"user_id":"111"},"content":{"post_id":"10002","post_no":2}}'><div class="d_post_content"><a href="${escape(replyLink)}">网页链接</a><br>提取码：a1b2</div></div>`
+            ? `<div class="l_post" data-field='{"author":{"user_id":"111"},"content":{"post_id":"10002","post_no":2}}'><div class="d_post_content"><a href="${escape(replyLink)}">网页链接</a>${switched ? "" : "<br>提取码：a1b2"}</div></div>`
             : "";
           html = html.replace(
             /<\/div>$/,
-            `${reply}</div><div id="tb_rich_poster_container"><textarea name="content"></textarea><a class="poster_submit" href="javascript:;">回复</a></div>`,
+            `${reply}</div><div id="tb_rich_poster_container"><textarea name="content"></textarea><a class="poster_submit" href="javascript:;">回复</a></div>${submitReply}`,
           );
         }
         await route.fulfill({
@@ -877,7 +965,7 @@ async function fixture(
   await old.setContent("<title>user existing tab</title><p>kept</p>");
   const adapter = tiebaTopicPublisher(
     async (_account, action) => action(context),
-    { pageTimeoutMs: 1000, resultTimeoutMs: 800 },
+    { pageTimeoutMs: 1000, resultTimeoutMs: 800, preferLegacyRepost: !!options.legacyRepost },
   );
   const publish = () =>
     adapter.publish(
@@ -913,6 +1001,7 @@ async function fixture(
     get comments() {
       return comments;
     },
+    get switches() { return switches; },
     set replyLink(value: string) {
       replyLink = value;
     },

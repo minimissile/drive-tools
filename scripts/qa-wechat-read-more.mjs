@@ -149,9 +149,13 @@ export async function run({ page, windowId }) {
     await page.getByRole("option", { name, exact: true }).click();
   };
   const open = async () => {
-    await editor
-      .getByRole("button", { name: "保存为新微信草稿", exact: true })
-      .click();
+    const button = editor.getByRole("button", {
+      name: "保存并查看草稿",
+      exact: true,
+    });
+    await button.waitFor();
+    assert(await button.isEnabled());
+    await button.press("Enter");
     await setup.waitFor();
   };
   const close = async () => {
@@ -159,7 +163,7 @@ export async function run({ page, windowId }) {
     await setup.waitFor({ state: "hidden" });
   };
   await editor
-    .getByRole("button", { name: "保存为新微信草稿", exact: true })
+    .getByRole("button", { name: "保存并查看草稿", exact: true })
     .waitFor();
   assert.equal(
     await editor
@@ -238,7 +242,7 @@ export async function run({ page, windowId }) {
     .waitFor();
   assert(
     await setup
-      .getByRole("button", { name: "保存为新微信草稿", exact: true })
+      .getByRole("button", { name: "保存并查看草稿", exact: true })
       .isDisabled(),
   );
   assert.equal(sends.length, 0);
@@ -265,7 +269,7 @@ export async function run({ page, windowId }) {
   await choose(resource, "七宗罪测试配套资料");
   await choose(account, "另一个公众号");
   await setup
-    .getByRole("button", { name: "保存为新微信草稿", exact: true })
+    .getByRole("button", { name: "保存并查看草稿", exact: true })
     .click();
   const pending = setup.getByRole("button", {
     name: "正在保存到微信…",
@@ -297,7 +301,7 @@ export async function run({ page, windowId }) {
   assert.equal(await setup.count(), 0);
   await body.fill(originalBody + "\n\n补充阅读说明。");
   await editor
-    .getByRole("button", { name: "更新本次微信草稿", exact: true })
+    .getByRole("button", { name: "更新并查看草稿", exact: true })
     .click();
   await setup.waitFor();
   assert(await account.isDisabled(), "已送稿固定原公众号");

@@ -49,7 +49,7 @@ export function PlatformProgress({
     item.run.state === "blocked" ||
     (item.readiness && needsPreparation);
   const message = unavailable
-    ? "当前已暂停爱搜投稿。可查看分发记录和提交历史。"
+    ? `当前已暂停${platform.name}投稿。可查看分发记录和提交历史。`
     : manual && !running && item.pending > 0
     ? `准备本批后，在官网点击「${manualSubmitLabel}」，盘序会自动保存回执。`
     : waiting
@@ -118,20 +118,12 @@ export function PlatformProgress({
         </div>}
       </div>
       <div className="distribution-overview">
-        <div className="distribution-progress-summary">
-          <div className="distribution-progress-caption">
-            <strong>
-              已提交 {item.delivered.toLocaleString()} /{" "}
-              {item.total.toLocaleString()} 条
-            </strong>
-            <span>{percent}%</span>
-          </div>
-          <progress
-            className="distribution-progress"
-            max={Math.max(1, item.total)}
-            value={item.delivered}
-            aria-label={`${item.platform.name}分发提交进度`}
-          />
+        <div className="distribution-progress-caption">
+          <strong>
+            已提交 {item.delivered.toLocaleString()} /{" "}
+            {item.total.toLocaleString()} 条
+          </strong>
+          <span>{percent}%</span>
         </div>
         <dl className="distribution-counts">
           <div>
@@ -151,6 +143,12 @@ export function PlatformProgress({
             <dd>{(item.failed + item.blocked + item.uncertain).toLocaleString()}</dd>
           </div>
         </dl>
+        <progress
+          className="distribution-progress"
+          max={Math.max(1, item.total)}
+          value={item.delivered}
+          aria-label={`${item.platform.name}分发提交进度`}
+        />
       </div>
       {needsAttention || waiting ? (
         <Notice danger={badge?.kind === "danger"} warning>

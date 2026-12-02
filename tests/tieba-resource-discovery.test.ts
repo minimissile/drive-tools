@@ -24,6 +24,7 @@ import {
 import { TiebaFilterAudit } from "../core/tieba-resource-discovery/filter-audit";
 import { scanForumResourcePage } from "../core/tieba-resource-discovery/forum-scan";
 import { recordRecycledPosts } from "../core/tieba-resource-discovery/recycled";
+import { saveTrafficPosts } from "../core/tieba-resource-discovery/archive";
 import { fixture } from "./helpers";
 
 const discoveryExpansionInterval = 5 * 60_000;
@@ -602,10 +603,17 @@ test("流量帖合并分页，去重后刷新两类记录且不会重新显示�
       ["111", "112"]);
     assert.equal(discovery.trafficPosts(1, "all", "all", "dailyAddedViews", "asc").items[0].id, "112");
     assert.equal(discovery.trafficPosts(1, "qualified", "linked", "views").items[0].id, "112");
-    discovery.deleteOldResource("112");
+    discovery.deleteTrafficPost("112");
     assert.equal(discovery.trafficPosts(1, "all", "all").total, 11);
     assert.equal(db.get<{ count: number }>("SELECT count(*) count FROM tieba_discovery_traffic")?.count, 12);
     assert.deepEqual(await discovery.refresh({ kind: "trafficPosts", ids: ["112"] }), { updated: 0, failed: 1 });
+    discovery.deleteTrafficPost("111");
+    assert.equal(discovery.trafficPosts(1, "all", "all").total, 10);
+    assert.throws(() => discovery.deleteTrafficPost("111"), { code: "TIEBA_DISCOVERY_POST_NOT_FOUND" });
+    await assert.rejects(discovery.importPost("111"), { code: "TIEBA_DISCOVERY_DELETED" });
+    saveTrafficPosts(db, new Map([["111", reading("111")]]), defaultTiebaDiscoveryRules);
+    assert.equal(db.get("SELECT 1 FROM tieba_discovery_traffic WHERE thread_id = ?", "111"), undefined);
+    assert.equal(discovery.trafficPosts(1, "all", "all").total, 10);
   } finally {
     discovery.dispose();
     db.close();

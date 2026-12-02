@@ -4,7 +4,18 @@ import type {
   DistributionRunState,
 } from "../../shared/distribution";
 
-type ChannelStatus = { label: string; kind: "normal" | "good" | "warning" | "danger" };
+type ChannelStatus = {
+  label: string;
+  kind: "normal" | "good" | "warning" | "danger";
+  unavailable?: true;
+};
+
+const unavailableStatus: ChannelStatus = {
+  label: "暂不可用",
+  kind: "danger",
+  unavailable: true,
+};
+const rulesRequiredStatus: ChannelStatus = { label: "待核实规则", kind: "warning" };
 
 const runStatus: Partial<Record<DistributionRunState, ChannelStatus>> = {
   scanning: { label: "准备中", kind: "normal" },
@@ -19,8 +30,8 @@ export function channelStatus(
   platform: DistributionPlatform,
   item?: DistributionPlatformSummary,
 ): ChannelStatus | undefined {
-  if (platform.availability === "unavailable" || platform.format === "unverified")
-    return { label: "暂不可用", kind: "danger" };
+  if (platform.availability === "unavailable") return unavailableStatus;
+  if (platform.format === "unverified") return rulesRequiredStatus;
   if (!item) return;
 
   const { state } = item.run;
@@ -38,8 +49,8 @@ export function channelStatus(
   const readiness = item.readiness?.status;
   if (readiness === "login_required") return { label: "需登录", kind: "warning" };
   if (readiness === "verification_required") return { label: "等待验证", kind: "warning" };
-  if (readiness === "unavailable" || readiness === "rules_required")
-    return { label: "暂不可用", kind: "danger" };
+  if (readiness === "unavailable") return { label: "投稿页待检查", kind: "warning" };
+  if (readiness === "rules_required") return rulesRequiredStatus;
   if (state === "blocked" || (readiness === "ready" && !item.pending &&
     (item.failed || item.blocked || item.uncertain))) {
     return readiness === "ready" && item.pending > 0 && item.uncertain > 0

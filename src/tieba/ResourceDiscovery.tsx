@@ -665,6 +665,7 @@ function DiscoveryResults({
             result={state.oldTraffic}
             resourceReady={state.oldResourceReady === true}
             resourceAdmission={state.oldResourceAdmission === true}
+            trafficDeleteSupported={state.trafficDeleteSupported === true}
             resourcePending={state.oldResourcePending}
             progress={state.historyProgress}
             threshold={state.rules?.oldTrafficMinViews ?? defaultOldTrafficThreshold}

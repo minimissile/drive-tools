@@ -2266,6 +2266,7 @@ export class WechatArticles {
       );
     this.active.add(id);
     let receiptAccepted = false;
+    let draftEditorOpened: boolean | undefined;
     try {
       await this.d.accounts.use(
         accountId,
@@ -2356,6 +2357,7 @@ export class WechatArticles {
             receipt,
           );
           receiptAccepted = true;
+          draftEditorOpened = receipt.draftEditorOpened;
         },
         "保存公众号微信草稿",
       );
@@ -2408,7 +2410,10 @@ export class WechatArticles {
     } finally {
       this.active.delete(id);
     }
-    return this.get(id);
+    const detail = this.get(id);
+    return draftEditorOpened === undefined
+      ? detail
+      : { ...detail, draftEditorOpened };
   }
   async recheck(id: string) {
     const article = this.load(id);

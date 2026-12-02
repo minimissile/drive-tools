@@ -165,11 +165,11 @@ export function saveTrafficPosts(
   if (!posts.size) return;
   const insert = db.db.prepare(`
     INSERT INTO tieba_discovery_traffic(thread_id, archived_at, views, reading)
-    SELECT ?, ?, ?, ? WHERE ${hasNoAdmittedOldPost("?", rules.oldResourceCheckEnabled)}
+    SELECT ?, ?, ?, ? WHERE ${visibleHighTraffic("?", rules.oldResourceCheckEnabled)}
     ON CONFLICT(thread_id) DO NOTHING
   `);
   for (const post of posts.values())
-    insert.run(post.id, post.checkedAt, post.views, JSON.stringify(post), post.id);
+    insert.run(post.id, post.checkedAt, post.views, JSON.stringify(post), post.id, post.id);
 }
 
 export function refreshTrafficPost(db: ArchiveDb, id: string, views: number | null, checkedAt: number, resource: TiebaDiscoveryTrafficPost["resource"]) {

@@ -1,6 +1,7 @@
 import { BrowserWindow, type Session } from "electron";
 import type { BrowserContext } from "playwright-core";
 import { findEnvironmentPage } from "../core/browser-pages";
+import { recordManagedPage } from "../core/browser-page-lifecycle";
 import { websiteNavigationAllowed } from "./website-session-policy";
 import { AppError } from "../core/errors";
 
@@ -10,11 +11,11 @@ export interface WechatReader {
   executeJavaScript(script: string): Promise<unknown>;
   isDestroyed(): boolean;
   destroy(): Promise<void>;
-  show(): Promise<void>;
+  show(draftId?: string): Promise<void>;
 }
 export interface WechatReaderContext {
   window?: WechatReader;
-  reader(show?: boolean): Promise<WechatReader>;
+  reader(show?: boolean, draftId?: string): Promise<WechatReader>;
   flush(): Promise<void>;
   observe(invalidate: () => void): void;
 }
@@ -74,7 +75,7 @@ export function nativeWechatContext(
         },
       });
       win.webContents.setWindowOpenHandler(({ url }) => {
-        if (show && websiteNavigationAllowed("wechat", url))
+        if (win.isVisible() && websiteNavigationAllowed("wechat", url))
           void win.loadURL(url).catch(() => {});
         return { action: "deny" };
       });
@@ -95,14 +96,18 @@ export function bitWechatContext(
   context: BrowserContext,
   accountId: string,
 ): WechatReaderContext {
+  const pageKey = (draftId?: string) =>
+    draftId
+      ? `panxu:wechat:${accountId}:${draftId}`
+      : `panxu:wechat:${accountId}`;
   return {
     flush: async () => {}, // Persistence belongs to the existing BitBrowser profile.
     observe: () => {}, // Every explicit verification and write reads the actual identity again.
-    async reader(show = false) {
+    async reader(show = false, draftId) {
       const page = show
         ? await findEnvironmentPage(
             context,
-            `panxu:wechat:${accountId}`,
+            pageKey(draftId),
             "https://mp.weixin.qq.com/",
           )
         : await context.newPage();
@@ -145,7 +150,11 @@ export function bitWechatContext(
         destroy: async () => {
           await page.close().catch(() => {});
         },
-        show: async () => {
+        show: async (selectedDraftId) => {
+          await recordManagedPage(context, page, {
+            key: pageKey(selectedDraftId ?? draftId),
+            role: "interactive",
+          });
           await page.unroute("**/*", guard);
           await page.bringToFront();
         },
