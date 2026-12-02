@@ -1,16 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Globe, Plus, Settings2 } from "lucide-react";
+import { Globe, Settings2 } from "lucide-react";
 import { useIpcQuery } from "../api/useIpcQuery";
 import { ipc } from "../api/client";
 import { useAppActions, useAppData, useAppNavigation } from "../state";
-import {
-  Button,
-  Empty,
-  LoadingState,
-  Notice,
-  Panel,
-  Status,
-} from "../ui/primitives";
+import { Button, LoadingState, Notice, Status } from "../ui/primitives";
 import { QueryError } from "../ui/QueryError";
 import { Dialog } from "../ui/Dialog";
 import type {
@@ -26,6 +19,7 @@ import "./browser-environments.css";
 import { EnvironmentEditor } from "./EnvironmentEditor";
 import { EnvironmentJobs } from "./EnvironmentJobs";
 import { prepareEnvironmentAccounts } from "./environment-navigation";
+import { useBitBrowserWindows } from "./useBitBrowserWindows";
 import { BitBrowserWindows } from "./BitBrowserWindows";
 import type { BitBrowserProfile } from "../../shared/bitbrowser";
 
@@ -33,7 +27,12 @@ export const environmentEngineLabel = (engine: BrowserEnvironment["engine"]) =>
   engine === "electron" ? "内置浏览器" : "比特浏览器";
 const platformName = (id: string) =>
   (isDocumentProvider(id) ? documentPlatformSpecs[id].name : undefined) ??
-  { "baidu-marketing": "百度营销", "baidu-zhidao": "百度知道", "drive-baidu": "百度网盘", "drive-quark": "夸克网盘" }[id] ??
+  {
+    "baidu-marketing": "百度营销",
+    "baidu-zhidao": "百度知道",
+    "drive-baidu": "百度网盘",
+    "drive-quark": "夸克网盘",
+  }[id] ??
   platformSpecs.find((p) => p.id === id)?.name ??
   id;
 
@@ -45,6 +44,16 @@ export default function BrowserEnvironments() {
   const { navigate } = useAppNavigation(),
     { notify } = useAppActions();
   const { data } = useAppData();
+  const windows = useBitBrowserWindows(data!.settings.bitUrl, query.data);
+  const profileIds = new Set(
+    windows.snapshot?.windows.map((profile) => profile.id),
+  );
+  const otherEnvironments = (query.data ?? []).filter(
+    (env) =>
+      env.engine !== "bitbrowser" ||
+      ((windows.snapshot || !data!.settings.bitUrl || windows.error) &&
+        !profileIds.has(env.profileId)),
+  );
   const editorTrigger = useRef<HTMLButtonElement | null>(null);
   const [importing, setImporting] = useState<
     (BitBrowserProfile & { connectorKey: string }) | undefined
@@ -55,6 +64,9 @@ export default function BrowserEnvironments() {
     [removing, setRemoving] = useState<BrowserEnvironmentView | null>(null),
     [pending, setPending] = useState(false),
     [error, setError] = useState("");
+  const [checking, setChecking] = useState("");
+  const [errorEnvironment, setErrorEnvironment] = useState("");
+  const actionLock = useRef(false);
   useEffect(() => {
     if (editing !== null || !editorTrigger.current) return;
     const trigger = editorTrigger.current;
@@ -66,9 +78,100 @@ export default function BrowserEnvironments() {
     });
     return () => cancelAnimationFrame(frame);
   }, [editing]);
+  const environmentActions = (
+    env: BrowserEnvironmentView,
+    includeAccounts = false,
+  ) => (
+    <div className="environment-management">
+      <div className="environment-actions">
+        <Button
+          quiet
+          size="compact"
+          disabled={env.busy || pending || !!query.error}
+          onClick={() => {
+            if (actionLock.current) return;
+            actionLock.current = true;
+            setChecking(env.id);
+            setErrorEnvironment(env.id);
+            setPending(true);
+            setError("");
+            void ipc("environments.checkNetwork", { id: env.id })
+              .then(() => {
+                query.reload();
+                notify("环境出口已核实。", "success");
+              })
+              .catch((cause) => setError(cause.message))
+              .finally(() => {
+                actionLock.current = false;
+                setChecking("");
+                setPending(false);
+              });
+          }}
+        >
+          {checking === env.id ? "正在检查网络…" : "检查网络"}
+        </Button>
+        <Button
+          quiet
+          size="compact"
+          disabled={env.busy || !!editing || pending || !!query.error}
+          onClick={(event) => {
+            editorTrigger.current = event.currentTarget;
+            setImporting(undefined);
+            setEditing(env);
+            setError("");
+          }}
+        >
+          <Settings2 size={14} />
+          编辑
+        </Button>
+        {includeAccounts ? (
+          <Button
+            quiet
+            size="compact"
+            onClick={() => {
+              prepareEnvironmentAccounts(data!.dataPath, env.id);
+              navigate("website-accounts");
+            }}
+          >
+            关联账号
+          </Button>
+        ) : null}
+        <Button
+          quiet
+          size="compact"
+          disabled={
+            env.busy || env.accounts.length > 0 || pending || !!query.error
+          }
+          title={
+            env.accounts.length
+              ? "请先解除关联账号，再移除环境配置。"
+              : undefined
+          }
+          onClick={() => {
+            setRemoving(env);
+            setError("");
+          }}
+        >
+          移除配置
+        </Button>
+      </div>
+      {error && !removing && errorEnvironment === env.id ? (
+        <Notice danger>{error}</Notice>
+      ) : null}
+    </div>
+  );
   return (
     <div className="website-accounts-workspace">
       <BitBrowserWindows
+        model={windows}
+        editing={editing !== null}
+        onCreate={(trigger) => {
+          editorTrigger.current = trigger;
+          setImporting(undefined);
+          setEditing("new");
+          setError("");
+        }}
+        environmentActions={environmentActions}
         environments={query.data}
         onChanged={query.reload}
         onImport={(profile, trigger) => {
@@ -77,29 +180,7 @@ export default function BrowserEnvironments() {
           setEditing("new");
           setError("");
         }}
-      />
-      <Panel
-        title="已登记环境"
-        extra={
-          <Button
-            primary
-            onClick={(event) => {
-              editorTrigger.current = event.currentTarget;
-              setImporting(undefined);
-              setEditing("new");
-              setError("");
-            }}
-            disabled={editing !== null}
-          >
-            <Plus size={16} />
-            新建环境
-          </Button>
-        }
       >
-        <p className="muted">
-          一组跨平台账号共用一个环境。不同环境分别保存登录状态、代理和浏览器配置。
-        </p>
-        {error && !removing ? <Notice danger>{error}</Notice> : null}
         <QueryError
           error={query.error}
           loading={query.loading}
@@ -108,105 +189,61 @@ export default function BrowserEnvironments() {
         {!query.data && !query.error ? (
           <LoadingState label="正在读取浏览器环境…" />
         ) : null}
-        {query.data?.length ? (
-          <div className="environment-list">
-            {query.data.map((env) => (
-              <article className="environment-row" key={env.id}>
-                <div className="environment-identity">
-                  <Globe size={21} aria-hidden="true" />
-                  <div>
-                    <strong>{env.name}</strong>
-                    <small>
-                      {environmentEngineLabel(env.engine)} ·{" "}
-                      {env.engine === "bitbrowser"
-                        ? "代理与指纹由比特配置管理"
-                        : env.proxy?.mode === "direct"
-                          ? "本机网络 · 原生设备特征"
-                          : `${env.proxy?.mode.toUpperCase()} 代理 · 原生设备特征`}
-                    </small>
-                    <small>
-                      {env.requireProxy ? "要求独立代理" : "允许本机网络"}
-                      {env.network?.revision === env.revision
-                        ? ` · 上次出口 ${env.network.ip}`
-                        : " · 出口待检查"}
-                    </small>
-                    <Status kind={env.busy ? "warning" : "normal"}>
-                      {env.busy ? "操作进行中" : "本地配置已登记"}
-                    </Status>
+        {otherEnvironments.length ? (
+          <section
+            className="environment-supplement"
+            aria-label="其他浏览器环境"
+          >
+            <h3>其他浏览器环境</h3>
+            <p className="muted">
+              内置浏览器及当前比特列表中未找到的环境。已匹配的环境已合并到上方窗口中。
+            </p>
+            <div className="environment-list">
+              {otherEnvironments.map((env) => (
+                <article className="environment-row" key={env.id}>
+                  <div className="environment-identity">
+                    <Globe size={21} aria-hidden="true" />
+                    <div>
+                      <strong>{env.name}</strong>
+                      <small>
+                        {environmentEngineLabel(env.engine)} ·{" "}
+                        {env.engine === "bitbrowser"
+                          ? "代理与指纹由比特配置管理"
+                          : env.proxy?.mode === "direct"
+                            ? "本机网络 · 原生设备特征"
+                            : `${env.proxy?.mode.toUpperCase()} 代理 · 原生设备特征`}
+                      </small>
+                      <small>
+                        {env.requireProxy ? "要求独立代理" : "允许本机网络"}
+                        {env.network?.revision === env.revision
+                          ? ` · 上次出口 ${env.network.ip}`
+                          : " · 出口待检查"}
+                      </small>
+                      <Status kind={env.busy ? "warning" : "normal"}>
+                        {env.busy ? "操作进行中" : "本地配置已登记"}
+                      </Status>
+                    </div>
                   </div>
-                </div>
-                <div className="environment-accounts">
-                  {env.accounts.length ? (
-                    env.accounts.map((account) => (
-                      <div key={`${account.kind}:${account.id}`}>
-                        <span>{platformName(account.platform)}</span>
-                        <strong>{account.alias}</strong>
-                      </div>
-                    ))
-                  ) : (
-                    <span className="muted">尚未关联平台账号</span>
-                  )}
-                </div>
-                <div className="environment-actions">
-                  <Button
-                    quiet
-                    disabled={env.busy || pending}
-                    onClick={() => {
-                      setPending(true);
-                      setError("");
-                      void ipc("environments.checkNetwork", { id: env.id })
-                        .then(() => {
-                          query.reload();
-                          notify("环境出口已核实。", "success");
-                        })
-                        .catch((cause) => setError(cause.message))
-                        .finally(() => setPending(false));
-                    }}
-                  >
-                    检查网络
-                  </Button>
-                  <Button
-                    quiet
-                    disabled={env.busy || !!editing}
-                    onClick={(event) => {
-                      editorTrigger.current = event.currentTarget;
-                      setImporting(undefined);
-                      setEditing(env);
-                      setError("");
-                    }}
-                  >
-                    <Settings2 size={14} />
-                    编辑
-                  </Button>
-                  <Button
-                    quiet
-                    onClick={() => {
-                      prepareEnvironmentAccounts(data!.dataPath, env.id);
-                      navigate("website-accounts");
-                    }}
-                  >
-                    关联账号
-                  </Button>
-                  <Button
-                    quiet
-                    disabled={env.busy || env.accounts.length > 0}
-                    onClick={() => {
-                      setRemoving(env);
-                      setError("");
-                    }}
-                  >
-                    移除配置
-                  </Button>
-                </div>
-              </article>
-            ))}
-          </div>
-        ) : query.data && !query.error ? (
-          <Empty title="创建第一个浏览器环境">
-            先接入已有指纹配置，或创建内置浏览器环境，再为不同平台添加账号。
-          </Empty>
+                  <div className="environment-accounts">
+                    {env.accounts.length ? (
+                      env.accounts.map((account) => (
+                        <div key={`${account.kind}:${account.id}`}>
+                          <span>{platformName(account.platform)}</span>
+                          <strong>{account.alias}</strong>
+                        </div>
+                      ))
+                    ) : (
+                      <span className="muted">尚未关联平台账号</span>
+                    )}
+                  </div>
+                  {environmentActions(env, true)}
+                </article>
+              ))}
+            </div>
+          </section>
         ) : null}
-      </Panel>
+        <EnvironmentJobs environments={query.data ?? []} />
+      </BitBrowserWindows>
       {editing ? (
         <EnvironmentEditor
           key={editing === "new" ? (importing?.id ?? "new") : editing.id}
@@ -219,7 +256,6 @@ export default function BrowserEnvironments() {
           }}
         />
       ) : null}
-      <EnvironmentJobs environments={query.data ?? []} />
       {removing ? (
         <Dialog
           title="移除浏览器环境配置"

@@ -493,6 +493,7 @@ async function publicPage(
   const page = await findPage(env, row.id);
   if (page && publishable(row, page)) {
     const doc = page.document!;
+    const indexable = canonical && doc.source.basis !== "resource_record";
     if (match[3])
       return new Response(landingMarkdown(row, page, origin), {
         headers: {
@@ -507,8 +508,8 @@ async function publicPage(
       .filter((p) => p.link_id !== row.id)
       .slice(0, 4);
     return siteHtml(
-      (nonce) => renderLanding(nonce, row, page, origin, canonical, related),
-      canonical,
+      (nonce) => renderLanding(nonce, row, page, origin, indexable, related),
+      indexable,
     );
   }
   if (match[3])

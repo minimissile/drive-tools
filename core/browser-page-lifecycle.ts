@@ -1,4 +1,5 @@
 import type { BrowserContext, CDPSession, Frame, Page } from "playwright-core";
+import { setTimeout as delay } from "node:timers/promises";
 import { AppError } from "./errors";
 
 export type ManagedPageRole = "interactive" | "temporary";
@@ -11,6 +12,7 @@ export interface ManagedPageRecord {
   expectedUrl?: string;
   navigationStatus?: number;
   protectionFailure?: string;
+  protectOnView?: boolean;
 }
 export class BrowserPageLedger {
   records = new Map<string, ManagedPageRecord>();
@@ -18,6 +20,7 @@ export class BrowserPageLedger {
 }
 const ledgers = new WeakMap<BrowserContext, BrowserPageLedger>();
 const pageRecords = new WeakMap<Page, ManagedPageRecord>();
+const backgroundPages = new WeakSet<Page>();
 const lifecycleTimeoutMs = 2500;
 
 /** Bookkeeping must not indefinitely hold an account's business operation. */
@@ -141,14 +144,14 @@ export async function pageTarget(
     ).catch(() => {});
   }
 }
-function watchHumanInput(bindingName: string) {
+function watchHumanInput(bindingName: string, protectOnView: boolean) {
   const state = window as unknown as {
     __panxuPageGuard?: PageGuardSnapshot;
   };
   if (state.__panxuPageGuard)
     return { ...state.__panxuPageGuard, url: location.href };
   const guard: PageGuardSnapshot = (state.__panxuPageGuard = {
-    touched: false,
+    touched: protectOnView && !document.hidden,
     documentId: `${Date.now()}:${Math.random()}`,
     url: location.href,
     binding: bindingName,
@@ -164,6 +167,7 @@ function watchHumanInput(bindingName: string) {
             kind,
             documentId: guard.documentId,
             url: location.href,
+            touched: guard.touched,
           }),
         ),
       ).catch(() => {});
@@ -190,6 +194,13 @@ function watchHumanInput(bindingName: string) {
       },
       true,
     );
+  if (protectOnView)
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        guard.touched = true;
+        notify("touch");
+      }
+    });
   notify("ready");
   return guard;
 }
@@ -241,7 +252,7 @@ export async function recordManagedPage(
           value.kind === "ready" &&
           contexts.get(event.executionContextId) === mainFrameId
         )
-          observeDocument(next, { ...value, binding, touched: false });
+          observeDocument(next, { ...value, binding, touched: value.touched === true });
       } catch {
         retainPage(next, "input-message");
       }
@@ -249,7 +260,8 @@ export async function recordManagedPage(
     // Unknown/OOPIF frame input must never be lost by detaching or navigating
     // that frame before cleanup. Retain the page instead of observing the session.
     const onFrame = (frame: Frame) => {
-      if (frame !== page.mainFrame()) retainPage(next, "frame-untracked");
+      if (!next.protectOnView && frame !== page.mainFrame())
+        retainPage(next, "frame-untracked");
     };
     const cleanup = () => {
       if (disposed) return;
@@ -276,7 +288,7 @@ export async function recordManagedPage(
       session.on("close", cleanup);
       page.on("frameattached", onFrame);
       page.on("close", cleanup);
-      if (page.frames().some((frame) => frame !== page.mainFrame()))
+      if (!next.protectOnView && page.frames().some((frame) => frame !== page.mainFrame()))
         retainPage(next, "frame-untracked");
       stage = "input-page";
       await pageLifecycleStep(
@@ -304,7 +316,7 @@ export async function recordManagedPage(
         () => session!.send("Runtime.addBinding", { name: binding }),
         options.timeoutMs,
       );
-      const source = `(() => { const __name = fn => fn; return (${watchHumanInput.toString()})(${JSON.stringify(binding)}); })()`;
+      const source = `(() => { const __name = fn => fn; return (${watchHumanInput.toString()})(${JSON.stringify(binding)}, ${next.protectOnView === true}); })()`;
       stage = "input-init";
       scriptId = (
         await pageLifecycleStep(
@@ -390,16 +402,20 @@ export async function disposablePage(page: Page, record?: ManagedPageRecord) {
     }
     observeDocument(state, guard);
     if (state.role !== "temporary" || state.touched) return false;
-    for (const frame of page.frames()) {
+    // A dedicated background reader can contain site-inserted frames. Honor
+    // the top-level view guard before cleaning only the app-created document.
+    const frames = state.protectOnView ? [page.mainFrame()] : page.frames();
+    for (const frame of frames) {
       if (
         !(await pageLifecycleStep("disposal-input", () =>
-          frame.evaluate(() => {
+          frame.evaluate((protectOnView) => {
             const guard = (
               window as unknown as {
                 __panxuPageGuard?: { touched: boolean; documentId: string };
               }
             ).__panxuPageGuard;
-            if (!guard || guard.touched) return false;
+            if (!guard || guard.touched || (protectOnView && !document.hidden))
+              return false;
             return ![
               ...document.querySelectorAll(
                 "textarea,input,[contenteditable=true]",
@@ -412,7 +428,7 @@ export async function disposablePage(page: Page, record?: ManagedPageRecord) {
                   : el.value !== el.defaultValue;
               return !!el.textContent?.trim();
             });
-          }),
+          }, state.protectOnView === true),
         ))
       )
         return false;
@@ -426,12 +442,20 @@ export async function disposablePage(page: Page, record?: ManagedPageRecord) {
 export async function createTemporaryPage(
   context: BrowserContext,
   expectedUrl?: string,
+  createPage = () => context.newPage(),
+  protectOnView = false,
 ) {
-  const page = await context.newPage();
+  const page = await createPage();
   try {
+    // Headless Chromium can report every document as visible. In that mode
+    // use standard input/frame protection instead of inferring user takeover.
+    const canProtectOnView = protectOnView && backgroundPages.has(page) &&
+      await page.evaluate(() => document.hidden && !navigator.userAgent.includes("HeadlessChrome"))
+        .catch(() => false);
     await recordManagedPage(context, page, {
       key: "",
       role: "temporary",
+      ...(canProtectOnView ? { protectOnView: true } : {}),
       ...(expectedUrl
         ? { expectedUrl: controlledUrl(expectedUrl) ?? undefined }
         : {}),
@@ -441,6 +465,55 @@ export async function createTemporaryPage(
     // still run; its release path has no permission to dispose this page.
   }
   return page;
+}
+
+/** Keep an existing foreground tab active while a platform reader works. */
+export async function openBackgroundPage(context: BrowserContext) {
+  const anchor = context.pages().find((page) => !page.isClosed());
+  if (!anchor || !context.browser?.()) return context.newPage();
+  const before = new Set(context.pages());
+  const session = await pageLifecycleStep("background-attach", () =>
+    context.newCDPSession(anchor),
+  );
+  try {
+    const { targetInfo } = await pageLifecycleStep("background-context", () =>
+      session.send("Target.getTargetInfo"),
+    );
+    const { targetId } = await pageLifecycleStep("background-open", () =>
+      session.send("Target.createTarget", {
+        url: "about:blank",
+        background: true,
+        browserContextId: targetInfo.browserContextId,
+      }),
+    );
+    const deadline = Date.now() + lifecycleTimeoutMs;
+    do {
+      for (const page of context.pages()) {
+        if (
+          !before.has(page) &&
+          !page.isClosed() &&
+          (await pageTarget(context, page).catch(() => null)) === targetId
+        ) {
+          backgroundPages.add(page);
+          return page;
+        }
+      }
+      await delay(25);
+    } while (Date.now() < deadline);
+    // Only discard the exact target just created if it is still a blank page.
+    await pageLifecycleStep("background-unclaimed", async () => {
+      const { targetInfo: current } = await session.send("Target.getTargetInfo", { targetId });
+      if (current.url === "about:blank") await session.send("Target.closeTarget", { targetId });
+    }).catch(() => {});
+    throw new AppError(
+      "BROWSER_BACKGROUND_PAGE",
+      "未能连接新建的后台读取页。",
+    );
+  } finally {
+    await pageLifecycleStep("background-detach", () => session.detach()).catch(
+      () => {},
+    );
+  }
 }
 async function closeDisposablePage(
   page: Page,

@@ -14,7 +14,7 @@ import {
   type LandingWrite,
   type RemoteLanding,
 } from "../shared/resource-landing";
-import { article, source, review } from "./resource-landing-fixture";
+import { article, introductionArticle, source, review } from "./resource-landing-fixture";
 
 function setup() {
   const db = new Database(":memory:");
@@ -109,6 +109,8 @@ function setup() {
     resourceExport: async (
       name: string,
       schema: { parse(value: unknown): unknown },
+      instruction: string,
+      payload: { source?: { basis?: string }; reading?: unknown },
     ) => {
       calls++;
       if (failAI) throw new AppError("AI_FAILED", "生成失败");
@@ -122,7 +124,11 @@ function setup() {
               unsupportedClaims: ["测试拒绝事实"],
             }
           : review
-        : article();
+        : payload.source?.basis === "resource_record" ? introductionArticle() : article();
+      if (payload.source?.basis === "resource_record") {
+        assert.equal(payload.reading, undefined);
+        if (name.endsWith("write")) assert.match(instruction, /口语化/);
+      }
       return schema.parse(result);
     },
   };
@@ -396,7 +402,7 @@ test("v28升级保留业务数据和凭据，并创建落地页表", () => {
   }
 });
 
-test("缺少实际正文时在付费调用前阻止生成，不影响已有草稿", async () => {
+test("实际正文和已核验的文件清单均缺失时，阻止付费生成", async () => {
   const f = setup();
   try {
     const record = JSON.parse(
@@ -406,6 +412,7 @@ test("缺少实际正文时在付费调用前阻止生成，不影响已有草�
       )!.data,
     );
     delete record.readings;
+    f.resource.copies[0].files = [];
     f.db.run(
       "UPDATE resource_landing_pages SET data=? WHERE resource_id=?",
       JSON.stringify(record),
@@ -416,6 +423,36 @@ test("缺少实际正文时在付费调用前阻止生成，不影响已有草�
       { code: "LANDING_SOURCE_REQUIRED" },
     );
     assert.equal(f.calls, 0);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("按已核验的资源资料生成介绍，随资源保存并沿用原地址显式发布", async () => {
+  const f = setup();
+  try {
+    f.db.run("DELETE FROM resource_landing_pages WHERE resource_id=?", "resource-test");
+    const original = await f.service.get("resource-test");
+    assert.equal(original.source.basis, "resource_record");
+    assert.equal(original.draft, null);
+    const generated = await f.service.generate("resource-test", randomUUID(), "");
+    assert.deepEqual(generated.draft, introductionArticle());
+    assert.equal(generated.source.documents?.length, 0);
+    assert.equal(generated.quality?.eligible, true);
+    assert.equal(f.calls, 2);
+    assert.equal(f.writes.length, 0);
+    assert.deepEqual((await f.service.get("resource-test")).draft, generated.draft);
+
+    const published = await f.service.publish("resource-test", generated.draftVersion);
+    assert.equal(published.pageUrl, original.pageUrl);
+    assert.equal(published.published?.document?.source.basis, "resource_record");
+    assert.deepEqual(published.published?.document?.article, generated.draft);
+
+    const generic = introductionArticle();
+    generic.sections[0].evidenceIds = ["access"];
+    assert.equal(landingQuality(generic, generated.source, review).eligible, false);
+    f.resource.revision++;
+    assert.equal((await f.service.get("resource-test")).stale, true);
   } finally {
     f.db.close();
   }

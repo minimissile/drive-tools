@@ -5,6 +5,11 @@ import { Button, Field, LoadingState, Panel } from "../ui/primitives";
 import { QueryError } from "../ui/QueryError";
 import { Select } from "../ui/Select";
 import { StudioAsset } from "../studio/StudioAsset";
+import {
+  aiProviderDetails,
+  aiProviderForModel,
+  type AiProvider,
+} from "../../shared/ai-providers";
 export function AnswerMedia({ draftId }: { draftId: string }) {
   const { data } = useAppData();
   const { command } = useAppActions();
@@ -16,10 +21,16 @@ export function AnswerMedia({ draftId }: { draftId: string }) {
     { refreshInterval: 4000, keepPrevious: true },
   );
   const [model, setModel] = useState(data!.settings.aiModels.image);
-  const [reserve, setReserve] = useState("0.10");
+  const [reserve, setReserve] = useState(
+    aiProviderForModel(data!.settings.aiModels.image) === "siliconflow"
+      ? ""
+      : "0.10",
+  );
   const [pending, setPending] = useState(false);
   const models = (catalog.data ?? []).filter((m) => m.kind === "image");
   const chosen = models.find((m) => m.id === model);
+  const currencyName =
+    aiProviderForModel(model) === "siliconflow" ? "人民币" : "美元";
   const cards = draft.data?.creative?.cards ?? [];
   const readyCount = cards.filter((_, slot) =>
     jobs.data?.some(
@@ -86,12 +97,19 @@ export function AnswerMedia({ draftId }: { draftId: string }) {
             value={model}
             items={[
               { value: "", label: "请选择图片模型" },
-              ...models.map((m) => ({ value: m.id, label: m.name })),
+              ...models.map((m) => ({
+                value: m.id,
+                label: `${aiProviderDetails[aiProviderForModel(m.id)].label} · ${m.name}`,
+              })),
             ]}
-            onValueChange={setModel}
+            onValueChange={(next) => {
+              if (aiProviderForModel(next) !== aiProviderForModel(model))
+                setReserve("");
+              setModel(next);
+            }}
           />
         </Field>
-        <Field label="单张预留预算（美元）">
+        <Field label={`单张预留预算（${currencyName}）`}>
           <input
             type="number"
             min="0.001"
@@ -108,9 +126,22 @@ export function AnswerMedia({ draftId }: { draftId: string }) {
         </Field>
         <Button
           disabled={pending || catalog.loading}
-          onClick={() =>
-            void command("studio.models").then(() => catalog.reload())
-          }
+          onClick={async () => {
+            const configured: AiProvider[] = [
+              ...(data!.settings.openrouterConfigured
+                ? ["openrouter" as const]
+                : []),
+              ...(data!.settings.siliconflowConfigured
+                ? ["siliconflow" as const]
+                : []),
+            ];
+            await Promise.all(
+              (configured.length ? configured : ["openrouter" as const]).map(
+                (provider) => command("studio.models", { provider }),
+              ),
+            );
+            catalog.reload();
+          }}
         >
           刷新图片模型
         </Button>
@@ -121,7 +152,7 @@ export function AnswerMedia({ draftId }: { draftId: string }) {
           id="resource-answer-budget-error"
           role="alert"
         >
-          请输入0.001至100美元的单张预留预算。
+          请输入0.001至100{currencyName}的单张预留预算。
         </p>
       ) : null}
       <p className="resource-answer-help">

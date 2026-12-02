@@ -151,7 +151,7 @@ test("直接入库的自有分享无需核验即可复制；缺少分享与错�
   }
 });
 
-test("其他网盘保留原复制格式，也不联网预检", async () => {
+test("复制夸克分享将提取码放入链接，也不联网预检", async () => {
   const f = await fixture();
   try {
     const saved = await f.add(false);
@@ -165,7 +165,7 @@ test("其他网盘保留原复制格式，也不联网预检", async () => {
     };
     assert.deepEqual(
       await f.app.invoke("copy.link", { copyId: saved.copyId }),
-      { text: "https://pan.quark.cn/s/own123\n提取码：AB12" },
+      { text: "https://pan.quark.cn/s/own123?pwd=AB12" },
     );
   } finally {
     await f.cleanup();

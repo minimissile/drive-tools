@@ -4,8 +4,8 @@ import type { ResourceCopy } from "../../shared/types";
 import type { ShareCreationReceipt } from "../../shared/share-creation";
 import { shareCreationOptionsError } from "../../shared/share-options";
 import {
-  cmccAutofillUrl,
   formatShareCopyText,
+  formatShareLink,
 } from "../../shared/share-link-text";
 import { copyShareStatus } from "../../shared/share-status";
 import { ipc } from "../api/client";
@@ -44,8 +44,7 @@ export function CreateShareDialog({
   const lock = useRef(false);
   const context = options.data;
   const receipt = result ?? (!fresh ? context?.latest : null);
-  const autofillUrl =
-    receipt?.url && cmccAutofillUrl(receipt.url, receipt.code ?? "");
+  const ownLink = receipt?.url ? formatShareLink(receipt.url, receipt.code) : null;
   const expiresInDays =
     days ?? context?.capabilities.expiryOptions[0]?.days ?? 0;
   const validation = context
@@ -284,10 +283,10 @@ export function CreateShareDialog({
               </p>
               {receipt.state === "success" && receipt.url ? (
                 <>
-                  <div className="link-box">{autofillUrl || receipt.url}</div>
-                  {receipt.code && !autofillUrl ? (
+                  <div className="link-box">{ownLink?.url}</div>
+                  {ownLink?.code ? (
                     <p>
-                      提取码：<strong>{receipt.code}</strong>
+                      提取码：<strong>{ownLink.code}</strong>
                     </p>
                   ) : null}
                   <small>

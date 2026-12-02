@@ -319,6 +319,38 @@ export async function run({ page, windowId, checkpoint }) {
       "刷新不能再次上传",
     );
     await page.screenshot({ path: `${out}/05-audit-restored.png` });
+    const audited = await read();
+    await button("再发一条").click();
+    const intake = page.getByRole("heading", { name: "录入资源", exact: true });
+    await intake.waitFor();
+    await page.getByText("0 / 50 份", { exact: true }).waitFor();
+    assert.ok(await next("检查关键词").isDisabled());
+    await page.reload();
+    await intake.waitFor();
+    await page.getByText("0 / 50 份", { exact: true }).waitFor();
+    await page.screenshot({ path: `${out}/01-new-batch.png` });
+    await button("发布记录").click();
+    await page
+      .getByRole("heading", { name: "发布记录", exact: true })
+      .waitFor();
+    await page.getByText("办公预算资料发布", { exact: true }).waitFor();
+    await button("返回五步制作表格").click();
+    await intake.waitFor();
+    await button("录入库外资源").click();
+    assert.equal(
+      await page
+        .getByRole("textbox", { name: "第1行名称", exact: true })
+        .inputValue(),
+      "",
+    );
+    const restarted = await read();
+    assert.deepEqual(restarted.uploadRuns, audited.uploadRuns);
+    assert.equal(
+      restarted.calls.filter(
+        ({ method }) => method === "zhidao.workflow.publish",
+      ).length,
+      1,
+    );
     assert.deepEqual(errors, []);
     return {
       out,
@@ -332,6 +364,7 @@ export async function run({ page, windowId, checkpoint }) {
         "暂停恢复不重复",
         "固定ID防串链",
         "完整上传与审核",
+        "再发一条清空当前录入、刷新保留新批次及原发布记录",
         "1440与1366桌面视觉",
       ],
     };

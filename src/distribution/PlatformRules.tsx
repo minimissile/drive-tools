@@ -34,8 +34,7 @@ export function PlatformRules({
     },
   );
   return (
-    <Panel className="distribution-rules">
-      <h2>投稿须知</h2>
+    <Panel className="distribution-rules" aria-label="投稿须知">
       <p className="muted">{platform.summary}</p>
       <ul>
         {platform.rules.map((rule) => (
@@ -43,7 +42,7 @@ export function PlatformRules({
         ))}
       </ul>
       <p className="muted">
-        提交成功后，平台仍需处理或审核，收录结果以官网为准。
+        分发使用资源库已保存的本人分享，已提交的链接会自动跳过。提交后由平台处理或审核，收录结果以官网为准。
       </p>
       <div className="distribution-session row spread">
         <div>

@@ -220,6 +220,7 @@ export async function run({ page, windowId }) {
     await page.getByText("上传已完成", { exact: true }).waitFor();
     await page.reload();
     await page.getByText("上传已完成", { exact: true }).waitFor();
+    assert.equal(await button("再发一条").count(), 0);
     assert.equal(
       (await read()).records[blocked.key].publicationRunId,
       undefined,
@@ -229,6 +230,7 @@ export async function run({ page, windowId }) {
     await click(next);
     await click(button("上传1条问答"));
     await page.getByText("上传已完成", { exact: true }).waitFor();
+    await button("再发一条").waitFor();
     const result = await read();
     assert.deepEqual(
       result.calls

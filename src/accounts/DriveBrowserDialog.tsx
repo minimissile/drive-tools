@@ -118,7 +118,7 @@ export function DriveBrowserDialog({
               disabled={disabled || !latest.enabled}
               onClick={() => void run(latest, "verify")}
             >
-              核验后台登录
+              核验登录
             </Button>
           </div>
           {confirmBackground ? (

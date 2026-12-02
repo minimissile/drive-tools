@@ -4,7 +4,8 @@ import { zhidaoAnswerIssue } from "./zhidao-content";
 import { zhidaoContentIssue } from "./zhidao-publishing";
 import { zhidaoTaskNameLimit } from "./zhidao-publishing";
 import type { PublishedResourceUrls } from "./resource-links";
-import type { Resource } from "./types";
+import { formatShareAccessUrl } from "./share-link-text";
+import type { Provider, Resource } from "./types";
 import {
   normalizeResourceKeywords,
   resourceKeywordsSchema,
@@ -19,6 +20,7 @@ export const publishingSteps = [
 ] as const;
 export const publishingResourceLimit = 50;
 export const publishingQuestionLimit = 20;
+export const publishingSearchProviders: readonly Provider[] = ["baidu", "cmcc"];
 export interface PublishingResourceCandidate extends Resource {
   questionPublicationStatus?: "submitted" | "published";
 }
@@ -244,9 +246,7 @@ export function publishingRowsWithLinks(
   return rows.map((row, index) => {
     const share = publishingRowShare(record, row, index);
     if (!share) return row;
-    const url = new URL(destination?.url ?? share.url);
-    if (!destination && share.code) url.searchParams.set("pwd", share.code);
-    const href = escapePublishingHtml(url.href);
+    const href = escapePublishingHtml(destination?.url ?? formatShareAccessUrl(share.url, share.code));
     const link = `<p><strong>${destination?.type === "landing" ? "点击查看资源介绍与获取入口：" : destination?.type === "redirect" ? "点击直达网盘资源：" : "点击链接获取网盘资源："}</strong><br/></p><p><a href="${href}">${href}</a><br/></p>`;
     const knowledge =
       record.generation?.topics?.find((topic) => topic.id === row.id)?.kind ===

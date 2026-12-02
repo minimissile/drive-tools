@@ -72,6 +72,7 @@ export function IntakeKeywords({
   lookupLocked = false,
   layout = "stacked",
   appendResults = false,
+  formatCandidate,
   showResourceTitle = true,
 }: {
   title: string;
@@ -84,6 +85,7 @@ export function IntakeKeywords({
   lookupLocked?: boolean;
   layout?: "stacked" | "columns";
   appendResults?: boolean;
+  formatCandidate?(word: string): string;
   showResourceTitle?: boolean;
 }) {
   const active = useRef(false);
@@ -216,7 +218,7 @@ export function IntakeKeywords({
         ...(accountAvailable ? { baiduAccountId: account.id } : {}),
       });
       if (!active.current) return;
-      const text = result.candidates.map(({ word }) => word).join("\n");
+      const text = result.candidates.map(({ word }) => formatCandidate?.(word) ?? word).join("\n");
       const keywords = appendResults ? `${value.text}\n${text}` : text;
       updateText(parseResourceKeywordText(keywords).join("\n"));
       setResult(result);

@@ -3,7 +3,7 @@ import { runtimeDataPath } from "./runtime-paths";
 import { createVideoInputs } from "./video-inputs";
 import { landingDocumentExtensions } from "../shared/landing-document";
 import { resourceLinksTarget } from "./resource-links-network";
-import { openRouterTarget } from "../core/ai-network";
+import { aiProviderTarget } from "../core/ai-network";
 import { pipixNetworkTarget } from "./pipix-network";
 import { musicNetworkTarget } from "../core/music/network";
 import { cropImageToSize, normalizeCover } from "./cover-image";
@@ -583,9 +583,11 @@ const environmentSessions = createEnvironmentSessions((ref) => service.environme
 const websiteSessions = createWebsiteSessions(() => service.dataPath, (account) => environmentSessions.profile({ kind: "website", id: account.id }));
 const keywordWebBrowser = createResourceKeywordWeb(() => service.dataPath);
 const ports: AppPorts = {
-  openrouterFetch(url, init) {
-    const target = openRouterTarget(url, init.method);
-    return session.fromPartition("panxu-openrouter-network", {cache: false}).fetch(target.href, {
+  aiFetch(url, init) {
+    const target = aiProviderTarget(url, init.method);
+    const partition = target.hostname === "api.siliconflow.cn"
+      ? "panxu-siliconflow-network" : "panxu-openrouter-network";
+    return session.fromPartition(partition, {cache: false}).fetch(target.href, {
       ...init,
       credentials: "omit",
       redirect: "error",

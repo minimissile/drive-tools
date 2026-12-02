@@ -58,7 +58,10 @@ export function OperationsAdvice({
               全局日预算：
               {s.aiDefaults.dailyBudgetMicros == null
                 ? "未设置金额上限"
-                : formatMoney(s.aiDefaults.dailyBudgetMicros, "USD")}
+                : formatMoney(
+                    s.aiDefaults.dailyBudgetMicros,
+                    s.aiDefaults.currency ?? "USD",
+                  )}
             </div>
           </div>
           <Notice>

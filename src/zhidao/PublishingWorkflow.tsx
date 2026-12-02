@@ -43,6 +43,7 @@ import {
   publishingReviewDraftKey,
   publishingReviewDraftSchema,
   resourceEntryIssue,
+  type PublishingDraft,
   type PublishingDraftRow,
 } from "./publishing-draft";
 import { PublishingResources } from "./PublishingResources";
@@ -61,6 +62,19 @@ import "./publishing-workflow.css";
 import { PublishingSubmit } from "./PublishingSubmit";
 import type { OperationRun } from "../../shared/zhidao";
 
+const emptyPublishingDraft: PublishingDraft = {
+  flowVersion: 2,
+  step: 0,
+  accountId: "",
+  rows: [],
+  activeKey: "",
+  pendingReviews: [],
+  reviewVersions: {},
+  keywordBatchId: "",
+  keywordBatchApplied: [],
+  uploadResourceIds: [],
+};
+
 export function PublishingWorkflow({
   headerActions,
   onShowRun,
@@ -74,21 +88,7 @@ export function PublishingWorkflow({
   const action = useOperationAction();
   const draft = useLocalDraft(
     `panxu-zhidao-publishing-workflow:${dataPath}`,
-    {
-      flowVersion: 2 as const,
-      step: 0,
-      accountId: "",
-      rows: [] as PublishingDraftRow[],
-      activeKey: "",
-      pendingReviews: [] as string[],
-      reviewVersions: {} as Record<
-        string,
-        { generationId?: string; legacyUpgraded?: true }
-      >,
-      keywordBatchId: "",
-      keywordBatchApplied: [] as string[],
-      uploadResourceIds: [] as string[],
-    },
+    emptyPublishingDraft,
     (raw) => publishingDraftSchema.parse(raw),
   );
   const { rows, step } = draft.value;
@@ -120,6 +120,12 @@ export function PublishingWorkflow({
     index: number;
   } | null>(null);
   const reviewDrafts = useRef(new Map<string, PublishingQuestion[]>());
+  const startAnother = () => {
+    reviewDrafts.current.clear();
+    setPreviewGroups([]);
+    setRemovedResource(null);
+    draft.reset(emptyPublishingDraft);
+  };
   const preparation = usePublishingPreparation(
     draft.value,
     draft.update,
@@ -448,7 +454,9 @@ export function PublishingWorkflow({
         </ol>
         {headerActions}
       </div>
-      {generation.error && activeRecord?.generation?.status !== "failed" ? (
+      {step === 2 &&
+      generation.error &&
+      activeRecord?.generation?.status !== "failed" ? (
         <Notice danger>{generation.error}</Notice>
       ) : null}
       {draft.error ? <Notice danger>{draft.error}</Notice> : null}
@@ -1020,6 +1028,7 @@ export function PublishingWorkflow({
             }
             onChanged={records.reload}
             onShowRun={onShowRun}
+            onStartAnother={startAnother}
           />
         )
       ) : null}

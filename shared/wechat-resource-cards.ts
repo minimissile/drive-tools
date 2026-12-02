@@ -1,10 +1,12 @@
 import { providerSpecs } from "./providers";
+import { normalizeShareCopyText } from "./share-link-text";
 import {
   getWechatTemplate,
   type WechatResourceAppearance,
 } from "./wechat-templates";
 
 function providerName(url: URL) {
+  if (url.hostname === "yun.139.com") return "移动云盘资源";
   const host =
     (
       {
@@ -45,13 +47,25 @@ export function wechatResourceCard(
   code: string,
   help: string,
   appearance: WechatResourceAppearance = getWechatTemplate().resource,
+  combineShareCodes = false,
 ) {
   const linkStyle = appearance.link ? ` style="${appearance.link}"` : "";
+  const rawUrl = href.replace(/&amp;/g, "&");
+  const combined =
+    combineShareCodes && code && normalizeShareCopyText(`${rawUrl} ${code}`);
+  const merged = combined && !/\s/.test(combined);
+  const link = merged
+    ? combined.replace(
+        /[&"<>]/g,
+        (char) =>
+          ({ "&": "&amp;", '"': "&quot;", "<": "&lt;", ">": "&gt;" })[char]!,
+      )
+    : href;
   return (
     `<section style="${appearance.container}">` +
     `<p style="${appearance.title}">${title}</p>` +
-    `<p style="${appearance.address}"><a href="${href}" rel="noopener noreferrer"${linkStyle}>${href}</a></p>` +
-    (code ? `<p style="${appearance.code}">${code}</p>` : "") +
+    `<p style="${appearance.address}"><a href="${link}" rel="noopener noreferrer"${linkStyle}>${link}</a></p>` +
+    (code && !merged ? `<p style="${appearance.code}">${code}</p>` : "") +
     `<p style="${appearance.help}">${help}</p></section>`
   );
 }
@@ -62,6 +76,7 @@ export function wechatResourceCards(
   isResource: (url: URL) => boolean,
   readMoreUrl = "",
   appearance?: WechatResourceAppearance,
+  combineShareCodes = false,
 ) {
   return html.replace(/<p>([^\n]*?)<\/p>/g, (paragraph, content: string) => {
     const anchors = [
@@ -132,7 +147,14 @@ export function wechatResourceCards(
           url.href === readMoreUrl
             ? "点击文末“阅读原文”打开资源"
             : "复制链接到浏览器打开";
-        return wechatResourceCard(href, title, codes[i], help, appearance);
+        return wechatResourceCard(
+          href,
+          title,
+          codes[i],
+          help,
+          appearance,
+          combineShareCodes,
+        );
       })
       .join("");
   });

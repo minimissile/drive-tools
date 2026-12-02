@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 export interface SelectOption {
   value: string;
   label: string;
+  disabled?: boolean;
 }
 /** Shared searchable selection; the caller owns data reads and scope. */
 export function SearchSelect({
@@ -96,6 +97,7 @@ export function SearchSelect({
                 <Combobox.Item
                   key={item.value}
                   value={item}
+                  disabled={item.disabled}
                   className="select-option"
                 >
                   {renderLabel ? renderLabel(item) : <span>{item.label}</span>}

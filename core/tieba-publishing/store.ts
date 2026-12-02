@@ -30,6 +30,21 @@ export class TiebaPublishingStore {
     if (!ids.includes(draft.id))
       this.db.setSetting(tiebaPublishingIndexKey, [draft.id, ...ids]);
   }
+  removeUnsubmitted(id: string) {
+    const draft = this.draft(id);
+    if (
+      !draft ||
+      draft.submittedAt ||
+      !["draft", "ready"].includes(draft.status)
+    )
+      return;
+    this.db.run("DELETE FROM settings WHERE key=?", key(id));
+    const ids = this.db.setting<string[]>(tiebaPublishingIndexKey, []);
+    this.db.setSetting(
+      tiebaPublishingIndexKey,
+      ids.filter((item) => item !== id),
+    );
+  }
 }
 /** Called on a backup copy; never grants a stored ready draft renewed consent. */
 export function stopTiebaPublishingForBackup(db: Database) {
@@ -38,6 +53,7 @@ export function stopTiebaPublishingForBackup(db: Database) {
     if (!["ready", "submitting"].includes(draft.status)) continue;
     draft.status = draft.submittedAt ? "uncertain" : "draft";
     draft.version++;
+    delete draft.waitingForVerification;
     draft.message = draft.submittedAt
       ? "原发布结果待核对，不会重新提交。"
       : "备份不继承发布确认，请重新保存检查。";

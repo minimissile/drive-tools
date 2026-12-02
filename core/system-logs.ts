@@ -24,7 +24,7 @@ const entries = `WITH entries AS (
   SELECT 'runtime:'||id id,domain,level,event,message,account_id,task_id,details,created_at
   FROM runtime_logs WHERE level IN ('warning','error')
   UNION ALL
-  SELECT 'api:'||a.id,CASE WHEN a.endpoint='openrouter' THEN 'ai' ELSE 'api' END,
+  SELECT 'api:'||a.id,CASE WHEN a.endpoint IN ('openrouter','siliconflow') THEN 'ai' ELSE 'api' END,
     CASE WHEN a.status='uncertain' THEN 'warning' ELSE 'error' END,
     a.phase,COALESCE(a.message,'调用失败'),NULL,NULL,
     json_object('apiCallId',a.id,'endpoint',a.endpoint,'billingStatus',a.status,

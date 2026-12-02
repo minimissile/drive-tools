@@ -1,22 +1,9 @@
-import type { Platform, Provider, ShareInput } from "../shared/types";
+import type { Platform, ShareInput } from "../shared/types";
 import { providerSpecs } from "../shared/providers";
 import { platformSpecs } from "../shared/platforms";
-import { cmccAutofillUrl, formatShareAccessUrl } from "../shared/share-link-text";
+import { formatShareAccessUrl, shareLinkHosts } from "../shared/share-link-text";
 import { AppError } from "./errors";
 
-const hosts: Record<string, Provider> = {
-  "pan.quark.cn": "quark",
-  "pan.baidu.com": "baidu",
-  "yun.baidu.com": "baidu",
-  "drive.uc.cn": "uc",
-  "pan.uc.cn": "uc",
-  "fast.uc.cn": "uc",
-  "pan.xunlei.com": "xunlei",
-  "guangyapan.com": "guangya",
-  "www.guangyapan.com": "guangya",
-  "mypikpak.com": "pikpak",
-  "yun.139.com": "cmcc",
-};
 export function parseShare(text: string, explicitCode = ""): ShareInput {
   const candidates = text.match(/https?:\/\/[^\s<>"'，。；）)]+/gi) ?? [];
   for (const candidate of candidates) {
@@ -26,7 +13,7 @@ export function parseShare(text: string, explicitCode = ""): ShareInput {
     } catch {
       continue;
     }
-    const provider = hosts[url.hostname];
+    const provider = Object.hasOwn(shareLinkHosts, url.hostname) ? shareLinkHosts[url.hostname] : undefined;
     if (!provider) continue;
     if (url.username || url.password || url.port)
       throw new AppError(
@@ -90,11 +77,7 @@ export function parseShare(text: string, explicitCode = ""): ShareInput {
   );
 }
 export function shareUrlWithCode(rawUrl: string, code: string) {
-  if (!code) return rawUrl;
-  const url = new URL(rawUrl);
-  if (hosts[url.hostname] === "cmcc")
-    return cmccAutofillUrl(parseShare(rawUrl).url, code) ?? rawUrl;
-  return formatShareAccessUrl(rawUrl, code, hosts[url.hostname]);
+  return formatShareAccessUrl(rawUrl, code);
 }
 export function validateEditorUrl(platform: Platform, text: string): string {
   const spec = platformSpecs.find((p) => p.id === platform);
@@ -125,7 +108,7 @@ export function validateOutgoingLinks(
     } catch {
       continue;
     }
-    if (!(url.hostname in hosts)) continue;
+    if (!Object.hasOwn(shareLinkHosts, url.hostname)) continue;
     if (!allowLinks)
       throw new AppError(
         "CHANNEL_LINK_BLOCKED",

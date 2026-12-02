@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { Plus, Trash2, Table2 } from "lucide-react";
-import { publishingResourceLimit } from "../../shared/zhidao-workflow";
+import {
+  publishingResourceLimit,
+  publishingSearchProviders,
+} from "../../shared/zhidao-workflow";
 import { useIpcQuery } from "../api/useIpcQuery";
 import { SearchSelect } from "../ui/SearchSelect";
 import { Select } from "../ui/Select";
@@ -51,12 +54,14 @@ export function PublishingResources({
   const options = useIpcQuery("resource.intakeOptions", { accountId: "" }, {});
   const resources = useIpcQuery(
     "zhidao.workflow.resources",
-    { query },
-    { keepPrevious: true, delay: 180 },
+    { query: query.trim() },
+    { delay: 180 },
   );
-  const candidates = (resources.data ?? []).filter(
-    (r) =>
-      r.provider === "baidu" && !rows.some((row) => row.resourceId === r.id),
+  const matches = (resources.data ?? []).filter((r) =>
+    publishingSearchProviders.includes(r.provider),
+  );
+  const candidates = matches.filter(
+    (r) => !rows.some((row) => row.resourceId === r.id),
   );
   const candidateById = new Map(
     candidates.map((resource) => [resource.id, resource]),
@@ -86,15 +91,17 @@ export function PublishingResources({
           items={candidates.map((r) => ({
             value: r.id,
             label: `${r.title} · ${r.category}`,
+            disabled: r.provider !== "baidu",
           }))}
           renderLabel={(item) => {
-            const status = candidateById.get(
-              item.value,
-            )?.questionPublicationStatus;
+            const resource = candidateById.get(item.value);
+            const status = resource?.questionPublicationStatus;
             return (
               <span className="publishing-resource-option">
                 <span>{item.label}</span>
-                {status ? (
+                {item.disabled ? (
+                  <Status kind="normal">移动云盘 · 暂不支持发布</Status>
+                ) : status ? (
                   <Status kind={status === "published" ? "good" : "normal"}>
                     {status === "published" ? "问答已发布" : "已提交问答"}
                   </Status>
@@ -106,10 +113,19 @@ export function PublishingResources({
           loading={resources.loading}
           error={resources.error}
           onRetry={resources.reload}
-          placeholder="搜索并添加资源库中的百度资源…"
+          placeholder="搜索资源名称或分享链接…"
+          emptyMessage={
+            matches.length
+              ? "匹配的资源已加入本批"
+              : "没有匹配的百度网盘或移动云盘资源"
+          }
           onChange={(id) => {
             const resource = candidateById.get(id);
-            if (!resource || rows.length >= publishingResourceLimit) return;
+            if (
+              resource?.provider !== "baidu" ||
+              rows.length >= publishingResourceLimit
+            )
+              return;
             const copy =
               resource.copies.find(
                 (c) => c.status === "ready" && c.shareVerifiedAt && c.shareUrl,
@@ -141,7 +157,7 @@ export function PublishingResources({
         </Button>
       </div>
       <p className="publishing-help">
-        支持从 Excel
+        可搜索移动云盘和百度网盘，当前仅百度网盘可录入。支持从 Excel
         复制名称、链接、分类、描述。图片地址选填，用于在回答中附图。
       </p>
       <QueryError

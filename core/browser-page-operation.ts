@@ -11,16 +11,31 @@ interface PageOperation {
   context: BrowserContext;
   previous: Set<Page>;
   required: Set<Page>;
+  allowReplacement: boolean;
+  replacing: boolean;
+  eligibleForReplacement?(page: Page): boolean;
   canClean(): boolean;
 }
 const operations = new AsyncLocalStorage<PageOperation>();
 
-export function requireOperationPage(context: BrowserContext, page: Page) {
+export function limitOperationPageReplacement(
+  context: BrowserContext,
+  eligible: (page: Page) => boolean,
+) {
   const operation = operations.getStore();
-  if (operation?.context === context) operation.required.add(page);
+  if (operation?.context === context)
+    operation.eligibleForReplacement = eligible;
 }
 
-async function containsDraft(page: Page) {
+export function requireOperationPage(context: BrowserContext, page: Page) {
+  const operation = operations.getStore();
+  if (operation?.context === context) {
+    operation.required.add(page);
+    operation.replacing = operation.allowReplacement;
+  }
+}
+
+export async function hasBrowserPageDraft(page: Page) {
   // An editor may keep its model outside visible inputs. Retain these surfaces
   // even if its current model cannot be read; never read draft text into Node.
   const url = URL.parse(page.url());
@@ -44,10 +59,11 @@ async function containsDraft(page: Page) {
         await pageLifecycleStep("old-page-draft", () =>
           frame.evaluate(() => {
             if (
-              document.querySelector(
-                ".monaco-editor,.CodeMirror,.ProseMirror,.tiptap,.ql-editor",
-              )
+              document.designMode === "on" &&
+              document.body?.textContent?.trim()
             )
+              return true;
+            if (document.querySelector(".monaco-editor,.CodeMirror"))
               return true;
             return [
               ...document.querySelectorAll(
@@ -81,7 +97,12 @@ async function containsDraft(page: Page) {
                     ))
                 );
               }
-              return !!element.textContent?.trim();
+              return (
+                !!element.textContent?.trim() ||
+                !!element.querySelector(
+                  "img[src],video,audio,canvas,object,embed",
+                )
+              );
             });
           }),
         )
@@ -102,12 +123,14 @@ async function closeOldPage(page: Page, record: ManagedPageRecord) {
     () => false,
   );
   const onDialog = async (dialog: import("playwright-core").Dialog) => {
-    prompted = true;
+    if (dialog.type() === "beforeunload") prompted = true;
     await dialog.dismiss().catch(() => {});
   };
   page.on("dialog", onDialog);
   // Like temporary cleanup, an already-sent close with an unknown outcome may
   // not be retried. beforeunload confirmation always retains the page.
+  record.role = "interactive";
+  record.touched = true;
   record.protectionFailure = "old-close-unknown";
   try {
     await pageLifecycleStep("old-page-close", () =>
@@ -125,13 +148,14 @@ async function closeOldPage(page: Page, record: ManagedPageRecord) {
 /** User-authorized replacement: old reading tabs, including manually opened
  * ones, are discarded only in the exact profile being used by this operation. */
 async function clearPreviousPages(operation: PageOperation) {
-  if (!operation.canClean()) return;
+  if (!operation.replacing || !operation.canClean()) return;
   const context = operation.context;
   const ledger = pageLedger(context);
   for (const page of operation.previous) {
     if (!operation.canClean()) return;
     if (
       page.isClosed() ||
+      operation.eligibleForReplacement?.(page) === false ||
       operation.required.has(page) ||
       context.pages().length <= 1
     )
@@ -148,7 +172,13 @@ async function clearPreviousPages(operation: PageOperation) {
         )
       )
         continue;
-      if (await containsDraft(page)) { operation.required.add(page); continue; }
+      if (await hasBrowserPageDraft(page)) {
+        record.role = "interactive";
+        record.touched = true;
+        ledger.records.set(id, record);
+        operation.required.add(page);
+        continue;
+      }
       if (!operation.canClean() || operation.required.has(page)) continue;
       ledger.records.set(id, record);
       await closeOldPage(page, record);
@@ -164,51 +194,60 @@ async function clearPreviousPages(operation: PageOperation) {
  * are the only old pages counted toward the platform's tab limit. */
 export async function prepareOperationPage(context: BrowserContext) {
   const operation = operations.getStore();
-  if (operation?.context === context) await clearPreviousPages(operation);
+  if (operation?.context === context && operation.allowReplacement) {
+    operation.replacing = true;
+    await clearPreviousPages(operation);
+  }
 }
 
 export async function withBrowserPageOperation<T>(
   context: BrowserContext,
   action: () => Promise<T>,
   canClean: () => boolean,
+  replacePrevious?: boolean,
 ): Promise<T> {
   const operation: PageOperation = {
     context,
     previous: new Set(context.pages()),
     required: new Set(),
+    allowReplacement: replacePrevious !== false,
+    replacing: replacePrevious === true,
     canClean,
   };
   return operations.run(operation, async () => {
     try {
       return await action();
     } finally {
-      // Newly opened business pages (and pages the user opened during this call)
-      // are current, not old. Existing pages must have been explicitly reused.
-      const current = context
-        .pages()
-        .filter(
-          (page) =>
-            !page.isClosed() &&
-            (!operation.previous.has(page) || operation.required.has(page)),
-        );
-      if (!current.length && canClean()) {
-        let hasDraft = false;
-        for (const page of context.pages()) {
-          if (!page.isClosed() && (await containsDraft(page))) {
-            hasDraft = true;
-            break;
+      if (operation.replacing) {
+        // Newly opened business pages (and pages the user opened during this call)
+        // are current, not old. Existing pages must have been explicitly reused.
+        const current = context
+          .pages()
+          .filter(
+            (page) =>
+              !page.isClosed() &&
+              (!operation.previous.has(page) || operation.required.has(page)),
+          );
+        if (!current.length && !operation.eligibleForReplacement && canClean()) {
+          let hasDraft = false;
+          for (const page of context.pages()) {
+            if (!page.isClosed() && (await hasBrowserPageDraft(page))) {
+              hasDraft = true;
+              break;
+            }
+          }
+          if (!hasDraft) {
+            const blank = context
+              .pages()
+              .find((page) => !page.isClosed() && page.url() === "about:blank");
+            try {
+              operation.required.add(blank ?? (await context.newPage()));
+            } catch {}
           }
         }
-        if (!hasDraft) {
-          const blank = context
-            .pages()
-            .find((page) => !page.isClosed() && page.url() === "about:blank");
-          try {
-            operation.required.add(blank ?? (await context.newPage()));
-          } catch {}
-        }
+        if (current.length || !operation.eligibleForReplacement)
+          await clearPreviousPages(operation).catch(() => {});
       }
-      await clearPreviousPages(operation).catch(() => {});
     }
   });
 }

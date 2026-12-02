@@ -17,10 +17,28 @@ import { resourceImageLimit } from "./resource-images";
 import { isTiebaArticleImageHost } from "./wechat";
 import { keyboardSkinDraftInput } from "./keyboard-skins";
 import { resourceInputSchema } from "./schemas";
+import { resourceKeywordsSchema } from "./resource-keywords";
 
 export const tiebaPublishingResourceLimit = 10;
 export const tiebaRepostLinkPlacementSchema = z.enum(["body", "comment"]);
 export const tiebaRepostCommentLimit = 800;
+export const tiebaRepostCommentHint = "🔗 👉🏻 见首评";
+
+export function withoutTiebaRepostCommentHint(body: string) {
+  const trimmed = body.trimEnd();
+  let content = trimmed;
+  let lastLine = content.lastIndexOf("\n") + 1;
+  while (content.slice(lastLine).trim() === tiebaRepostCommentHint) {
+    content = content.slice(0, lastLine).trimEnd();
+    lastLine = content.lastIndexOf("\n") + 1;
+  }
+  return content === trimmed ? body : content;
+}
+
+export function withTiebaRepostCommentHint(body: string) {
+  const content = withoutTiebaRepostCommentHint(body).trimEnd();
+  return content ? `${content}\n\n${tiebaRepostCommentHint}` : "";
+}
 
 export function tiebaRepostTargetAvailable(
   target: TiebaAutocareTarget,
@@ -51,6 +69,22 @@ export interface TiebaPublishingResource {
   shareVersion: number;
   matchedTerms: string[];
 }
+
+export function tiebaResourcePostLengthIssue(
+  title: string,
+  body: string,
+  manualRepost = false,
+) {
+  const titleLength = title.trim().length;
+  if (titleLength < 3 || title.length > 30)
+    return `标题当前 ${titleLength} 字，需为 3–30 字。`;
+  const bodyLength = body.trim().length;
+  if (!bodyLength && manualRepost) return "请填写转帖正文。";
+  if (!manualRepost && bodyLength < 80)
+    return `正文当前 ${bodyLength} 字，还需补充 ${80 - bodyLength} 字。`;
+  if (body.length > 10000) return `正文当前 ${bodyLength} 字，最多 10000 字。`;
+  return "";
+}
 export type TiebaPublishingStatus =
   | "draft"
   | "ready"
@@ -61,6 +95,7 @@ export type TiebaPublishingStatus =
 export interface TiebaPublishingDraft {
   id: string;
   sourceThreadId?: string;
+  repostOrder?: number;
   targetId: string;
   accountId: string;
   uid: string;
@@ -75,6 +110,9 @@ export interface TiebaPublishingDraft {
   linkPlacement?: z.infer<typeof tiebaRepostLinkPlacementSchema>;
   commentBody?: string;
   commentReceipt?: TiebaReplyReceipt;
+  commentSubmittedAt?: string;
+  automaticRepost?: boolean;
+  waitingForVerification?: "topic" | "comment";
   ruleNote: string;
   version: number;
   status: TiebaPublishingStatus;
@@ -89,6 +127,9 @@ export interface TiebaPublishingSnapshot {
   busy: boolean;
   repostCommentSupported?: boolean;
   repostIntakeSupported?: boolean;
+  repostBatchSupported?: boolean;
+  repostForumCopySupported?: boolean;
+  automaticRepostSupported?: boolean;
   accounts: WebsiteAccount[];
   targets: TiebaAutocareTarget[];
   repostTargetIds?: string[];
@@ -112,6 +153,22 @@ export const tiebaRepostIntakeSchema = resourceInputSchema.pick({
   searchKeywords: true,
 });
 export type TiebaRepostIntake = z.infer<typeof tiebaRepostIntakeSchema>;
+export const tiebaRepostOptimizeSchema = z.object({
+  forumName: z.string().trim().min(1).max(100).optional(),
+  title: z.string().trim().max(30),
+  body: z.string().max(10000),
+  resourceTitle: z.string().trim().min(1).max(200),
+  summary: z.string().max(30000),
+  keywords: resourceKeywordsSchema,
+  resourceIds: z
+    .array(z.string().min(1).max(150))
+    .max(tiebaPublishingResourceLimit),
+});
+export type TiebaRepostOptimizeInput = z.infer<typeof tiebaRepostOptimizeSchema>;
+export interface TiebaRepostCopy {
+  title: string;
+  body: string;
+}
 export const tiebaRepostTransferSchema = z.object({
   url: z.string().max(4000),
   code: z.string().max(30),
@@ -172,10 +229,10 @@ export interface TiebaRepostResource {
   job: Pick<Job, "id" | "stage" | "error" | "errorCode"> | null;
   imageCount?: number;
 }
-export const tiebaRepostSaveSchema = z.object({
+const repostTargetId = z.string().regex(/^tiebatarget_[\w-]+$/);
+const repostVersion = z.number().int().positive();
+const repostContent = z.object({
   threadId: repostThreadId,
-  version: z.number().int().positive().optional(),
-  targetId: z.string().regex(/^tiebatarget_[\w-]+$/),
   copyIds: z
     .array(z.string().min(1).max(150))
     .min(1)
@@ -188,6 +245,27 @@ export const tiebaRepostSaveSchema = z.object({
     .max(resourceImageLimit)
     .optional(),
 });
+export const tiebaRepostSaveSchema = z.union([
+  repostContent.extend({
+    targetIds: z.array(repostTargetId).min(1),
+    targetCopies: z.array(repostContent.pick({ title: true, body: true }).extend({
+      targetId: repostTargetId,
+    })).optional(),
+    draftVersions: z.array(
+      z.object({ id: identifier, version: repostVersion }),
+    ),
+  }).refine(({ targetIds, targetCopies = [] }) =>
+    new Set(targetCopies.map(({ targetId }) => targetId)).size === targetCopies.length &&
+    targetCopies.every(({ targetId }) => targetIds.includes(targetId)),
+    { path: ["targetCopies"], message: "逐吧稿件必须对应所选贴吧且不能重复。" },
+  ),
+  repostContent.extend({
+    targetId: repostTargetId,
+    version: repostVersion.optional(),
+    targetIds: z.never().optional(),
+    targetCopies: z.never().optional(),
+  }),
+]);
 export const tiebaPublishingQuerySchema = z.object({
   query: z.string().trim().max(100).default(""),
 });
@@ -243,6 +321,10 @@ export interface TiebaPublishingContract {
   "tieba.publishing.repostImages": {
     args: z.infer<typeof tiebaRepostImagesSchema>;
     value: TiebaRepostImageResult;
+  };
+  "tieba.publishing.optimizeRepost": {
+    args: TiebaRepostOptimizeInput;
+    value: TiebaRepostCopy;
   };
   "tieba.publishing.saveRepost": Contract<
     z.infer<typeof tiebaRepostSaveSchema>

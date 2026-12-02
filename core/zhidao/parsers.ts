@@ -1,3 +1,4 @@
+import { formatShareCopyText } from "../../shared/share-link-text";
 import { AppError } from "../errors";
 import { zhidaoQuestionTitleLimit } from "../../shared/zhidao-content";
 
@@ -128,7 +129,7 @@ export function safeHtmlAnswer(text: string, link = "", code = "") {
   return (
     body +
     (link
-      ? `<p>相关资料：${escape(link)}${code ? ` 提取码：${escape(code)}` : ""}</p>`
+      ? `<p>相关资料：${escape(formatShareCopyText(link, code)).replace(/\n/g, "<br/>")}</p>`
       : "")
   );
 }

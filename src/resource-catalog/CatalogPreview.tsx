@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import type { CatalogSnapshot } from "../../shared/resource-catalog";
+import { formatShareLink } from "../../shared/share-link-text";
 import { ipc } from "../api/client";
 import { Button, Empty, SearchField } from "../ui/primitives";
 import { Pagination } from "../ui/Pagination";
@@ -242,34 +243,40 @@ export function CatalogPreview({
                       </td>
                       <td>
                         <div className="catalog-resource-links">
-                          {item.links.map((link) => (
-                            <div
-                              className="catalog-resource-link"
-                              key={link.url}
-                            >
-                              <Button
-                                size="compact"
-                                title={link.url}
-                                onClick={() =>
-                                  void ipc("system.external", {
-                                    url: link.url,
-                                  }).catch((e) =>
-                                    notify(
-                                      e instanceof Error
-                                        ? e.message
-                                        : "无法打开链接。",
-                                      "error",
-                                    ),
-                                  )
-                                }
+                          {item.links.map((link) => {
+                            const display = formatShareLink(
+                              link.url,
+                              link.code,
+                            );
+                            return (
+                              <div
+                                className="catalog-resource-link"
+                                key={link.url}
                               >
-                                {link.provider} · 查看资源
-                              </Button>
-                              {link.code ? (
-                                <small>提取码：{link.code}</small>
-                              ) : null}
-                            </div>
-                          ))}
+                                <Button
+                                  size="compact"
+                                  title={display.url}
+                                  onClick={() =>
+                                    void ipc("system.external", {
+                                      url: display.url,
+                                    }).catch((e) =>
+                                      notify(
+                                        e instanceof Error
+                                          ? e.message
+                                          : "无法打开链接。",
+                                        "error",
+                                      ),
+                                    )
+                                  }
+                                >
+                                  {link.provider} · 查看资源
+                                </Button>
+                                {display.code ? (
+                                  <small>提取码：{display.code}</small>
+                                ) : null}
+                              </div>
+                            );
+                          })}
                         </div>
                       </td>
                       {onRemove ? (

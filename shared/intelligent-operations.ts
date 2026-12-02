@@ -165,6 +165,10 @@ export interface OperationsSnapshot {
     model: string;
     configured: boolean;
     dailyBudgetMicros: number | null;
+    serviceProvider?: import("./ai-providers").AiProvider;
+    currency?: import("./ai-providers").AiCurrency;
+    /** Native agent authorization continues to use the OpenRouter USD cap. */
+    openrouterDailyBudgetMicros?: number | null;
   };
   logFolder: string;
 }

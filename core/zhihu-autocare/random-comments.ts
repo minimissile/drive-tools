@@ -222,7 +222,7 @@ export async function executeAutocareRandomComment(
   } catch (error) {
     if (h.closed()) return;
     const uncertain = !!h.db.get(
-      "SELECT id FROM api_calls WHERE phase=? AND endpoint='openrouter' AND status IN ('reserved','uncertain') LIMIT 1",
+      "SELECT id FROM api_calls WHERE phase=? AND endpoint IN ('openrouter','siliconflow') AND status IN ('reserved','uncertain') LIMIT 1",
       `zhihu_autocare:${job.id}`,
     );
     job.status = uncertain

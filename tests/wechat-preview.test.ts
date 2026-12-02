@@ -176,7 +176,7 @@ test("网盘资源单独排版，保留多条地址、提取码和自定义说�
   const html = wechatHtml(body);
   assert.match(html, />夸克网盘资源<\/p>/);
   assert.match(html, />课程附件<\/p>/);
-  assert.match(html, />提取码：abcd<\/p>/);
+  assert.doesNotMatch(html, />提取码：abcd<\/p>/);
   assert.equal((html.match(/复制链接到浏览器打开/g) ?? []).length, 1);
   assert.equal((html.match(/点击文末“阅读原文”打开资源/g) ?? []).length, 1);
   for (const url of [

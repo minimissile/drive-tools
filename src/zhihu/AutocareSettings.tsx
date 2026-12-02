@@ -7,6 +7,7 @@ import {
 import { Button, Empty, Field } from "../ui/primitives";
 import { CheckboxField } from "../ui/CheckboxField";
 import { AutocareAccountTargets } from "./AutocareAccountTargets";
+import { formatMoney } from "../lib/format";
 
 export function AutocareSettings({
   snapshot: s,
@@ -285,7 +286,7 @@ export function AutocareSettings({
               {cfg.generationsPerDay} 次 · 全局AI日预算
               {s.globalAiBudgetMicros === null
                 ? "未设置金额上限"
-                : ` $${(s.globalAiBudgetMicros / 1e6).toFixed(2)}`}
+                : ` ${formatMoney(s.globalAiBudgetMicros, s.globalAiBudgetCurrency ?? "USD")}`}
             </span>
             <span>
               采集今日剩余 {s.requestsRemaining}/{s.requestsLimit} 次 ·{" "}

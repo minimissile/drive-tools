@@ -31,7 +31,7 @@ test("旧模板0至4输出逐字兼容，历史未知保存不被新增样式影
       );
     }
   }
-  assert.equal(wechatHtml(body), wechatHtml(body, 4));
+  assert.equal(wechatHtml(body, 8), wechatHtml(body, 4));
   assert.equal(defaultWechatTemplate, "classic");
 });
 
@@ -149,7 +149,8 @@ test("冰蓝资源卡突出标题、完整地址、提取码和阅读原文提�
     html,
     /color:#174d79;font-weight:600;text-decoration:underline[^>]+>https:\/\/pan.quark.cn\/s\/entry\?pwd=AB12<\/a>/,
   );
-  assert.match(html, /background-color:#d7eafb[^>]+>提取码：CD34<\/p>/);
+  assert.match(html, /1other\?pwd=CD34<\/a>/);
+  assert.doesNotMatch(html, /提取码：CD34/);
   assert.match(
     html,
     /font-weight:700;line-height:1.6;color:#174d79;">点击文末“阅读原文”打开资源<\/p>/,
@@ -165,16 +166,25 @@ test("每个模板覆盖全部已接入网盘，模板注册不依赖文章或�
     assert.equal(wechatTemplateSchema.parse(id), id);
     assert.equal(getWechatTemplate(id).id, id);
     for (const provider of providerIds) {
-      const url = `https://${providerSpecs[provider].shareHost}/s/fixture123?pwd=AB12`;
+      const url =
+        provider === "cmcc"
+          ? "https://yun.139.com/shareweb/#/w/i/fixture123&pwd=AB12"
+          : `https://${providerSpecs[provider].shareHost}/s/fixture123?pwd=AB12`;
       const html = wechatHtml(
         `入口链接：[查看资源](${url})`,
         undefined,
         undefined,
         id,
       );
-      assert(html.includes(`href="${url}"`));
+      assert(html.includes(`href="${url.replace(/&/g, "&amp;")}"`));
       assert.match(html, /点击文末“阅读原文”打开资源/);
-      assert(html.includes(providerSpecs[provider].name + "网盘资源"));
+      assert(
+        html.includes(
+          provider === "cmcc"
+            ? "移动云盘资源"
+            : providerSpecs[provider].name + "网盘资源",
+        ),
+      );
     }
   }
   assert.throws(() => wechatTemplateSchema.parse("unknown-template"));

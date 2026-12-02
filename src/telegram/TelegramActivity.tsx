@@ -24,6 +24,7 @@ export function TelegramFees({
       <h3>AI 分类费用</h3>
       {fees ? (
         <>
+          {fees.siliconflow ? <small>OpenRouter 已确认费用</small> : null}
           <dl>
             <div>
               <dt>今日</dt>
@@ -39,6 +40,31 @@ export function TelegramFees({
               ? `${fees.pending} 笔费用待确认`
               : "全部电报频道 · 已确认"}
           </small>
+          {fees.siliconflow ? (
+            <>
+              <small>硅基流动 · 人民币估算</small>
+              <dl>
+                <div>
+                  <dt>今日估算</dt>
+                  <dd>
+                    {formatMoney(fees.siliconflow.todayEstimatedMicros, "CNY")}
+                  </dd>
+                </div>
+                <div>
+                  <dt>累计估算</dt>
+                  <dd>
+                    {formatMoney(fees.siliconflow.totalEstimatedMicros, "CNY")}
+                  </dd>
+                </div>
+              </dl>
+              <small>
+                {fees.siliconflow.unknown
+                  ? `另有 ${fees.siliconflow.unknown} 笔未报价；`
+                  : ""}
+                服务商实扣未返回
+              </small>
+            </>
+          ) : null}
         </>
       ) : (
         <small>

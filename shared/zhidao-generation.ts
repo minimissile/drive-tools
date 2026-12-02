@@ -1,3 +1,4 @@
+import { formatShareCopyText } from "./share-link-text";
 import { z } from "zod";
 import { answerStyle } from "./answer-styles";
 import { zhidaoQuestionTitleLimit } from "./zhidao-content";
@@ -302,7 +303,7 @@ export function generationHtml(
     .filter(Boolean)
     .map((p) => `<p>${escape(p)}</p>`)
     .join("");
-  const link = `<p>相关资料：${escape(resource.link)}${resource.code ? ` 提取码：${escape(resource.code)}` : ""}</p>`;
+  const link = `<p>相关资料：${escape(formatShareCopyText(resource.link, resource.code)).replace(/\n/g, "<br/>")}</p>`;
   return (
     (rules.linkPosition === "first" ? link + paragraphs : paragraphs + link) +
     (rules.includeImage && resource.image

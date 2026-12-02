@@ -297,6 +297,45 @@
   margin-top: 0;
 }
 
+.tieba-repost-batch {
+  margin: var(--space-3) 0;
+}
+
+.tieba-repost-batch-heading,
+.tieba-repost-batch li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.tieba-repost-batch ol {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tieba-repost-batch li {
+  min-height: var(--control-compact-height);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.tieba-repost-batch li[aria-current="step"] {
+  background: var(--blue-bg);
+}
+
+.tieba-repost-batch li > strong,
+.tieba-repost-forum-copy {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.tieba-repost-forum-copy {
+  justify-content: flex-start;
+  text-align: left;
+}
+
 .tieba-repost-target-help,
 .tieba-repost-comment {
   margin-top: var(--space-3);

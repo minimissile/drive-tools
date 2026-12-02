@@ -6,9 +6,10 @@ import {
   wechatResourceCards,
 } from "./wechat-resource-cards";
 
-export const wechatTypesettingVersion = 8;
+export const wechatTypesettingVersion = 9;
 
 function providerName(url: URL) {
+  if (url.hostname === "yun.139.com") return "移动云盘";
   const host =
     (
       {
@@ -32,6 +33,7 @@ export function typesetWechatHtml(
     resourceBlocks?: boolean;
     templateId?: WechatTemplateId;
     templateVersion?: number;
+    combineShareCodes?: boolean;
   } = {},
 ) {
   const { bodyStyle, styles, resource, sectionLayout } = getWechatTemplate(
@@ -94,11 +96,24 @@ export function typesetWechatHtml(
         url.href === options.readMoreUrl
           ? "点击文末“阅读原文”打开资源"
           : "复制链接到浏览器打开";
-      return wechatResourceCard(href, title, code, help, resource);
+      return wechatResourceCard(
+        href,
+        title,
+        code,
+        help,
+        resource,
+        options.combineShareCodes,
+      );
     },
   );
   const currentResources = options.resourceBlocks
-    ? wechatResourceCards(resources, isResource, options.readMoreUrl, resource)
+    ? wechatResourceCards(
+        resources,
+        isResource,
+        options.readMoreUrl,
+        resource,
+        options.combineShareCodes,
+      )
     : resources;
   const styled = currentResources.replace(
     /<(h[2-6]|p|strong|blockquote|ul|ol|li|a|img|hr|pre|code)(?=[ >])([^>]*)>/g,

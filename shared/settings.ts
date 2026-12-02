@@ -3,6 +3,7 @@ import { z } from "zod";
 /** Only connection keys editable on the settings page may be read by the form. */
 export const settingsSecretKind = z.enum([
   "openrouter",
+  "siliconflow",
   "bit",
   "pipix:tikhub",
   "5118:longtail",

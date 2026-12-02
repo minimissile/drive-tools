@@ -8,7 +8,8 @@ import type { BrowserContext, Page, Locator } from "playwright-core";
 import type { WebsiteAccount } from "../../shared/website-accounts";
 import { AppError } from "../errors";
 import { officialBrowserPage } from "../browser-pages";
-import { verifyBitTieba } from "./browser-session";
+import { verifyBitTieba, type TiebaPageViewer } from "./browser-session";
+import { tiebaPageIdentityScript } from "./identity";
 import { openTiebaTemporaryPage } from "./browser-tabs";
 
 /** A background forum can stop producing the animation frames used by a
@@ -38,14 +39,51 @@ export async function clickTiebaControl(control: Locator) {
 export async function assertTiebaViewer(
   context: BrowserContext,
   expectedUid: string,
+  forumName?: string,
 ) {
-  const state = await verifyBitTieba(context);
-  if (!state.hasSession || !state.uid)
+  const state = await verifyBitTieba(context, forumName);
+  assertExpectedViewer(state.hasSession ? state.uid : null, expectedUid);
+}
+
+export async function assertTiebaEditorViewer(
+  page: Page,
+  expectedUid: string,
+  forumName: string,
+) {
+  let viewer: TiebaPageViewer | null;
+  try {
+    viewer = await page.evaluate(tiebaPageIdentityScript());
+  } catch (error) {
+    const classified = tiebaPageError(error);
+    if (classified instanceof AppError) throw classified;
+    throw new AppError(
+      "TIEBA_IDENTITY_FAILED",
+      "未能在当前贴吧页面核实账号，请在原浏览器检查登录或完成验证后重试。",
+    );
+  }
+  if (viewer?.openUidOnly) {
+    const checked = await verifyBitTieba(page.context(), forumName);
+    if (checked.tiebaOpenUid !== viewer.uid)
+      throw new AppError(
+        "TIEBA_IDENTITY_UNVERIFIED",
+        "官网编辑页与后台核验的贴吧登录身份不同，请在原浏览器检查后重试。",
+      );
+    assertExpectedViewer(checked.uid, expectedUid);
+  } else {
+    assertExpectedViewer(viewer?.uid, expectedUid);
+  }
+}
+
+function assertExpectedViewer(
+  uid: string | null | undefined,
+  expectedUid: string,
+) {
+  if (!uid)
     throw new AppError(
       "TIEBA_LOGIN_REQUIRED",
       "贴吧登录已失效，请在该账号的官方窗口重新登录。",
     );
-  if (state.uid !== expectedUid)
+  if (uid !== expectedUid)
     throw new AppError(
       "TIEBA_IDENTITY_MISMATCH",
       "贴吧当前身份与任务账号不一致，已停止执行。",
@@ -56,8 +94,13 @@ export async function assertTiebaViewer(
 export async function withTiebaBusinessPage<T>(
   context: BrowserContext,
   action: (page: Page, go: (url: string) => Promise<void>) => Promise<T>,
+  protectOnView = false,
 ) {
-  const page = await openTiebaTemporaryPage(context).catch((error) => {
+  const page = await openTiebaTemporaryPage(
+    context,
+    undefined,
+    protectOnView,
+  ).catch((error) => {
     throw tiebaPageError(error);
   });
   captureTiebaModernPage(page);

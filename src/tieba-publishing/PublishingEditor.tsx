@@ -1,3 +1,4 @@
+import { formatShareCopyText } from "../../shared/share-link-text";
 import { tiebaAccountLabel } from "../tieba/account-label";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
@@ -352,7 +353,7 @@ export function PublishingEditor({
       `围绕“${value.keyword || "学习资料"}”整理了以下资源，供有需要的吧友查阅。`,
       ...selectedResources.map(
         (resource, index) =>
-          `${index + 1}. ${resource.title}\n${resource.summary ? `资料说明：${resource.summary.slice(0, 500)}\n` : ""}网盘链接：${resource.url}${resource.code ? `\n提取码：${resource.code}` : ""}`,
+          `${index + 1}. ${resource.title}\n${resource.summary ? `资料说明：${resource.summary.slice(0, 500)}\n` : ""}网盘链接：${formatShareCopyText(resource.url, resource.code)}`,
       ),
       "资料内容请以链接中的实际文件为准；如有整理建议，欢迎在本帖补充。",
     ].join("\n\n");

@@ -1,3 +1,4 @@
+import { aiPurposeConfigured } from "../../shared/ai-providers";
 import { AiIcon } from "../ui/AiIcon";
 import { useEffect, useRef, useState } from "react";
 
@@ -133,7 +134,7 @@ export function WeiboTask({ detail }: { detail: WeiboMarketingDetail }) {
                 }
               />
               <Button
-                disabled={busy > 0 || !data!.settings.openrouterConfigured}
+                disabled={busy > 0 || !aiPurposeConfigured(data!.settings, "copy")}
                 onClick={() => void generated()}
               >
                 <AiIcon size={15} />
@@ -150,7 +151,7 @@ export function WeiboTask({ detail }: { detail: WeiboMarketingDetail }) {
                 onValueChange={attach}
               />
             </div>
-            {!data!.settings.openrouterConfigured ? (
+            {!aiPurposeConfigured(data!.settings, "copy") ? (
               <p className="muted">
                 尚未配置
                 AI，可直接手工编辑并使用资源封面；需要生成时到连接与设置配置。

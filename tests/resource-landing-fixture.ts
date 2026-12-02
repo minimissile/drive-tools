@@ -91,6 +91,25 @@ export function source(): LandingSource {
     fingerprint: "a".repeat(64),
   };
 }
+
+export function introductionArticle(): LandingDraft {
+  return {
+    title: "人情世故指南 PDF 资料介绍",
+    description: "如果你正在找人际相处方面的资料，可以先看看这份名为人情世故指南的 PDF，再决定要不要保存。",
+    summary: "这是资源库记录的一份人际相处主题的 PDF。文件记录显示只有一项，方便你在网盘先核对文件再按需保留。",
+    highlights: [],
+    sections: [
+      {
+        heading: "打开前先看文件名",
+        kind: "facts",
+        evidenceIds: ["file-1"],
+        body: "清单里记录的是人情世故指南 PDF。如果你在找这个主题的资料，打开网盘后可以对照文件名确认，再判断是否适合自己。",
+      },
+    ],
+    faq: [],
+  };
+}
+
 export function document(): PublishedLanding {
   return {
     schemaVersion: 1,

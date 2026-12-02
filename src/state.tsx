@@ -237,6 +237,7 @@ const pages: Page[] = [
 export type SettingsSection =
   | "sources"
   | "resource-links"
+  | "resource-mcp"
   | "ai"
   | "traffic"
   | "costs"

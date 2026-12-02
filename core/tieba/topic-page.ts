@@ -1,4 +1,5 @@
 import { AppError } from "../errors";
+import { shareLinkHosts } from "../../shared/share-link-text";
 import { normalizeTiebaForumName } from "../../shared/tieba-forums";
 import type { TiebaTopicReceipt } from "../../shared/tieba-topics";
 import type { TiebaTopicEvidence, TiebaTopicPayload } from "./topic-types";
@@ -63,7 +64,7 @@ export const tiebaTopicPageScript = String.raw`(() => {
         if(node.tagName==='BR')return '\n';
         if(node.tagName==='A'){
           const label=(node.innerText||node.textContent||'').trim(),href=(node.getAttribute('href')||'').trim();
-          if(label==='网页链接'&&directShare(href)){replacedLinkHrefs.push(href);return href;}
+          if((label==='网页链接'||label==='网盘链接')&&directShare(href)){replacedLinkHrefs.push(href);return href;}
         }
         const value=[...node.childNodes].map(linkedText).join('');
         return /^(block|flex|grid|list-item|table.*)$/.test(style.display)?'\n'+value+'\n':value;
@@ -285,6 +286,45 @@ export function topicUnknown(
     message,
   };
 }
+export function tiebaReceiptLinkLabel(label: string) {
+  return label === "网页链接" || label === "网盘链接";
+}
+
+/** Read the official wrapper's destination without opening it. */
+export function tiebaReceiptLinkTarget(href: string) {
+  const url = URL.parse(href);
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.port
+  )
+    return null;
+  if (
+    url.origin !== "https://tieba.baidu.com" ||
+    url.pathname !== "/mo/q/checkurl"
+  )
+    return href;
+  if (
+    url.hash ||
+    url.searchParams.getAll("url").length !== 1 ||
+    [...url.searchParams.keys()].some(
+      (key) => key !== "url" && key !== "urlrefer",
+    )
+  )
+    return null;
+  const target = url.searchParams.get("url")!;
+  const share = URL.parse(target);
+  return share?.protocol === "https:" &&
+    !share.username &&
+    !share.password &&
+    !share.port &&
+    Object.hasOwn(shareLinkHosts, share.hostname)
+    ? target
+    : null;
+}
+
 export function topicReceiptBody(
   post: TiebaTopicPageSnapshot["topicPosts"][number],
   expected: string,
@@ -293,20 +333,9 @@ export function topicReceiptBody(
     expected.match(/https?:\/\/[^\s<>"'，。；）)]+/giu) ?? [];
   // Displayed URL text alone cannot prove where an official anchor points.
   for (const link of post.links ?? []) {
-    if (link.text === "网页链接" || /https?:\/\//iu.test(link.text)) {
-      if (!expectedLinks.includes(link.href)) return null;
-      try {
-        const url = new URL(link.href);
-        if (
-          url.protocol !== "https:" ||
-          url.username ||
-          url.password ||
-          url.port
-        )
-          return null;
-      } catch {
-        return null;
-      }
+    if (tiebaReceiptLinkLabel(link.text) || /https?:\/\//iu.test(link.text)) {
+      const target = tiebaReceiptLinkTarget(link.href);
+      if (!target || !expectedLinks.includes(target)) return null;
     }
   }
   if (topicText(post.text) === topicText(expected)) return post.text;

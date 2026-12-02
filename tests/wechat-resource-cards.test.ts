@@ -1,3 +1,4 @@
+import { formatShareAccessUrl } from "../shared/share-link-text";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { providerIds, providerSpecs } from "../shared/providers";
@@ -14,7 +15,10 @@ const prefixes = [
 ];
 for (const provider of providerIds) {
   test(`${providerSpecs[provider].name}：资源卡片覆盖所有入口写法、命名链接与提取码`, () => {
-    const url = `https://${providerSpecs[provider].shareHost}/s/fixture_123?pwd=Ab12&from=article`;
+    const url =
+      provider === "cmcc"
+        ? "https://yun.139.com/shareweb/#/w/i/fixture_123&pwd=Ab12"
+        : `https://${providerSpecs[provider].shareHost}/s/fixture_123?pwd=Ab12&from=article`;
     assert.equal(parseShare(url).provider, provider);
     assert(isWechatResourceUrl(new URL(url)));
     for (const prefix of prefixes) {
@@ -25,11 +29,19 @@ for (const provider of providerIds) {
           /border-radius:12px/,
           `${provider}: ${prefix} ${label}`,
         );
-        assert.match(html, /提取码：Ab12/);
+        assert.doesNotMatch(html, /提取码：Ab12/);
         assert.match(html, /点击文末“阅读原文”打开资源/);
         if (label === "查看资源" && (!prefix || prefix === "入口链接🔗："))
-          assert(html.includes(`>${providerSpecs[provider].name}网盘资源</p>`));
-        assert(html.includes(`href="${url.replace(/&/g, "&amp;")}"`));
+          assert(
+            html.includes(
+              `>${provider === "cmcc" ? "移动云盘资源" : `${providerSpecs[provider].name}网盘资源`}</p>`,
+            ),
+          );
+        assert(
+          html.includes(
+            `href="${formatShareAccessUrl(url, "Ab12").replace(/&/g, "&amp;")}"`,
+          ),
+        );
       }
     }
   });
@@ -75,8 +87,9 @@ test("一段多个网盘分别成卡，保留各自说明、地址与提取码",
   const html = wechatHtml(body);
   assert.equal((html.match(/border-radius:12px/g) ?? []).length, 2);
   assert.match(html, /备用附件 · 备用资料/);
-  assert.match(html, /提取码：AB12/);
-  assert.match(html, /密码：CD34/);
+  assert.match(html, /1first\?pwd=AB12/);
+  assert.match(html, /second\?pwd=CD34/);
+  assert.doesNotMatch(html, /提取码：AB12|密码：CD34/);
   assert.equal((html.match(/点击文末/g) ?? []).length, 1);
   assert.equal((html.match(/复制链接到浏览器打开/g) ?? []).length, 1);
 });

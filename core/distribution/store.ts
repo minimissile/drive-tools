@@ -7,13 +7,15 @@ import type {
   DistributionReadiness,
   DistributionRunState,
   DistributionBatch,
-  DistributionEvent,
+  DistributionRecord,
   DistributionPage,
   DistributionRunSettings,
 } from "../../shared/distribution";
 import { qqqBatchCategoryKey } from "../../shared/distribution-qqq-categories";
 import {
   distributionDefaultRunSettings,
+  distributionIssueStatuses,
+  distributionNoteLimit,
   distributionPlatform,
   distributionPlatforms,
   listedDistributionPlatforms,
@@ -41,7 +43,6 @@ export interface RunRow {
 export interface DistributionTaskOutcome {
   status: DistributionStatus;
   message: string;
-  receipt?: string;
 }
 const taskColumns = `id,platform_id platformId,share_record_id shareRecordId,resource_id resourceId,
   copy_id copyId,split_item_id splitItemId,title,provider,share_url shareUrl,share_version shareVersion,
@@ -130,6 +131,9 @@ export class DistributionStore {
         "程序已重启。请准备全库链接并检查登录后继续；不会自动开始远端投稿。",
         at,
       );
+      this.db.run(
+        "DELETE FROM distribution_attempts WHERE sent_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day')",
+      );
     });
   }
   run(platformId: DistributionPlatformId): RunRow {
@@ -186,9 +190,12 @@ export class DistributionStore {
     this.db.setSetting(`distribution:run-settings:${platformId}`, value);
     return value;
   }
-  submittedAttempts(platformId: DistributionPlatformId, since: string) {
+  submittedAttempts(platformId: DistributionPlatformId, since: string, forProgress = false) {
+    const filter = platformId === "yiso" && forProgress
+      ? " AND EXISTS (SELECT 1 FROM distribution_tasks t WHERE t.id=distribution_attempts.task_id AND t.yiso_has_code=0)"
+      : "";
     return this.db.get<{ n: number }>(
-      "SELECT COUNT(*) n FROM distribution_attempts WHERE platform_id=? AND sent_at>=?",
+      `SELECT COUNT(*) n FROM distribution_attempts WHERE platform_id=? AND sent_at>=?${filter}`,
       platformId,
       since,
     )!.n;
@@ -204,10 +211,11 @@ export class DistributionStore {
     const since = new Date(Date.now() - 86400000).toISOString();
     return listedDistributionPlatforms.map((platform) => {
       const run = this.run(platform.id);
+      const filter = platform.id === "yiso" ? " AND yiso_has_code=0" : "";
       const counts: Record<string, number> = Object.fromEntries(
         this.db
           .all<{ status: string; n: number }>(
-            "SELECT status,COUNT(*) n FROM distribution_tasks WHERE platform_id=? GROUP BY status",
+            `SELECT status,COUNT(*) n FROM distribution_tasks WHERE platform_id=?${filter} GROUP BY status`,
             platform.id,
           )
           .map((row) => [row.status, row.n]),
@@ -216,24 +224,28 @@ export class DistributionStore {
         alias: "",
         note: "",
       });
+      const unresolved = counts.ready && (counts.uncertain || counts.submitting ||
+        (filter && this.db.get(
+          "SELECT 1 FROM distribution_tasks WHERE platform_id='yiso' AND yiso_has_code=1 AND status IN ('uncertain','submitting') LIMIT 1",
+        )));
       return {
         platform,
         ...settings,
         settings: this.runSettings(platform.id),
         historyTotal: Object.values(counts).reduce((a, b) => a + b, 0),
         total: this.db.get<{ n: number }>(
-          "SELECT COUNT(*) n FROM distribution_tasks WHERE platform_id=? AND (status NOT IN ('skipped','skipped_access','superseded') OR accepted_at IS NOT NULL)",
+          `SELECT COUNT(*) n FROM distribution_tasks WHERE platform_id=?${filter} AND (status NOT IN ('skipped','skipped_access','superseded') OR accepted_at IS NOT NULL)`,
           platform.id,
         )!.n,
         delivered: this.db.get<{ n: number }>(
-          "SELECT COUNT(*) n FROM distribution_tasks WHERE platform_id=? AND accepted_at IS NOT NULL",
+          `SELECT COUNT(*) n FROM distribution_tasks WHERE platform_id=?${filter} AND accepted_at IS NOT NULL`,
           platform.id,
         )!.n,
         pending:
-          counts.ready && (counts.uncertain || counts.submitting)
+          unresolved
             ? this.db.get<{ n: number }>(
                 `SELECT COUNT(*) n FROM distribution_tasks
-               WHERE platform_id=? AND status='ready' AND ${noUnresolvedResource}`,
+               WHERE platform_id=?${filter} AND status='ready' AND ${noUnresolvedResource}`,
                 platform.id,
               )!.n
             : (counts.ready ?? 0),
@@ -254,10 +266,11 @@ export class DistributionStore {
           (counts.submitting ?? 0) +
           (counts.waiting_verification ?? 0),
         resourceCount: this.db.get<{ n: number }>(
-          "SELECT COUNT(DISTINCT resource_id) n FROM distribution_task_sources WHERE platform_id=?",
+          `SELECT COUNT(DISTINCT resource_id) n FROM distribution_task_sources WHERE platform_id=?
+            ${filter ? "AND EXISTS (SELECT 1 FROM distribution_tasks t WHERE t.id=distribution_task_sources.task_id AND t.yiso_has_code=0)" : ""}`,
           platform.id,
         )!.n,
-        submittedToday: this.submittedAttempts(platform.id, since),
+        submittedToday: this.submittedAttempts(platform.id, since, true),
         readiness: run.readiness
           ? (JSON.parse(run.readiness) as DistributionReadiness)
           : null,
@@ -286,35 +299,27 @@ export class DistributionStore {
       shareKey,
     );
   }
-  event(
+  setTaskStatus(
     taskId: string,
     status: DistributionStatus,
-    note: string,
-    receipt = "",
-    url = "",
+    note = "",
+    reference = "",
   ) {
-    if (["submitted", "processing", "reviewing", "published"].includes(status))
-      this.db.run(
-        "UPDATE distribution_tasks SET accepted_at=COALESCE(accepted_at,?),submitted_at=COALESCE(submitted_at,?) WHERE id=?",
-        now(),
-        now(),
-        taskId,
-      );
+    const at = now();
+    const acceptedAt = ["submitted", "processing", "reviewing", "published"].includes(status)
+      ? at
+      : null;
     this.db.run(
-      "UPDATE distribution_tasks SET status=?,message=?,updated_at=? WHERE id=?",
+      `UPDATE distribution_tasks SET status=?,message=?,updated_at=?,
+       accepted_at=COALESCE(accepted_at,?),submitted_at=COALESCE(submitted_at,?),
+       result_reference=COALESCE(NULLIF(?,''),result_reference) WHERE id=?`,
       status,
-      note.slice(0, 2000),
-      now(),
+      distributionIssueStatuses.includes(status) ? note.trim().slice(0, distributionNoteLimit) : "",
+      at,
+      acceptedAt,
+      acceptedAt,
+      reference,
       taskId,
-    );
-    this.db.run(
-      "INSERT INTO distribution_events(task_id,status,note,receipt,url,at) VALUES(?,?,?,?,?,?)",
-      taskId,
-      status,
-      note.slice(0, 2000),
-      receipt.slice(0, 500),
-      url.slice(0, 2000),
-      now(),
     );
   }
   sync(source: ShareSource, platformId: DistributionPlatformId) {
@@ -331,7 +336,7 @@ export class DistributionStore {
           task.status !== "blocked" &&
           !this.usableAlias(task)
         )
-          this.event(
+          this.setTaskStatus(
             task.id,
             "blocked",
             "该本人分享当前未就绪，未向平台提交。修复后重新准备全库链接。",
@@ -349,7 +354,7 @@ export class DistributionStore {
         pending.has(this.get(binding.task_id).status) &&
         !this.usableAlias(this.get(binding.task_id))
       )
-        this.event(
+        this.setTaskStatus(
           binding.task_id,
           "blocked",
           "本人分享地址无法识别，请先在资源库修复。",
@@ -383,11 +388,7 @@ export class DistributionStore {
             task.id,
           )
         )
-          this.event(
-            task.id,
-            "superseded",
-            "尚未投稿的旧链接已被资源库中的新分享替换。",
-          );
+          this.setTaskStatus(task.id, "superseded");
       } else {
         if (
           pending.has(task.status) ||
@@ -401,7 +402,7 @@ export class DistributionStore {
               task.id,
             );
           if (task.status === "blocked")
-            this.event(task.id, "ready", "本人分享已恢复，等待自动分发。");
+            this.setTaskStatus(task.id, "ready");
         }
         return;
       }
@@ -431,7 +432,6 @@ export class DistributionStore {
         at,
       );
       task = { id: taskId };
-      this.event(taskId, "ready", "已从资源库全量扫描入队，尚未投稿。");
     }
     this.db.run(
       "INSERT INTO distribution_task_sources VALUES(?,?,?,?,?,?,1) ON CONFLICT(task_id,share_record_id) DO UPDATE SET active=1",
@@ -450,7 +450,7 @@ export class DistributionStore {
         source.shareVersion,
         task.id,
       );
-      this.event(task.id, "ready", "此前未提交的分享重新出现，已恢复待分发。");
+      this.setTaskStatus(task.id, "ready");
     }
   }
   list(input: {
@@ -458,7 +458,7 @@ export class DistributionStore {
     status: string;
     query: string;
     page: number;
-  }): DistributionPage<DistributionTask> {
+  }): DistributionPage<DistributionRecord> {
     const clauses = ["platform_id=?"],
       values: (string | number)[] = [input.platformId];
     if (input.status === "skipped") {
@@ -488,8 +488,10 @@ export class DistributionStore {
       total,
       page,
       pageSize,
-      items: this.db.all<DistributionTask>(
-        `SELECT ${taskColumns} FROM distribution_tasks WHERE ${where} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`,
+      items: this.db.all<DistributionRecord>(
+        `SELECT id,title,provider,status,share_url shareUrl,updated_at updatedAt,message,
+           COALESCE(NULLIF(result_reference,''), (SELECT receipt FROM distribution_batches WHERE id=distribution_tasks.batch_id),'') reference
+         FROM distribution_tasks WHERE ${where} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`,
         ...values,
         pageSize,
         (page - 1) * pageSize,
@@ -497,33 +499,18 @@ export class DistributionStore {
     };
   }
   yisoAccessPage(after: number) {
-    return this.db.all<DistributionTask & { rowId: number }>(
-      `SELECT rowid rowId,${taskColumns} FROM distribution_tasks
-       WHERE rowid>? AND platform_id='yiso' AND accepted_at IS NULL
-         AND status IN ('ready','blocked','waiting_login','waiting_rules','skipped_access')
+    return this.db.all<DistributionTask & { rowId: number; acceptedAt: string | null }>(
+      `SELECT rowid rowId,accepted_at acceptedAt,${taskColumns} FROM distribution_tasks
+       WHERE rowid>? AND platform_id='yiso'
        ORDER BY rowid LIMIT 250`,
       after,
     );
   }
-  history(taskId: string, page: number): DistributionPage<DistributionEvent> {
-    this.get(taskId);
-    const total = this.db.get<{ n: number }>(
-      "SELECT COUNT(*) n FROM distribution_events WHERE task_id=?",
-      taskId,
-    )!.n;
-    const pageSize = 20,
-      actual = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
-    return {
-      total,
-      page: actual,
-      pageSize,
-      items: this.db.all<DistributionEvent>(
-        "SELECT id,at,status,note,receipt,url FROM distribution_events WHERE task_id=? ORDER BY id DESC LIMIT ? OFFSET ?",
-        taskId,
-        pageSize,
-        (actual - 1) * pageSize,
-      ),
-    };
+  setYisoHasCode(taskId: string, hasCode: boolean) {
+    this.db.run(
+      "UPDATE distribution_tasks SET yiso_has_code=? WHERE platform_id='yiso' AND id=? AND yiso_has_code<>?",
+      Number(hasCode), taskId, Number(hasCode),
+    );
   }
   batches(
     platformId: DistributionPlatformId,
@@ -540,7 +527,7 @@ export class DistributionStore {
       page: actual,
       pageSize,
       items: this.db.all<DistributionBatch>(
-        "SELECT id,status,item_count count,message,receipt,created_at createdAt,submitted_at submittedAt,completed_at completedAt FROM distribution_batches WHERE platform_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
+        "SELECT id,status,item_count count,message,receipt,created_at createdAt FROM distribution_batches WHERE platform_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
         platformId,
         pageSize,
         (actual - 1) * pageSize,
@@ -550,7 +537,7 @@ export class DistributionStore {
   reconcileBatch(batchId: string | null) {
     if (!batchId) return;
     const unresolved = this.db.get<{ n: number }>(
-      "SELECT COUNT(*) n FROM distribution_batch_items i JOIN distribution_tasks t ON t.id=i.task_id WHERE i.batch_id=? AND t.status IN ('uncertain','submitting')",
+      "SELECT COUNT(*) n FROM distribution_tasks WHERE batch_id=? AND status IN ('uncertain','submitting')",
       batchId,
     )!.n;
     if (!unresolved)
@@ -637,29 +624,21 @@ export class DistributionStore {
   }
   createBatch(platformId: DistributionPlatformId, tasks: DistributionTask[]) {
     const batchId = id("distribution_batch");
+    const at = now();
     this.db.transaction(() => {
       this.db.run(
         "INSERT INTO distribution_batches(id,platform_id,status,item_count,created_at) VALUES(?,?,'preparing',?,?)",
         batchId,
         platformId,
         tasks.length,
-        now(),
+        at,
       );
       for (const task of tasks) {
         this.db.run(
-          "INSERT INTO distribution_batch_items VALUES(?,?)",
+          "UPDATE distribution_tasks SET batch_id=?,status='preparing',message='',updated_at=? WHERE id=?",
           batchId,
+          at,
           task.id,
-        );
-        this.db.run(
-          "UPDATE distribution_tasks SET batch_id=? WHERE id=?",
-          batchId,
-          task.id,
-        );
-        this.event(
-          task.id,
-          "preparing",
-          "正在准备已入库链接，尚未向平台提交。",
         );
       }
     });
@@ -668,6 +647,12 @@ export class DistributionStore {
   sent(batchId: string, tasks: DistributionTask[]) {
     const at = now();
     this.db.transaction(() => {
+      if (tasks.length)
+        this.db.run(
+          "DELETE FROM distribution_attempts WHERE platform_id=? AND sent_at<strftime('%Y-%m-%dT%H:%M:%fZ',?,'-1 day')",
+          tasks[0].platformId,
+          at,
+        );
       this.retainMembers(batchId, tasks);
       this.db.run(
         "UPDATE distribution_batches SET status='submitting',submitted_at=?,item_count=? WHERE id=?",
@@ -676,7 +661,7 @@ export class DistributionStore {
         batchId,
       );
       for (const task of tasks) {
-        this.event(task.id, "submitting", "提交请求即将发出，等待平台回执。");
+        this.setTaskStatus(task.id, "submitting");
         this.db.run(
           "INSERT INTO distribution_attempts VALUES(?,?,?,?,?)",
           `${batchId}:${task.id}`,
@@ -702,7 +687,7 @@ export class DistributionStore {
       this.db.run(
         "UPDATE distribution_batches SET status=?,message=?,receipt=?,completed_at=?,item_count=? WHERE id=?",
         status,
-        message.slice(0, 2000),
+        message.trim().slice(0, distributionNoteLimit),
         receipt.slice(0, 500),
         at,
         tasks.length,
@@ -712,11 +697,10 @@ export class DistributionStore {
         const outcome = outcomes?.get(task.id);
         const taskStatus =
           outcome?.status ?? (status === "partial" ? "uncertain" : status);
-        this.event(
+        this.setTaskStatus(
           task.id,
           taskStatus,
           outcome?.message ?? message,
-          outcome?.receipt ?? receipt,
         );
         if (
           [
@@ -739,11 +723,6 @@ export class DistributionStore {
     const selected = JSON.stringify(tasks.map((task) => task.id));
     this.db.run(
       "UPDATE distribution_tasks SET batch_id=NULL WHERE batch_id=? AND id NOT IN (SELECT value FROM json_each(?))",
-      batchId,
-      selected,
-    );
-    this.db.run(
-      "DELETE FROM distribution_batch_items WHERE batch_id=? AND task_id NOT IN (SELECT value FROM json_each(?))",
       batchId,
       selected,
     );

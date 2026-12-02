@@ -1,4 +1,13 @@
-import { withBrowserPageOperation } from "./browser-page-operation";
+import {
+  BitBrowserWindowModes,
+  readBitBrowserMode,
+} from "./bitbrowser-window-mode";
+import type { BitWindowMode } from "../shared/bitbrowser";
+import {
+  withBrowserPageOperation,
+  hasBrowserPageDraft,
+  requireOperationPage,
+} from "./browser-page-operation";
 import { chromium, type BrowserContext } from "playwright-core";
 import type { BrowserBinding } from "../shared/types";
 import { validateEditorUrl, validateLoopback } from "./links";
@@ -93,7 +102,125 @@ export class BitBrowser {
       action: () => Promise<T>,
     ) => Promise<T>,
     private existingEndpoint = existingBitBrowserEndpoint,
+    private readWindowMode?: (
+      connector: string,
+      profileId: string,
+    ) => BitWindowMode | null,
   ) {}
+  async preferredWindowMode(profileId: string, expectedUrl?: string) {
+    const connector = (await this.config()).url;
+    if (expectedUrl && connector !== expectedUrl)
+      throw new AppError(
+        "BIT_CONNECTION_CHANGED",
+        "比特连接已变化，请刷新后重试。",
+      );
+    return this.readWindowMode?.(connector, profileId) ?? null;
+  }
+  private launchArgs(headless: boolean) {
+    return headless
+      ? [
+          "--headless",
+          "--enable-automation",
+          "--panxu-drive-headless",
+          this.lifecycle.token,
+        ]
+      : [this.lifecycle.token];
+  }
+  private async profilePid(profileId: string, connector: string) {
+    const response = (
+      await this.call("/browser/pids", { ids: [profileId] }, connector)
+    ).data;
+    if (!response || typeof response !== "object" || Array.isArray(response))
+      throw new AppError(
+        "BIT_PROFILE_STATUS_UNKNOWN",
+        "无法确认浏览器运行状态，请刷新后重试。",
+      );
+    const raw = response[profileId];
+    if (
+      raw !== undefined &&
+      ((typeof raw !== "number" && typeof raw !== "string") ||
+        (typeof raw === "string" && !raw.trim()))
+    )
+      throw new AppError(
+        "BIT_PROFILE_STATUS_UNKNOWN",
+        "浏览器进程状态未知，请检查比特连接。",
+      );
+    const pid = Number(raw ?? 0);
+    if (!Number.isSafeInteger(pid) || pid < 0)
+      throw new AppError(
+        "BIT_PROFILE_STATUS_UNKNOWN",
+        "浏览器进程状态未知，请检查比特连接。",
+      );
+    return pid;
+  }
+  private async modeEndpoint(profileId: string, connector: string) {
+    if ((await this.config()).url !== connector)
+      throw new AppError(
+        "BIT_CONNECTION_CHANGED",
+        "比特连接已变化，请刷新后重试。",
+      );
+    const existing = await this.existingEndpoint(profileId);
+    if (existing) return existing;
+    if (!(await this.profilePid(profileId, connector))) return null;
+    const ports = (await this.call("/browser/ports", {}, connector)).data;
+    const port = Number(ports?.[profileId]);
+    if (!Number.isSafeInteger(port) || port < 1 || port > 65535)
+      throw new AppError(
+        "BIT_MODE_UNKNOWN",
+        "未读取到当前窗口的调试端口，请检查比特连接。",
+      );
+    const version = await this.requestJson(
+      `http://127.0.0.1:${port}/json/version`,
+      {},
+      5000,
+    );
+    const endpoint = String(version.webSocketDebuggerUrl ?? "");
+    const debug = validateLoopback(endpoint, true);
+    if (
+      !["ws:", "wss:"].includes(debug.protocol) ||
+      Number(debug.port) !== port
+    )
+      throw new AppError(
+        "BIT_DEBUG_ADDRESS",
+        "浏览器调试地址与所选环境不一致。",
+      );
+    return endpoint;
+  }
+  private windowModes() {
+    return new BitBrowserWindowModes({
+      endpoint: (id, connector) => this.modeEndpoint(id, connector),
+      pid: (id, connector) => this.profilePid(id, connector),
+      close: (id, connector) => this.closeProfile(id, connector),
+      busy: (id, connector) =>
+        this.lifecycle.info(this.lifecycle.key(connector, id)).busy,
+      open: (id, connector, mode) =>
+        this.withProfile(
+          id,
+          async (context) => {
+            const page =
+              context
+                .pages()
+                .find(
+                  (page) => !page.isClosed() && page.url() === "about:blank",
+                ) ?? (await context.newPage());
+            requireOperationPage(context, page);
+          },
+          connector,
+          { mode, replacePages: true },
+        ),
+    });
+  }
+  windowModeStatus(profileId: string, connector: string) {
+    return this.windowModes().status(profileId, connector);
+  }
+  changeWindowMode(
+    profileId: string,
+    connector: string,
+    mode: BitWindowMode,
+    beforeChange: () => void,
+  ) {
+    return this.windowModes().change(profileId, connector, mode, beforeChange);
+  }
   private async call(path: string, data: unknown = {}, expectedUrl?: string) {
     const config = await this.config();
     if (expectedUrl !== undefined && config.url !== expectedUrl)
@@ -377,13 +504,17 @@ export class BitBrowser {
     action: (context: BrowserContext) => Promise<T>,
   ): Promise<T> {
     validateEditorUrl(binding.platform, binding.editorUrl);
-    const run = () => this.withProfile(binding.windowId, action);
+    const run = () =>
+      this.withProfile(binding.windowId, action, undefined, {
+        replacePages: true,
+      });
     return this.lease ? this.lease(binding, run) : run();
   }
   async withProfile<T>(
     profileId: string,
     action: (context: BrowserContext) => Promise<T>,
     expectedUrl?: string,
+    options: { replacePages?: boolean; mode?: BitWindowMode } = {},
   ): Promise<T> {
     const config = await this.config();
     const connector = expectedUrl ?? config.url;
@@ -398,6 +529,8 @@ export class BitBrowser {
         "INVALID_LOCAL_URL",
         "比特接口应填写服务根地址，不包含路径。",
       );
+    const preference =
+      options.mode ?? this.readWindowMode?.(connector, profileId) ?? null;
     const key = this.lifecycle.key(connector, profileId);
     this.lifecycle.begin(key);
     try {
@@ -415,7 +548,7 @@ export class BitBrowser {
               loadExtensions: true,
               ignoreDefaultUrls: true,
               newPageUrl: "about:blank",
-              args: [this.lifecycle.token],
+              args: this.launchArgs(preference === "headless"),
             },
             connector,
           );
@@ -449,6 +582,19 @@ export class BitBrowser {
         const context = browser.contexts()[0];
         if (!context)
           throw new AppError("BIT_CONTEXT_MISSING", "未连接到指定指纹窗口。");
+        if (preference) {
+          const mode = await readBitBrowserMode(
+            browser,
+            endpoint,
+            profileId,
+            () => this.profilePid(profileId, connector),
+          );
+          if (!mode || mode.headless !== (preference === "headless"))
+            throw new AppError(
+              "BIT_MODE_MISMATCH",
+              "浏览器当前模式与所选模式不一致，请在窗口详情中切换模式后重试。",
+            );
+        }
         await this.lifecycle.attach(
           key,
           endpoint,
@@ -474,6 +620,7 @@ export class BitBrowser {
             context,
             () => action(context),
             () => this.lifecycle.canCleanOperation(key),
+            options.replacePages ?? (launched || undefined),
           );
         } finally {
           await this.lifecycle.cleanOperationPages(key, context);
@@ -487,7 +634,7 @@ export class BitBrowser {
       this.lifecycle.end(key);
     }
   }
-  /** Never replace an already-open user's window or silently use headful mode for drive requests. */
+  /** Adopt an idle associated window. The saved mode controls fresh launches. */
   async withDriveProfile<T>(
     profileId: string,
     allowHeadful: boolean,
@@ -498,7 +645,10 @@ export class BitBrowser {
     expectedUrl?: string,
   ): Promise<T> {
     const connector = expectedUrl ?? (await this.config()).url;
+    const preference = this.readWindowMode?.(connector, profileId) ?? null;
     const key = this.lifecycle.key(connector, profileId);
+    if (this.lifecycle.info(key).busy)
+      throw new AppError("ENVIRONMENT_BUSY", "关联浏览器环境正在执行其他操作。");
     this.lifecycle.begin(key);
     try {
       const profile = (
@@ -521,12 +671,7 @@ export class BitBrowser {
           "/browser/open",
           {
             id: profileId,
-            args: [
-              "--headless",
-              "--enable-automation",
-              "--panxu-drive-headless",
-              this.lifecycle.token,
-            ],
+            args: this.launchArgs(preference !== "headful"),
             loadExtensions: true,
             ignoreDefaultUrls: true,
             newPageUrl: "about:blank",
@@ -547,41 +692,23 @@ export class BitBrowser {
         noDefaults: true,
       });
       try {
-        const cdp = await browser.newBrowserCDPSession();
-        let mode: BrowserProcessMode | null = null;
-        try {
-          const args = (await cdp.send("Browser.getBrowserCommandLine"))
-            .arguments;
-          mode = {
-            headless: args.some(
-              (v) => v === "--headless" || v.startsWith("--headless="),
-            ),
-            owned: args.includes("--panxu-drive-headless"),
-          };
-        } catch {
-          const processes = (
-            await this.call("/browser/pids", { ids: [profileId] }, expectedUrl)
-          ).data;
-          mode = await browserProcessMode(
-            Number(processes?.[profileId]),
-            profileId,
-            Number(debug.port),
-            debug.pathname,
+        let mode = await readBitBrowserMode(browser, endpoint, profileId, () =>
+          this.profilePid(profileId, connector),
+        );
+        if (
+          launched && preference &&
+          (!mode || mode.headless !== (preference === "headless"))
+        )
+          throw new AppError(
+            "BIT_MODE_MISMATCH",
+            "浏览器当前模式与所选模式不一致，请在窗口详情中切换模式后重试。",
           );
-        } finally {
-          await cdp.detach().catch(() => {});
-        }
         if (!mode && !allowHeadful)
           throw new AppError(
             "BIT_HEADLESS_UNKNOWN",
-            "无法读取此比特环境的运行状态，请在浏览器环境中选择关闭窗口并转为后台，再核验登录。",
+            "无法核验关联浏览器的运行状态，请检查该环境后重试。",
           );
         mode ??= { headless: false, owned: false };
-        if (!allowHeadful && !mode.headless)
-          throw new AppError(
-            "BIT_HEADFUL_OPEN",
-            "此比特环境的可见窗口仍在运行。完成登录后请手动关闭该环境，再核验后台登录；盘序不会替你关闭窗口。",
-          );
         const context = browser.contexts()[0];
         if (!context)
           throw new AppError("BIT_CONTEXT_MISSING", "未连接到指定比特环境。");
@@ -610,6 +737,7 @@ export class BitBrowser {
             context,
             () => action(context, mode),
             () => this.lifecycle.canCleanOperation(key),
+            launched,
           );
         } finally {
           await this.lifecycle.cleanOperationPages(key, context);
@@ -628,7 +756,18 @@ export class BitBrowser {
     const mode = await this.withDriveProfile(
       profileId,
       true,
-      async (_context, mode) => mode,
+      async (context, mode) => {
+        if (mode.headless && mode.owned) {
+          for (const page of context.pages()) {
+            if (!page.isClosed() && (await hasBrowserPageDraft(page)))
+              throw new AppError(
+                "BIT_DRAFT_PROTECTED",
+                "此后台环境包含未提交草稿或无法确认的编辑状态，已保留窗口。请先处理草稿，再打开可见窗口。",
+              );
+          }
+        }
+        return mode;
+      },
       expectedUrl,
     );
     if (mode.headless && !mode.owned)

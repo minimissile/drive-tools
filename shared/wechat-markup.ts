@@ -21,7 +21,7 @@ export const wechatImageFilePattern = /^[a-f0-9]{64}\.(png|jpg|gif)$/;
 export const wechatCoverFilePattern = /^cover\/([a-f0-9]{64})$/;
 
 /** Recognizes supported share URLs without importing backend parsing or state. */
-export function isWechatResourceUrl(url: URL) {
+function isLegacyWechatResourceUrl(url: URL) {
   return (
     ["http:", "https:"].includes(url.protocol) &&
     !url.username &&
@@ -32,6 +32,20 @@ export function isWechatResourceUrl(url: URL) {
       (["pan.baidu.com", "yun.baidu.com"].includes(url.hostname) &&
         url.pathname === "/share/init" &&
         /^[a-zA-Z0-9_-]+$/.test(url.searchParams.get("surl") ?? "")))
+  );
+}
+
+export function isWechatResourceUrl(url: URL) {
+  return (
+    isLegacyWechatResourceUrl(url) ||
+    (url.protocol === "https:" &&
+      !url.username &&
+      !url.password &&
+      !url.port &&
+      url.hostname === "yun.139.com" &&
+      (/^\/w\/i\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) ||
+        (url.pathname === "/shareweb/" &&
+          /^#\/w\/i\/[A-Za-z0-9_-]+(?=[?&]|$)/.test(url.hash))))
   );
 }
 
@@ -85,7 +99,10 @@ export function linkifyWechatMarkdown(body: string) {
   }
   return result + prose(body.slice(offset));
 }
-function visibleResourceLinks(html: string) {
+function visibleResourceLinks(
+  html: string,
+  isResource = isLegacyWechatResourceUrl,
+) {
   // WeChat may strip external anchor attributes. Keep resource URLs, including
   // extraction-code parameters, visible so the saved draft remains usable.
   return html.replace(
@@ -93,7 +110,7 @@ function visibleResourceLinks(html: string) {
     (anchor, opening: string, href: string, label: string) => {
       try {
         const url = new URL(href.replace(/&amp;/g, "&"));
-        if (!isWechatResourceUrl(url) || label.includes(href)) return anchor;
+        if (!isResource(url) || label.includes(href)) return anchor;
         return `${opening}${label}（${href}）</a>`;
       } catch {
         return anchor;
@@ -159,19 +176,23 @@ export function wechatHtml(
   templateId?: WechatTemplateId,
 ) {
   if (version < 1) return wechatLegacyHtml(body);
+  const isResource =
+    version >= 9 ? isWechatResourceUrl : isLegacyWechatResourceUrl;
   return visibleResourceLinks(
-    typesetWechatHtml(
-      articleHtml(body, isWechatImageUrl),
-      isWechatResourceUrl,
-      {
-        readMoreUrl:
-          version >= 2 ? (readMoreResourceUrl ?? wechatReadMoreUrl(body)) : "",
-        compactLists: version >= 2,
-        entryLabels: version >= 3,
-        resourceBlocks: version >= 4,
-        templateId: version >= 5 ? templateId : undefined,
-        templateVersion: version,
-      },
-    ),
+    typesetWechatHtml(articleHtml(body, isWechatImageUrl), isResource, {
+      readMoreUrl:
+        version >= 2
+          ? (readMoreResourceUrl ??
+            wechatReadMoreUrls(body, isResource)[0] ??
+            "")
+          : "",
+      compactLists: version >= 2,
+      entryLabels: version >= 3,
+      resourceBlocks: version >= 4,
+      templateId: version >= 5 ? templateId : undefined,
+      templateVersion: version,
+      combineShareCodes: version >= 9,
+    }),
+    isResource,
   );
 }

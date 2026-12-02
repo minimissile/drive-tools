@@ -10,6 +10,7 @@ import {
 import { resourceCategoryOptions } from "../../shared/resource-categories";
 import {
   normalizeResourceKeywords,
+  preserveResourceTitleMarks,
   resourceSeedLimit,
 } from "../../shared/resource-keywords";
 import { Button, Field, Panel } from "../ui/primitives";
@@ -33,7 +34,7 @@ export const emptyRepostIntake: RepostIntakeDraft = {
 
 export function repostIntakeKeywords(title: string): IntakeKeywordDraft {
   const titles = normalizeResourceKeywords(
-    Array.from(title.matchAll(/《([^《》\n]+)》/gu), (match) => match[1]),
+    Array.from(title.matchAll(/《[^《》\n]+》/gu), (match) => match[0]),
     resourceSeedLimit,
   );
   const seeds = titles.length
@@ -150,6 +151,9 @@ export function RepostIntake({
         running={searching}
         onRunningChange={onSearchingChange}
         appendResults
+        formatCandidate={(word) =>
+          preserveResourceTitleMarks(word, `${value.title}\n${value.keywords.seeds}\n${value.keywords.text}`)
+        }
         showResourceTitle={false}
       />
     </>

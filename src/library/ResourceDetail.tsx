@@ -64,9 +64,14 @@ export function ResourceDetail({
       Date.parse(shareCheck.checkedAt) >= Date.parse(copy.shareVerifiedAt))
       ? shareCheck
       : undefined;
-  const checkedAt = currentCheck?.checkedAt ?? copy.shareVerifiedAt;
-  const shareMessage =
+  const checkedAt =
     share.state === "valid"
+      ? copy.shareVerifiedAt
+      : currentCheck?.checkedAt ?? copy.shareVerifiedAt;
+  const shareMessage =
+    share.state === "valid" && currentCheck?.status === "unavailable"
+      ? `本次检查未完成，${currentCheck.message}`
+      : share.state === "valid"
       ? null
       : currentCheck?.status !== "valid"
         ? currentCheck?.message || copy.error

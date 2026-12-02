@@ -68,6 +68,8 @@ export function editorValueForDraft(draft: Draft): StudioEditorValue {
   };
 }
 export interface MediaModel {
+  serviceProvider?: import("./ai-providers").AiProvider;
+  currency?: import("./ai-providers").AiCurrency;
   id: string;
   name: string;
   kind: "image" | "video";
@@ -85,6 +87,8 @@ export interface MediaModel {
   pricingError?: string;
 }
 export interface StudioJob {
+  serviceProvider?: import("./ai-providers").AiProvider;
+  currency?: import("./ai-providers").AiCurrency;
   superseded?: boolean;
   id: string;
   draftId: string;
@@ -133,7 +137,7 @@ export const mediaSubmitInput = z.object({
   draftId: z.string().max(100),
   kind: z.enum(["image", "video"]),
   slot: z.number().int().min(0).max(7).default(0),
-  model: z.string().trim().max(150).default(""),
+  model: z.string().trim().max(200).default(""),
   reserveMicros: z.number().int().min(1000).max(1_000_000_000),
   duration: z.number().int().min(1).max(60).default(8),
   resolution: z.string().max(20).default("720p"),

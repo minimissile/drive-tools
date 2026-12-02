@@ -381,10 +381,7 @@ export function createSharingHandlers(
       const share = await readSavedCopyShare(services.repo, services.secrets, resource, copy);
       // Copy only the saved address; checking health is a separate explicit action.
       return {
-        text:
-          share.provider === "baidu" || share.provider === "xunlei"
-            ? shareUrlWithCode(share.url, share.code)
-            : formatShareCopyText(share.url, share.code),
+        text: formatShareCopyText(share.url, share.code),
       };
     },
     "copies.check": async (object) => {

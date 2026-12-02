@@ -18,7 +18,7 @@ import { SecretStore } from "./secrets";
 import { AiService } from "./ai";
 import { id, now } from "./database";
 import { AppError, safeMessage, ServiceHttpError } from "./errors";
-import { readLimited } from "./http";
+import { readLimited, readLimitedBytes } from "./http";
 import { budgetDayStart } from "./traffic";
 import { localTemplate } from "./templates";
 import { platformSpecs } from "../shared/platforms";
@@ -41,6 +41,19 @@ import { readResourceCover } from "./cover-assets";
 import { loadMediaModelCatalog } from "./media-model-catalog";
 import { describeMediaError, mediaRejectionReason } from "./media-errors";
 import type { AppPorts } from "./ports";
+import {
+  aiModelId,
+  aiProviderForModel,
+  aiProviderDetails,
+  type AiProvider,
+} from "../shared/ai-providers";
+import {
+  loadSiliconflowMediaModels,
+  siliconflowAssetUrl,
+  siliconflowMediaBase,
+  siliconflowMediaPayload,
+  siliconflowVideoResponse,
+} from "./siliconflow-media";
 
 const base = "https://openrouter.ai/api/v1";
 const imageGenerationUrl = `${base}/images`;
@@ -74,7 +87,7 @@ async function mediaJson(
   if (!response.ok) {
     const error = new ServiceHttpError(
       response.status,
-      `素材接口请求失败（HTTP ${response.status}）：${String(data.error?.message ?? data.error ?? "").slice(0, 200)}`,
+      `素材接口请求失败（HTTP ${response.status}）：${String(data.error?.message ?? data.message ?? data.error ?? "").slice(0, 200)}`,
       [400, 401, 402, 403, 404, 422, 429].includes(response.status)
         ? "MEDIA_REJECTED"
         : "MEDIA_UNCERTAIN",
@@ -90,14 +103,24 @@ async function mediaJson(
 }
 
 export function studioMediaRequest(imageFetch?: AppPorts["openrouterFetch"]) {
-  return (url: string, init?: RequestInit) =>
-    mediaJson(
+  return (url: string, init?: RequestInit) => {
+    const target = new URL(url);
+    const siliconflow =
+      target.origin === "https://api.siliconflow.cn" &&
+      [
+        "/v1/models",
+        "/v1/images/generations",
+        "/v1/video/submit",
+        "/v1/video/status",
+      ].includes(target.pathname);
+    return mediaJson(
       url,
       init,
-      url === imageGenerationUrl && init?.method === "POST"
+      siliconflow || (url === imageGenerationUrl && init?.method === "POST")
         ? imageFetch
         : undefined,
     );
+  };
 }
 
 export class StudioService {
@@ -203,14 +226,40 @@ export class StudioService {
     this.changed();
     return true;
   }
-  async models(): Promise<MediaModel[]> {
-    const models = await loadMediaModelCatalog(
-      this.request,
-      this.repo.db.setting<MediaModel[]>("studio:modelCatalog", []),
-      this.repo.db.setting<Record<string, string>>("ai:modelIssues", {}),
-    );
-    this.repo.db.setSetting("studio:modelCatalog", models);
-    return models;
+  async models(provider: AiProvider = "openrouter"): Promise<MediaModel[]> {
+    const previous = this.repo.db.setting<MediaModel[]>(
+        "studio:modelCatalog",
+        [],
+      ),
+      issues = this.repo.db.setting<Record<string, string>>(
+        "ai:modelIssues",
+        {},
+      );
+    let models: MediaModel[];
+    if (provider === "siliconflow") {
+      const key = await this.secrets.get(provider);
+      if (!key)
+        throw new AppError(
+          "API_KEY_REQUIRED",
+          "请先保存硅基流动 API Key，再刷新素材模型。",
+        );
+      models = await loadSiliconflowMediaModels(this.request, key, issues);
+    } else {
+      models = await loadMediaModelCatalog(
+        this.request,
+        previous.filter((model) => aiProviderForModel(model.id) === provider),
+        issues,
+      );
+    }
+    // Refresh owns only its provider, including when both providers refresh in parallel.
+    const combined = [
+      ...this.repo.db
+        .setting<MediaModel[]>("studio:modelCatalog", [])
+        .filter((model) => aiProviderForModel(model.id) !== provider),
+      ...models,
+    ];
+    this.repo.db.setSetting("studio:modelCatalog", combined);
+    return combined;
   }
   async create(raw: unknown): Promise<Draft> {
     const input = studioCreateInput.parse(raw),
@@ -537,9 +586,14 @@ export class StudioService {
         ["pending", "in_progress", "submitting"].includes(existing.status))
     )
       return existing;
-    const key = await this.secrets.get("openrouter");
+    const provider = aiProviderForModel(model.id),
+      providerInfo = aiProviderDetails[provider];
+    const key = await this.secrets.get(provider);
     if (!key)
-      throw new AppError("API_KEY_REQUIRED", "请先配置OpenRouter Key。");
+      throw new AppError(
+        "API_KEY_REQUIRED",
+        `请先配置${providerInfo.label} API Key。`,
+      );
     let referenceData: string | null = null;
     if (input.referenceCover) {
       const resource = this.repo.getResource(draft.resourceId);
@@ -560,6 +614,8 @@ export class StudioService {
       id: id("media"),
       draftId: draft.id,
       kind: input.kind,
+      serviceProvider: provider,
+      currency: providerInfo.currency,
       slot: input.slot,
       model: model.id,
       prompt,
@@ -585,6 +641,7 @@ export class StudioService {
         job.callId,
         `studio_${job.kind}`,
         input.reserveMicros,
+        provider,
       );
       this.invalidate(draft.id);
       if (input.regenerate && existing?.status === "uncertain")
@@ -661,7 +718,7 @@ export class StudioService {
           String(response.error?.message ?? response.error).slice(0, 300),
         );
       if (input.kind === "image") {
-        const bytes = await this.decodeImage(response);
+        const bytes = await this.decodeImage(response, provider);
         await this.storeAsset(job, bytes, "png");
       } else {
         if (
@@ -678,7 +735,8 @@ export class StudioService {
           ? response.status
           : "pending";
         this.save(job);
-        if (response.status === "completed") await this.download(job, key);
+        if (response.status === "completed")
+          await this.download(job, key, response.results?.videos?.[0]?.url);
         if (response.status === "failed") {
           job.status = "failed";
           job.error = "视频生成失败，请核对服务商任务与费用。";
@@ -755,21 +813,41 @@ export class StudioService {
     callId: string,
     phase: string,
     reserveMicros: number,
+    provider: AiProvider = "openrouter",
   ) {
+    const dayStart = budgetDayStart();
     const used = this.repo.db.get<{ n: number }>(
-        "SELECT coalesce(sum(coalesce(reserved_micros,estimated_micros,0)),0) n FROM api_calls WHERE endpoint='openrouter' AND created_at>=? AND status IN ('reserved','success','uncertain')",
-        budgetDayStart(),
+        "SELECT coalesce(sum(coalesce(reserved_micros,estimated_micros,0)),0) n FROM api_calls WHERE endpoint=? AND created_at>=? AND status IN ('reserved','success','uncertain')",
+        provider,
+        dayStart,
       )!.n,
-      budget = this.repo.db.setting<number | null>("dailyAiBudgetMicros", null);
+      budget = this.repo.db.setting<number | null>(
+        provider === "siliconflow"
+          ? "dailySiliconflowBudgetMicros"
+          : "dailyAiBudgetMicros",
+        null,
+      );
+    if (
+      provider === "siliconflow" &&
+      budget != null &&
+      this.repo.db.get(
+        "SELECT id FROM api_calls WHERE endpoint='siliconflow' AND created_at>=? AND status IN ('reserved','success','uncertain') AND reserved_micros IS NULL AND estimated_micros IS NULL LIMIT 1",
+        dayStart,
+      )
+    )
+      throw new AppError(
+        "AI_BUDGET_UNCERTAIN",
+        "硅基流动今日已有金额未知的调用，无法核对当前人民币预算；请先核对这些调用的费用，尚未提交素材生成。",
+      );
     if (budget != null && used + reserveMicros > budget)
       throw new AppError(
         "AI_BUDGET_EXCEEDED",
-        "今日AI美元预算不足，尚未提交素材生成。",
+        `${aiProviderDetails[provider].label}今日${provider === "siliconflow" ? "人民币" : "美元"}预算不足，尚未提交素材生成。`,
       );
     this.repo.db.run(
       "INSERT INTO api_calls(id,endpoint,phase,units,estimated_micros,reserved_micros,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
       callId,
-      "openrouter",
+      provider,
       phase,
       1,
       reserveMicros,
@@ -795,19 +873,51 @@ export class StudioService {
     key: string,
     payload: Record<string, unknown>,
   ) {
+    const provider = aiProviderForModel(String(payload.model));
     return this.request(
-      kind === "image" ? imageGenerationUrl : `${base}/videos`,
+      provider === "siliconflow"
+        ? `${siliconflowMediaBase}/${kind === "image" ? "images/generations" : "video/submit"}`
+        : kind === "image"
+          ? imageGenerationUrl
+          : `${base}/videos`,
       {
         method: "POST",
         headers: {
           Authorization: `Bearer ${key}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(
+          provider === "siliconflow"
+            ? siliconflowMediaPayload(kind, payload)
+            : { ...payload, model: aiModelId(String(payload.model)) },
+        ),
       },
+    ).then((response) =>
+      provider === "siliconflow" && kind === "video"
+        ? siliconflowVideoResponse(response)
+        : response,
     );
   }
-  private async decodeImage(response: Record<string, any>) {
+  private async decodeImage(
+    response: Record<string, any>,
+    provider: AiProvider = "openrouter",
+  ): Promise<Buffer> {
+    if (provider === "siliconflow") {
+      const responseUrl = siliconflowAssetUrl(response.images?.[0]?.url);
+      const image = await this.fetchBinary(responseUrl, {
+        redirect: "error",
+        signal: AbortSignal.timeout(120_000),
+      });
+      if (!image.ok)
+        throw new AppError(
+          "MEDIA_DOWNLOAD_FAILED",
+          `硅基流动图片下载失败（HTTP ${image.status}），请核对平台记录，避免重复生成。`,
+        );
+      const bytes = await readLimitedBytes(image, 32 * 1024 * 1024);
+      return this.decodeImage({
+        data: [{ b64_json: bytes.toString("base64") }],
+      });
+    }
     const raw = response.data?.[0]?.b64_json;
     if (
       typeof raw !== "string" ||
@@ -840,22 +950,32 @@ export class StudioService {
     return bytes;
   }
   private billing(job: StudioJob, response: Record<string, any>) {
-    const value = this.recordMediaBilling(job.callId, response);
+    const value = this.recordMediaBilling(
+      job.callId,
+      response,
+      job.serviceProvider ?? aiProviderForModel(job.model),
+    );
     if (value != null) job.costMicros = value;
   }
-  private recordMediaBilling(callId: string, response: Record<string, any>) {
-    const value = cost(response.usage?.cost);
+  private recordMediaBilling(
+    callId: string,
+    response: Record<string, any>,
+    provider: AiProvider = "openrouter",
+  ) {
+    // SiliconFlow documents token/asset usage, not an authoritative currency cost.
+    const value = provider === "openrouter" ? cost(response.usage?.cost) : null;
     if (
       value != null ||
       response.status === "completed" ||
-      Array.isArray(response.data)
+      Array.isArray(response.data) ||
+      (provider === "siliconflow" && Array.isArray(response.images))
     )
       this.repo.db.run(
         "UPDATE api_calls SET status='success',confirmed_micros=coalesce(?,confirmed_micros),reserved_micros=coalesce(?,reserved_micros),message=? WHERE id=?",
         value,
         value,
         value == null
-          ? "素材接口未返回实际费用，保留美元预留。"
+          ? `素材接口未返回实际费用，保留${provider === "siliconflow" ? "人民币" : "美元"}预留。`
           : "素材接口返回usage.cost，美元实费已记录。",
         callId,
       );
@@ -900,6 +1020,11 @@ export class StudioService {
       throw new AppError(
         "MEDIA_REFERENCE_MODEL",
         "请在连接与设置中选择支持参考图的默认图片模型。",
+      );
+    if (aiProviderForModel(model.id) === "siliconflow")
+      throw new AppError(
+        "MEDIA_RESERVE_REQUIRED",
+        "硅基流动图片模型未提供可核对报价。请在内容工作室填写单次人民币预算预留后生成，再选用已保存的图片。",
       );
     const key = await this.secrets.get("openrouter");
     if (!key)
@@ -1024,23 +1149,42 @@ export class StudioService {
     return task;
   }
   private async performPoll(job: StudioJob) {
-    const key = await this.secrets.get("openrouter");
+    const provider = job.serviceProvider ?? aiProviderForModel(job.model);
+    const key = await this.secrets.get(provider);
     if (!key || fingerprint(key) !== job.keyFingerprint)
       throw new AppError(
         "MEDIA_KEY_CHANGED",
-        "请使用提交此任务时的OpenRouter Key查询，避免混用账户。",
+        `请使用提交此任务时的${aiProviderDetails[provider].label} API Key查询，避免混用账户。`,
       );
     if (job.checkedAt && Date.now() - Date.parse(job.checkedAt) < 10_000)
       return job;
     job.checkedAt = now();
     this.save(job);
     try {
-      const response = await this.request(
-        `${base}/videos/${encodeURIComponent(job.remoteId!)}`,
-        { headers: { Authorization: `Bearer ${key}` } },
+      const raw = await this.request(
+        provider === "siliconflow"
+          ? `${siliconflowMediaBase}/video/status`
+          : `${base}/videos/${encodeURIComponent(job.remoteId!)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${key}`,
+            ...(provider === "siliconflow"
+              ? { "Content-Type": "application/json" }
+              : {}),
+          },
+          ...(provider === "siliconflow"
+            ? {
+                method: "POST",
+                body: JSON.stringify({ requestId: job.remoteId }),
+              }
+            : {}),
+        },
       );
+      const response =
+        provider === "siliconflow" ? siliconflowVideoResponse(raw) : raw;
       this.billing(job, response);
-      if (response.status === "completed") await this.download(job, key);
+      if (response.status === "completed")
+        await this.download(job, key, response.results?.videos?.[0]?.url);
       else if (["failed", "cancelled", "expired"].includes(response.status)) {
         job.status = "failed";
         job.error = clean(
@@ -1069,13 +1213,18 @@ export class StudioService {
     if (job.status === "completed") this.invalidate(job.draftId);
     return this.save(job);
   }
-  private async download(job: StudioJob, key: string) {
+  private async download(job: StudioJob, key: string, remoteUrl?: unknown) {
     job.status = "download_failed";
     this.save(job);
+    const provider = job.serviceProvider ?? aiProviderForModel(job.model);
     const response = await this.fetchBinary(
-      `${base}/videos/${encodeURIComponent(job.remoteId!)}/content?index=0`,
+      provider === "siliconflow"
+        ? siliconflowAssetUrl(remoteUrl)
+        : `${base}/videos/${encodeURIComponent(job.remoteId!)}/content?index=0`,
       {
-        headers: { Authorization: `Bearer ${key}` },
+        ...(provider === "openrouter"
+          ? { headers: { Authorization: `Bearer ${key}` } }
+          : {}),
         redirect: "error",
         signal: AbortSignal.timeout(120_000),
       },

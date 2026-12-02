@@ -1,3 +1,4 @@
+import { formatShareCopyText } from "../../shared/share-link-text";
 import { createHash } from "node:crypto";
 import {
   chmod,
@@ -464,7 +465,7 @@ export class WeiboMarketing {
       run.options.includeLink &&
         !includesOwnShareLink(draft.body, copy.shareUrl),
     );
-    const link = run.editorial?.linkFirst && pack.delivery?.position === "body" ? `链接：${pack.delivery.url}${pack.delivery.code ? `\n提取码：${pack.delivery.code}` : ""}` : "";
+    const link = run.editorial?.linkFirst && pack.delivery?.position === "body" ? `链接：${formatShareCopyText(pack.delivery.url, pack.delivery.code)}` : "";
     const text = weiboPostText(draft, link ? draft.body : pack.body, link),
       issue = weiboContentIssue(draft, text);
     if (issue) throw new AppError("WEIBO_CONTENT_REQUIRED", issue);

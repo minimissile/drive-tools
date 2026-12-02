@@ -253,6 +253,8 @@ export interface AutocareSnapshot extends AutocareState {
   listPagesPerRun: number;
   needsAttention: boolean;
   globalAiBudgetMicros: number | null;
+  globalAiProvider?: import("./ai-providers").AiProvider;
+  globalAiBudgetCurrency?: import("./ai-providers").AiCurrency;
   participation: {
     candidates: ZhihuParticipationCandidate[];
     activities: ZhihuParticipationActivity[];

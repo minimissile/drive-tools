@@ -30,22 +30,16 @@ export function tiebaCurrentUser(value: unknown) {
   };
 }
 
-export function tiebaHomeIdentityScript() {
+export function tiebaHomeIdentityScript(canonicalOnly = false) {
   return `(() => {
     if (location.origin !== 'https://tieba.baidu.com' || location.pathname !== '/') return null;
     const user = window.PageData?.user;
     if ([false, 0, '0'].includes(user?.is_login)) return null;
-    return (${tiebaCurrentUser.toString()})(user);
+    return (${tiebaCurrentUser.toString()})(${canonicalOnly ? "{ ...user, open_uid: undefined }" : "user"});
   })()`;
 }
 
-/** Read only the signed-in viewer on the official home page; never infer identity from a profile URL. */
-export function tiebaIdentityScript() {
-  return `(async () => {
-    if (location.origin !== 'https://tieba.baidu.com') return null;
-    const viewer = ${tiebaHomeIdentityScript()};
-    if (viewer) return viewer;
-    const read = async path => {
+const readIdentityJson = `async (path, limit = 128000) => {
       let response;
       try {
         response = await fetch(path, { credentials: 'include', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10000) });
@@ -56,11 +50,19 @@ export function tiebaIdentityScript() {
         throw Error('贴吧身份接口跳转至登录或验证页面，请在官方窗口完成验证后重试');
       if (!response.ok) throw Error('贴吧身份接口暂时不可用（HTTP ' + response.status + '）');
       const text = await response.text();
-      if (text.length > 128000) throw Error('贴吧身份响应异常');
+      if (text.length > limit) throw Error('贴吧身份响应异常');
       try { return JSON.parse(text); } catch {
         throw Error('贴吧身份接口未返回账号数据，请在官方窗口完成登录或安全验证后重试');
       }
-    };
+    }`;
+
+/** Read only the signed-in viewer on the official home page; never infer identity from a profile URL. */
+export function tiebaIdentityScript() {
+  return `(async () => {
+    if (location.origin !== 'https://tieba.baidu.com') return null;
+    const viewer = ${tiebaHomeIdentityScript()};
+    if (viewer) return viewer;
+    const read = ${readIdentityJson};
     let info;
     let identityError;
     try { info = (await read('/f/user/json_userinfo')).data; } catch (error) { identityError = error; }
@@ -76,6 +78,25 @@ export function tiebaIdentityScript() {
     if ([false, 0, '0'].includes(login.is_login)) return null;
     if (![true, 1, '1'].includes(login.is_login))
       throw Error('贴吧登录状态响应已变化，请稍后重试');
+    throw Error('未能读取贴吧当前账号的 UID，请在官方窗口完成登录或验证后重试');
+  })()`;
+}
+
+/** Read the current viewer; an open UID is a session alias, not a forum user ID. */
+export function tiebaPageIdentityScript(checkLogin = false) {
+  return `(async () => {
+    if (location.origin !== 'https://tieba.baidu.com') return null;
+    const read = ${readIdentityJson};
+    const currentUser = (${tiebaCurrentUser.toString()});
+    const { data } = await read('/f/user/json_userinfo');
+    const user = data?.user ?? data;
+    const canonical = currentUser({ ...user, open_uid: undefined });
+    if (canonical) return canonical;
+    const alias = currentUser(user);
+    if (alias) return { ...alias, openUidOnly: true };
+    if (!${checkLogin} || [false, 0, '0'].includes(user?.is_login)) return null;
+    const status = await read('/dc/common/tbs');
+    if ([false, 0, '0'].includes(status.is_login)) return null;
     throw Error('未能读取贴吧当前账号的 UID，请在官方窗口完成登录或验证后重试');
   })()`;
 }

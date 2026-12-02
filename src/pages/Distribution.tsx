@@ -87,18 +87,23 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
   return (
     <div className="workspace-frame distribution-workspace">
       <aside className="distribution-platforms" aria-label="分发平台">
-        <h2>分发平台</h2>
+        <h2 className="distribution-rail-heading">分发平台</h2>
         <nav aria-label="选择分发平台" tabIndex={0}>
           {listedDistributionPlatforms.map((platform) => {
             const summary = overview.data?.platforms.find(
               (item) => item.platform.id === platform.id,
             );
             const status = channelStatus(platform, summary);
+            const count = summary
+              ? `${summary.delivered.toLocaleString()} / ${summary.total.toLocaleString()}`
+              : overview.error ? "进度读取失败" : "正在读取…";
+            const progressLabel = summary ? `已提交 ${count} 条` : count;
             return (
               <button
                 type="button"
                 key={platform.id}
                 aria-current={platformId === platform.id ? "page" : undefined}
+                aria-label={[platform.name, status?.label, progressLabel].filter(Boolean).join("，")}
                 onClick={() =>
                   ui.update({
                     platformId: platform.id,
@@ -109,45 +114,40 @@ function DistributionWorkspace({ workspace }: { workspace: string }) {
                   })
                 }
               >
-                <span className="distribution-platform-name">
-                  <span>{platform.name}</span>
+                <span className="distribution-platform-heading">
+                  <span className="distribution-platform-name">{platform.name}</span>
                   {status ? <Status kind={status.kind}>{status.label}</Status> : null}
                 </span>
                 {summary ? (
-                  <>
-                    <span className="distribution-platform-counts">
-                      已提交 {summary.delivered} / {summary.total}
-                    </span>
+                  <span className="distribution-platform-progress">
                     <progress
                       max={Math.max(1, summary.total)}
                       value={summary.delivered}
-                      aria-label={`${platform.name}提交进度`}
+                      aria-hidden="true"
                     />
-                  </>
-                ) : (
-                  <span className="distribution-platform-counts">
-                    {overview.error ? "进度读取失败" : "正在读取…"}
+                    <span className="distribution-platform-counts" title={progressLabel}>{count}</span>
                   </span>
+                ) : (
+                  <span className="distribution-platform-counts">{count}</span>
                 )}
               </button>
             );
           })}
         </nav>
-        <div className="distribution-library-summary">
-          {overview.data ? (
-            <>
-              <span>
-                资源库共有 {overview.data.library.readyShares.toLocaleString()}{" "}
-                条本人分享
-              </span>
-              {overview.data.library.unreadyResources > 0 ? (
-                <span>
-                  {overview.data.library.unreadyResources} 份资源尚无分享链接
-                </span>
-              ) : null}
-            </>
-          ) : null}
-        </div>
+        {overview.data ? (
+          <dl className="distribution-library-summary">
+            <div>
+              <dt>本人分享</dt>
+              <dd>{overview.data.library.readyShares.toLocaleString()} 条</dd>
+            </div>
+            {overview.data.library.unreadyResources > 0 ? (
+              <div>
+                <dt>尚无分享链接</dt>
+                <dd>{overview.data.library.unreadyResources.toLocaleString()} 份</dd>
+              </div>
+            ) : null}
+          </dl>
+        ) : null}
       </aside>
       <div
         key={platformId}

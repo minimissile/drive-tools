@@ -16,7 +16,7 @@ export function createDistributionHandlers(
   services: Pick<HandlerServices, "distribution" | "ports" | "db" | "changed">,
 ) {
   return {
-    "distribution.overview": () => services.distribution.overview(),
+    "distribution.overview": () => services.distribution.readOverview(),
     "distribution.list": (object) =>
       services.distribution.list(distributionListInput.parse(object)),
     "distribution.prepare": (object) =>
@@ -35,15 +35,6 @@ export function createDistributionHandlers(
       services.distribution.retry(platformInput.parse(object).platformId),
     "distribution.resolve": (object) =>
       services.distribution.resolve(distributionResolveInput.parse(object)),
-    "distribution.history": (object) => {
-      const input = z
-        .object({
-          taskId: z.string().min(1).max(100),
-          page: z.number().int().min(1).default(1),
-        })
-        .parse(object);
-      return services.distribution.history(input.taskId, input.page);
-    },
     "distribution.copySubmissionDraft": (object) =>
       services.distribution.copySubmissionDraft(
         taskInput.parse(object).taskId,

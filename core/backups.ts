@@ -619,6 +619,7 @@ export async function stageRestore(
         db.run("UPDATE telegram_channels SET enabled=0,create_shares=0,backfill_history=0,next_check_at=NULL,next_history_at=NULL");
         db.run("UPDATE telegram_resource_items SET manual_transfer=0,share_state='none'");
         db.setSetting("dailyAiBudgetMicros", 0);
+        db.setSetting("dailySiliconflowBudgetMicros", 0);
         db.setSetting("restorePreviousDataPath", dataPath);
       });
     } finally {

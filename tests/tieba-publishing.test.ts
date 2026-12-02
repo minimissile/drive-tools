@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -25,12 +26,14 @@ import {
 import type { TiebaPublishingRecord } from "../core/tieba-publishing/store";
 import { fixture as applicationFixture } from "./helpers";
 import { queryMethods } from "../shared/ipc";
+import { purposeForCall } from "../shared/ai-models";
 import {
   tiebaRepostSaveSchema,
   tiebaRepostTransferSchema,
   tiebaPublishingSaveSchema,
   tiebaPublishingSubmitSchema,
   tiebaKeyboardSkinDraftSchema,
+  type TiebaRepostCopy,
   type TiebaPublishingSnapshot,
 } from "../shared/tieba-publishing";
 import type { AppPorts } from "../core/ports";
@@ -84,10 +87,15 @@ test("评论挂载先核实首帖，再在原账号填稿，核实本人评论�
   const f = await fixture();
   try {
     const browser = f.ports.tiebaTopics!;
+    const original = f.input();
+    const body =
+      original.body.split("\n网盘链接：")[0] +
+      "使用前可先浏览目录，并选择与学习进度匹配的练习。";
+    const expectedBody = `${body}\n\n🔗 👉🏻 见首评`;
     browser.prepareRepost = async (account, uid, topic, checkpoint) => {
       assert.equal(account.id, f.account.id);
       assert.equal(uid, "111");
-      assert.doesNotMatch(topic.body, /https?:\/\//);
+      assert.equal(topic.body, expectedBody);
       await checkpoint();
     };
     browser.openRepost = async () => assert.fail("主题核实后不应再次打开主题编辑器");
@@ -97,7 +105,7 @@ test("评论挂载先核实首帖，再在原账号填稿，核实本人评论�
       assert.equal(account.id, f.account.id);
       assert.equal(uid, "111");
       assert.equal(comment.threadId, "1000");
-      assert.equal(comment.body, "https://pan.baidu.com/s/1Owned\n提取码：a1b2");
+      assert.equal(comment.body, "https://pan.baidu.com/s/1Owned?pwd=a1b2");
       commentOpened = true;
     };
     browser.reconcileRepostComment = async (_account, _uid, comment) => ({
@@ -110,11 +118,10 @@ test("评论挂载先核实首帖，再在原账号填稿，核实本人评论�
       checkedAt: "2026-11-07T02:00:00Z",
       message: "",
     });
-    const original = f.input();
     const input = tiebaRepostSaveSchema.parse({
       ...original,
       threadId: "900",
-      body: original.body.split("\n网盘链接：")[0] + "使用前可先浏览目录，并选择与学习进度匹配的练习。",
+      body,
       linkPlacement: "comment",
     });
     let snapshot: TiebaPublishingSnapshot = await f.service.saveRepost(input);
@@ -122,6 +129,14 @@ test("评论挂载先核实首帖，再在原账号填稿，核实本人评论�
     assert.equal(snapshot.repostCommentSupported, true);
     const draft = () => snapshot.drafts.find((item) => item.id === id)!;
     assert.equal(draft().status, "ready");
+    assert.equal(draft().body, expectedBody);
+    snapshot = await f.service.saveRepost(tiebaRepostSaveSchema.parse({
+      ...input,
+      targetId: original.targetId,
+      version: draft().version,
+      body: `${expectedBody}\n\n  🔗 👉🏻 见首评  \n`,
+    }));
+    assert.equal(draft().body, expectedBody);
     snapshot = await f.service.submit({ id, version: draft().version, confirmed: true });
     snapshot = await f.service.reconcile({ id });
     assert.equal(draft().receipt?.status, "verified");
@@ -136,6 +151,115 @@ test("评论挂载先核实首帖，再在原账号填稿，核实本人评论�
     assert.equal(draft().commentReceipt?.postId, "10002");
     assert.equal(f.publishes, 0);
     assert.equal(f.reconciles, 1);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("一键按顺序发布同账号贴吧，逐吧保存并使用对应稿件", async () => {
+  const f = await fixture();
+  try {
+    const browser = f.ports.tiebaTopics!;
+    browser.automaticRepost = true;
+    const [first] = f.targets.targets();
+    const second = { ...first, id: "tiebatarget_auto_second", forumId: "101", name: "表格练习" };
+    f.targets.saveTarget(second);
+    const input = f.input();
+    const secondCopy = {
+      targetId: second.id,
+      title: "表格练习的图表素材",
+      body: input.body.replace("整理了Excel学习用的练习文档", "想练图表制作的可以从这套表格开始"),
+    };
+    const actions: string[] = [];
+    browser.prepareRepost = async (_account, _uid, topic, checkpoint, verification) => {
+      assert.match(topic.body, /https:\/\/pan\.baidu\.com\/s\/1Owned/);
+      const wanted = topic.forumId === second.forumId ? secondCopy : input;
+      assert.equal(topic.title, wanted.title);
+      assert.ok(topic.body.startsWith(wanted.body.split("\n")[0]));
+      assert.ok(verification);
+      await checkpoint();
+      actions.push(`submit:${topic.forumId}`);
+    };
+    browser.reconcileRepost = async (account, uid, payload, at) => {
+      actions.push(`read:${payload.forumId}`);
+      const receipt = await browser.reconcile(account, uid, { ...payload, images: [] }, at);
+      f.advance();
+      const threadId = payload.forumId === "100" ? "1000" : "2000";
+      return { ...receipt, threadId, postId: threadId + "1", url: tiebaThreadUrl(threadId, threadId + "1") };
+    };
+    const batch = await f.service.saveRepost(tiebaRepostSaveSchema.parse({
+      ...input, threadId: "901", targetIds: [first.id, second.id], targetCopies: [secondCopy], draftVersions: [],
+    }));
+    assert.equal(batch.drafts.find(({ targetId }) => targetId === second.id)?.title, secondCopy.title);
+    assert.equal(tiebaRepostSaveSchema.safeParse({
+      ...input, threadId: "901", targetIds: [first.id], targetCopies: [secondCopy], draftVersions: [],
+    }).success, false);
+    const id = batch.savedDraftId!;
+    const result = await f.service.submit({ id, version: batch.drafts.find((draft) => draft.id === id)!.version, confirmed: true });
+    assert.deepEqual(actions, ["submit:100", "read:100", "submit:101", "read:101"]);
+    assert.equal(result.busy, false);
+    assert.ok(result.drafts.every(({ status }) => status === "verified"));
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("自动评论保存独立检查点，验证码后仍待核对时不重发", async () => {
+  const f = await fixture();
+  try {
+    const browser = f.ports.tiebaTopics!;
+    browser.automaticRepost = true;
+    const actions: string[] = [];
+    const input = f.input();
+    const body = input.body.split("\n网盘链接：")[0];
+    browser.prepareRepost = async (_account, _uid, topic, checkpoint) => {
+      assert.equal(topic.body, body + "\n\n🔗 👉🏻 见首评");
+      await checkpoint();
+      actions.push("topic");
+    };
+    browser.reconcileRepost = (account, uid, payload, at) =>
+      browser.reconcile(account, uid, { ...payload, images: [] }, at);
+    let draftId = "";
+    browser.prepareRepostComment = async (_account, _uid, comment, submission) => {
+      assert.equal(comment.threadId, "1000");
+      assert.equal(comment.body, "https://pan.baidu.com/s/1Owned?pwd=a1b2");
+      assert.ok(submission);
+      await submission.beforeClick();
+      actions.push("comment");
+      submission.verification(true);
+      assert.equal(f.service.snapshot().drafts[0].waitingForVerification, "comment");
+      assert.ok(f.service.store.draft(draftId)!.commentSubmittedAt);
+      submission.verification(false);
+    };
+    let visible = false;
+    browser.reconcileRepostComment = async (_account, uid, comment) => visible
+      ? {
+          status: "verified",
+          threadId: comment.threadId,
+          postId: "10002",
+          url: tiebaThreadUrl(comment.threadId, "10002"),
+          authorUid: uid,
+          body: comment.body,
+          checkedAt: "2026-11-07T02:00:00Z",
+          message: "",
+        }
+      : null;
+    const saved = await f.service.saveRepost(tiebaRepostSaveSchema.parse({
+      ...input, threadId: "902", body, linkPlacement: "comment",
+    }));
+    draftId = saved.savedDraftId!;
+    const result = await f.service.submit({ id: draftId, version: saved.drafts[0].version, confirmed: true });
+    assert.equal(result.drafts[0].status, "uncertain");
+    assert.equal(result.drafts[0].receipt?.status, "verified");
+    assert.equal(result.drafts[0].waitingForVerification, undefined);
+    await assert.rejects(
+      f.service.submit({ id: draftId, version: result.drafts[0].version, confirmed: true }),
+      /只能核对/,
+    );
+    visible = true;
+    const reconciled = await f.service.reconcile({ id: draftId });
+    assert.equal(reconciled.drafts[0].status, "verified");
+    assert.deepEqual(actions, ["topic", "comment"]);
   } finally {
     await f.cleanup();
   }
@@ -189,8 +313,12 @@ test("转帖草稿保存配图，读取失败保留草稿，核对时使用官�
     assert.match(unavailable.drafts[0].message, /原图暂不可用/);
     assert.equal(preparations, 0);
     failed = false;
-    const retry = await f.service.saveRepost({ ...input, version: unavailable.drafts[0].version });
+    const retry = await f.service.saveRepost(tiebaRepostSaveSchema.parse({
+      ...input, version: unavailable.drafts[0].version,
+    }));
     await submit(retry.drafts[0].version);
+    f.ports.websiteSessions!.verify = async () =>
+      assert.fail("转帖核对应由目标贴吧适配器取得账号证据");
     const reconciled = await f.service.reconcile({ id: draftId });
     assert.equal(reconciled.drafts[0].status, "verified");
     assert.equal(reconciled.drafts[0].receipt?.images[0]?.url, uploadedUrl);
@@ -558,7 +686,7 @@ test("键盘皮肤交接只为所选贴吧账号和目标生成一份本人分�
     assert.match(draft.body, /月白键盘皮肤/);
     assert.match(
       draft.body,
-      /https:\/\/pan\.baidu\.com\/s\/1Owned\n提取码：a1b2/,
+      /https:\/\/pan\.baidu\.com\/s\/1Owned\?pwd=a1b2/,
     );
     assert.doesNotMatch(draft.body, /example\.com/);
     assert.equal(draft.receipt, null);
@@ -703,7 +831,7 @@ test("20至79字资源正文保持草稿，不能出现已就绪却被官网适�
     assert.ok(body.length >= 20 && body.length < 80);
     const draft = await f.prepare({ body });
     assert.equal(draft.status, "draft");
-    assert.match(draft.message, /80至10000/);
+    assert.match(draft.message, /正文当前 \d+ 字，还需补充 \d+ 字/);
     await assert.rejects(
       () => f.service.submit(submit(draft.id, draft.version)),
       /尚未就绪/,
@@ -713,6 +841,33 @@ test("20至79字资源正文保持草稿，不能出现已就绪却被官网适�
     await f.cleanup();
   }
 });
+
+test("手动转帖的短稿可通过保存检查并交给官网填稿", async () => {
+  const f = await fixture();
+  try {
+    const body = "电子书合集资料，目录和文件格式以网盘中所列为准。\n\nhttps://pan.baidu.com/s/1Owned?pwd=a1b2";
+    assert.ok(body.length < 80);
+    let handedOff = false;
+    f.ports.tiebaTopics!.prepareRepost = async (_account, _uid, topic, checkpoint) => {
+      assert.equal(topic.body, body);
+      handedOff = true;
+      await checkpoint();
+    };
+    const saved = await f.service.saveRepost(tiebaRepostSaveSchema.parse({
+      ...f.input({ body }),
+      threadId: "900",
+    }));
+    const draft = saved.drafts[0];
+    assert.equal(draft.status, "ready");
+    const result = await f.service.submit(submit(draft.id, draft.version));
+    assert.ok(handedOff);
+    assert.match(result.drafts[0].message, /稿件已填入官网/);
+    assert.equal(f.publishes, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("多资源提取码按链接后方对应校验，不能用另一条链接的提取码凑齐", async () => {
   const f = await fixture();
   try {
@@ -1131,6 +1286,314 @@ test("流量帖复用本人分享，有头交接只能核对原稿，官网核�
     assert.equal(f.service.publications().length, 1);
     assert.equal(handoffs, 1);
     assert.equal(f.publishes, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("转帖 AI 优化复用文案模型，合并资源关键词并隔离分享凭据", async () => {
+  const f = await applicationFixture();
+  try {
+    const { resourceId } = await f.add(false, {
+      searchKeywords: ["表格模板"],
+      summary: "表格练习资料，链接 https://pan.quark.cn/s/example?pwd=k1b2",
+    });
+    assert.ok(
+      !(queryMethods as readonly string[]).includes(
+        "tieba.publishing.optimizeRepost",
+      ),
+    );
+    const casualBody =
+      "想练 Excel 图表的可以看看，有几份表格，挑一份跟着做就行。";
+    let response = {
+      resourceName: "Excel整理资料",
+      title: "Excel练习资料",
+      body: `${casualBody}\n\n适合关注图表练习等关键词的人。\n\n资源主题就是 Excel 表格，说明信息较少，具体内容以实际文件为准。`,
+    };
+    let calls = 0;
+    const requestedForums: string[] = [];
+    f.app.ai.resourceExport = async <T>(
+      name: string,
+      schema: z.ZodType<T>,
+      instruction: string,
+      input: unknown,
+    ) => {
+      calls++;
+      assert.equal(purposeForCall(name), "copy");
+      assert.match(instruction, /不必逐字塞进正文/);
+      const prompt = input as {
+        body: string;
+        resourceTitle: string;
+        forumName?: string;
+        keywords: string[];
+        newTitleKeywords: string[];
+      };
+      assert.deepEqual(prompt.keywords, prompt.resourceTitle.includes("蒹葭")
+        ? ["《蒹葭》小说", "TXT下载", "EPUB电子书", "PDF"]
+        : ["图表练习", "表格模板"]);
+      assert.deepEqual(prompt.newTitleKeywords, prompt.keywords);
+      if (prompt.forumName) requestedForums.push(prompt.forumName);
+      assert.doesNotMatch(prompt.body, /这份资源是|适合关注|资源主题就是/);
+      assert.doesNotMatch(
+        JSON.stringify(prompt),
+        /pan\.|source123|k1b2|abcd|z9y8/,
+      );
+      return schema.parse(response);
+    };
+    const input = {
+      title: "Excel整理",
+      body: "练习资料。https://pan.baidu.com/s/1Owned?pwd=abcd",
+      resourceTitle: "Excel整理资料",
+      summary: "练习资料。pan.baidu.com/s/1Other 提取码：z9y8",
+      keywords: ["图表练习"],
+      resourceIds: [resourceId],
+    };
+    assert.deepEqual(
+      await f.app.invoke("tieba.publishing.optimizeRepost", input),
+      {
+        title: "《Excel整理资料》 图表练习 表格模板",
+        body: `《Excel整理资料》\n\n${casualBody}`,
+      },
+    );
+    assert.equal(f.app.tiebaPublishing.snapshot().drafts.length, 0);
+
+    const stiffBody = "这份资源是《蒹葭》小说的电子书，包含 txt、epub、pdf 三种常见格式，方便按阅读设备选择。\n\n适合关注电子书等关键词的人。";
+    response = { resourceName: "蒹葭", title: "蒹葭电子版", body: stiffBody };
+    const ebookInput = {
+      ...input,
+      title: "《蒹葭》电子书",
+      body: stiffBody,
+      resourceTitle: "《蒹葭》电子书",
+      summary: "合集里还附了另一篇短篇，两个文件分别放着。",
+      forumName: "电子书资源",
+      keywords: ["蒹葭小说", "TXT下载", "EPUB电子书", "PDF"],
+      resourceIds: [],
+    };
+    const polished = await f.app.invoke("tieba.publishing.optimizeRepost", ebookInput);
+    assert.deepEqual(polished, {
+      title: "《蒹葭》 电子版 小说 TXT下载 EPUB电子书 PDF",
+      body: "《蒹葭》的电子版，有 txt、epub、pdf。\n\n合集里还附了另一篇短篇，两个文件分别放着。",
+    });
+    response = {
+      resourceName: "蒹葭",
+      title: "《蒹葭》 TXT下载 短篇合集",
+      body: "《蒹葭》有 TXT 版。还有一篇短篇也放在合集里，两个文件是分开的。",
+    };
+    const secondForum = await f.app.invoke("tieba.publishing.optimizeRepost", {
+      ...ebookInput,
+      forumName: "小说交流",
+    }) as TiebaRepostCopy;
+    assert.match(secondForum.title, /^《蒹葭》 TXT下载 短篇合集/u);
+    assert.notEqual(secondForum.body, polished.body);
+    assert.deepEqual(requestedForums, ["电子书资源", "小说交流"]);
+
+    response = {
+      ...response,
+      body: response.body + "\nhttps://pan.baidu.com/s/1Unexpected",
+    };
+    await assert.rejects(
+      f.app.invoke("tieba.publishing.optimizeRepost", input),
+      /文案含链接/,
+    );
+    response = {
+      ...response,
+      resourceName: "Excel整理资料",
+      body: "资源主题就是 Excel 表格。具体内容以实际文件为准。",
+    };
+    await assert.rejects(
+      f.app.invoke("tieba.publishing.optimizeRepost", input),
+      /没有写出可用的正文/,
+    );
+    response = { resourceName: "无关作品", title: "表".repeat(30), body: casualBody };
+    await assert.rejects(
+      f.app.invoke("tieba.publishing.optimizeRepost", input),
+      /未能确认 .*资源名/,
+    );
+    await assert.rejects(
+      f.app.invoke("tieba.publishing.optimizeRepost", {
+        ...input,
+        keywords: [""],
+      }),
+    );
+    assert.equal(calls, 6);
+    assert.equal(f.app.tiebaPublishing.snapshot().drafts.length, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("同一账号的多吧转帖逐吧核对，重启后继续原批次并保留每吧回执", async () => {
+  const f = await fixture();
+  try {
+    const [first] = f.targets.targets();
+    const second = {
+      ...first,
+      id: "tiebatarget_second",
+      forumId: "101",
+      name: "表格练习",
+    };
+    f.targets.saveTarget(second);
+    const { copyIds, title, body } = f.input();
+    const input = {
+      threadId: "600",
+      targetIds: [first.id, second.id],
+      draftVersions: [],
+      copyIds,
+      title,
+      body,
+    };
+    const opened: string[] = [];
+    f.ports.tiebaTopics!.prepareRepost = async (
+      _account,
+      _uid,
+      payload,
+      checkpoint,
+    ) => {
+      await checkpoint();
+      opened.push(payload.forumId);
+    };
+    const readReceipt = f.ports.tiebaTopics!.reconcile;
+    f.ports.tiebaTopics!.reconcileRepost = async (
+      account,
+      uid,
+      payload,
+      at,
+    ) => {
+      const receipt = await readReceipt(
+        account,
+        uid,
+        { ...payload, images: [] },
+        at,
+        null,
+      );
+      if (payload.forumId === first.forumId) return receipt;
+      return {
+        ...receipt,
+        threadId: "2000",
+        postId: "20001",
+        url: tiebaThreadUrl("2000", "20001"),
+      };
+    };
+    const batch = await f.service.saveRepost(
+      tiebaRepostSaveSchema.parse(input),
+    );
+    const [firstDraft, secondDraft] = batch.drafts.sort(
+      (a, b) => a.repostOrder! - b.repostOrder!,
+    );
+    const submit = (id: string) =>
+      f.service.submit({
+        id,
+        version: f.service.store.draft(id)!.version,
+        confirmed: true,
+      });
+    assert.deepEqual(
+      [firstDraft.targetId, secondDraft.targetId],
+      input.targetIds,
+    );
+    assert.notEqual(firstDraft.id, secondDraft.id);
+    await submit(firstDraft.id);
+    await submit(secondDraft.id);
+    assert.match(f.service.store.draft(secondDraft.id)!.message, /结果待核对/);
+    assert.equal(f.service.store.draft(secondDraft.id)!.submittedAt, null);
+    await f.service.reconcile({ id: firstDraft.id });
+    await submit(secondDraft.id);
+    assert.match(f.service.store.draft(secondDraft.id)!.message, /不足60秒/);
+    f.restart();
+    f.advance();
+    await submit(secondDraft.id);
+    await f.service.reconcile({ id: secondDraft.id });
+    assert.deepEqual(opened, [first.forumId, second.forumId]);
+    assert.deepEqual(
+      f.service
+        .publications()
+        .map(({ threadId }) => threadId)
+        .sort(),
+      ["1000", "2000"],
+    );
+    assert.equal(f.publishes, 0);
+
+    f.advance();
+    const unrelated = await f.service.saveRepost({
+      ...input,
+      threadId: "601",
+      targetIds: [second.id],
+    });
+    await submit(unrelated.savedDraftId!);
+    assert.match(
+      f.service.store.draft(unrelated.savedDraftId!)!.message,
+      /相同正文已有账号提交/,
+    );
+    assert.equal(opened.length, 2);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("转帖批次拒绝混用账号和重复贴吧，修改目标时原子替换未提交草稿", async () => {
+  const f = await fixture();
+  try {
+    const [first] = f.targets.targets();
+    const second = {
+      ...first,
+      id: "tiebatarget_second",
+      forumId: "101",
+      name: "表格练习",
+    };
+    f.targets.saveTarget(second);
+    const environment = await f.environments.save({
+      name: "另一账号环境",
+      engine: "bitbrowser",
+      profileId: "second-fixture",
+    });
+    f.uid = "222";
+    const other = f.accounts.add("tieba", "其他账号", environment.id);
+    await f.accounts.verify(other.id);
+    const otherTarget = {
+      ...second,
+      id: "tiebatarget_other",
+      accountId: other.id,
+      uid: "222",
+      stamp: f.environments.stamp({ kind: "website", id: other.id }),
+    };
+    f.targets.saveTarget(otherTarget);
+    const { copyIds, title, body } = f.input();
+    const input = {
+      threadId: "602",
+      targetIds: [first.id, second.id],
+      draftVersions: [],
+      copyIds,
+      title,
+      body,
+    };
+    await assert.rejects(
+      f.service.saveRepost({ ...input, targetIds: [first.id, otherTarget.id] }),
+      /同一账号/,
+    );
+    await assert.rejects(
+      f.service.saveRepost({ ...input, targetIds: [first.id, first.id] }),
+      /重复选择/,
+    );
+    assert.equal(f.service.snapshot().drafts.length, 0);
+    const saved = await f.service.saveRepost(input);
+    const draftVersions = saved.drafts.map(({ id, version }) => ({
+      id,
+      version,
+    }));
+    await assert.rejects(f.service.saveRepost(input), /草稿已更新/);
+    const narrowed = await f.service.saveRepost({
+      ...input,
+      targetIds: [second.id],
+      draftVersions,
+    });
+    assert.deepEqual(
+      narrowed.drafts.map(({ targetId }) => targetId),
+      [second.id],
+    );
+    assert.equal(f.service.store.draft(saved.savedDraftId!), null);
+    await assert.rejects(
+      f.service.saveRepost({ ...input, draftVersions }),
+      /草稿已更新/,
+    );
   } finally {
     await f.cleanup();
   }

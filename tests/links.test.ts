@@ -9,6 +9,31 @@ import {
 } from "../core/links";
 import { extractBaiduShareData } from "../core/providers/baidu";
 import { AccountMutex } from "../core/queue";
+import { formatShareCopyText, normalizeShareCopyText } from "../shared/share-link-text";
+
+test("分享格式统一生成可直接使用的链接，旧稿可合并且保留冲突码", () => {
+  const pairs = [
+    ["https://pan.baidu.com/s/1own", "?pwd="],
+    ["https://pan.quark.cn/s/own", "?pwd="],
+    ["https://drive.uc.cn/s/own", "?pwd="],
+    ["https://pan.xunlei.com/s/own", "?pwd="],
+    ["https://www.guangyapan.com/s/own", "?code="],
+    ["https://mypikpak.com/s/own", "?pwd="],
+    ["https://yun.139.com/shareweb/#/w/i/own", "&pwd="],
+  ];
+  for (const [url, prefix] of pairs) {
+    const full = `${url}${prefix}a1b2`;
+    assert.equal(formatShareCopyText(url, "a1b2"), full);
+    assert.equal(formatShareCopyText(full, "a1b2"), full);
+    assert.equal(parseShare(full).code, "a1b2");
+    const old = `资料链接：${url}\n提取码：a1b2\n接下来的正文`;
+    assert.equal(normalizeShareCopyText(old), `资料链接：${full}\n接下来的正文`);
+    const conflicting = `${full}\n提取码：c3d4`;
+    assert.equal(normalizeShareCopyText(conflicting), conflicting);
+  }
+  const unknown = "https://example.com/s/own\n提取码：a1b2";
+  assert.equal(normalizeShareCopyText(unknown), unknown);
+});
 test("安全解析分享链接、提取码和百度surl", () => {
   assert.deepEqual(
     parseShare("资料 https://pan.quark.cn/s/abcd 提取码：x1y2"),

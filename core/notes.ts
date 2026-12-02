@@ -6,6 +6,7 @@ import { id, now } from "./database";
 import { AppError, safeMessage } from "./errors";
 import { readResourceCover } from "./cover-assets";
 import type { SecretStore } from "./secrets";
+import { formatShareCopyText } from "../shared/share-link-text";
 
 const hash = (s: string | Buffer) =>
   createHash("sha256").update(s).digest("hex");
@@ -125,7 +126,7 @@ export class NoteExporter {
         ? await this.secrets.get(`split:${item.id}`)
         : null;
       splitLines.push(
-        `- ${item.path}：${item.share_url}${splitCode ? `（提取码：${splitCode}）` : ""}`,
+        `- ${item.path}：${formatShareCopyText(item.share_url, splitCode ?? "").replace(/\n/g, " · ")}`,
       );
     }
     const frontmatter = [
@@ -142,7 +143,8 @@ export class NoteExporter {
       `updated: ${yaml(resource.updatedAt)}`,
       "---",
     ].join("\n");
-    let managed = `# ${resource.title}\n\n${coverLink}\n${resource.summary}\n\n## 保存与分享\n- 保存账号：${account.alias}\n- 本人分享：${copy.shareUrl ?? "尚未生成"}\n- 目标目录：${copy.directory}\n- 提取码：${code ?? "未导出；在盘序中复制内容包获取"}\n\n## 内部追溯（禁止对外分发）\n来源链接：${copy.source?.url ?? resource.sourceUrl}\n\n## 文件清单\n${copy.files.map((f) => `- ${f.name}`).join("\n")}\n`;
+    const ownShare = copy.shareUrl ? formatShareCopyText(copy.shareUrl, code ?? "").replace(/\n/g, " · ") : "尚未生成";
+    let managed = `# ${resource.title}\n\n${coverLink}\n${resource.summary}\n\n## 保存与分享\n- 保存账号：${account.alias}\n- 本人分享：${ownShare}\n- 目标目录：${copy.directory}\n\n## 内部追溯（禁止对外分发）\n来源链接：${copy.source?.url ?? resource.sourceUrl}\n\n## 文件清单\n${copy.files.map((f) => `- ${f.name}`).join("\n")}\n`;
     if (splitLines.length)
       managed += `\n## 本人拆分链接\n${splitLines.join("\n")}\n`;
     const managedHash = hash(frontmatter + "\n" + managed);

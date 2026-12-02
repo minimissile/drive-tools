@@ -7,6 +7,7 @@ import type { AppPorts } from "./ports";
 import type { WebsiteAccounts } from "./website-accounts";
 import { AppError } from "./errors";
 import { parseShare } from "./links";
+import { formatShareLink } from "../shared/share-link-text";
 import { catalogPublicText as publicText } from "./catalog-content";
 import { hasVerifiedShare } from "../shared/share-status";
 import { providerSpecs } from "../shared/providers";
@@ -109,10 +110,14 @@ export function catalogDiff(
 }
 
 export function catalogDocument(snapshot: CatalogSnapshot) {
-  const emptyMessage = snapshot.items.length
+  const items = snapshot.items.map((item) => ({
+    ...item,
+    links: item.links.map((link) => ({ ...link, ...formatShareLink(link.url, link.code) })),
+  }));
+  const emptyMessage = items.length
     ? ""
     : "此清单暂时没有可访问资源，请稍后查看更新。";
-  const rows = snapshot.items.map((item) => [
+  const rows = items.map((item) => [
     item.title,
     item.category,
     item.summary,
@@ -128,7 +133,7 @@ export function catalogDocument(snapshot: CatalogSnapshot) {
     snapshot.title,
     snapshot.introduction,
     emptyMessage,
-    ...snapshot.items.map((item, index) =>
+    ...items.map((item, index) =>
       [
         `${index + 1}. ${item.title}`,
         item.summary,
@@ -149,7 +154,7 @@ export function catalogDocument(snapshot: CatalogSnapshot) {
       `# ${markdown(snapshot.title)}`,
       markdown(snapshot.introduction),
       emptyMessage,
-      ...snapshot.items.map((item, index) =>
+      ...items.map((item, index) =>
         [
           `## ${index + 1}. ${markdown(item.title)}`,
           markdown(item.summary),
@@ -165,7 +170,7 @@ export function catalogDocument(snapshot: CatalogSnapshot) {
     ]
       .filter(Boolean)
       .join("\n\n") + "\n";
-  const html = `<article><h1>${escapeHtml(snapshot.title)}</h1>${snapshot.introduction ? `<p>${escapeHtml(snapshot.introduction).replace(/\n/g, "<br>")}</p>` : ""}${emptyMessage ? `<p>${emptyMessage}</p>` : ""}${snapshot.items
+  const html = `<article><h1>${escapeHtml(snapshot.title)}</h1>${snapshot.introduction ? `<p>${escapeHtml(snapshot.introduction).replace(/\n/g, "<br>")}</p>` : ""}${emptyMessage ? `<p>${emptyMessage}</p>` : ""}${items
     .map(
       (item, index) =>
         `<section><h2>${index + 1}. ${escapeHtml(item.title)}</h2>${item.summary ? `<p>${escapeHtml(item.summary).replace(/\n/g, "<br>")}</p>` : ""}${item.tags.length ? `<p>标签：${escapeHtml(item.tags.join("、"))}</p>` : ""}${item.links.map((link) => `<p><a href="${escapeHtml(link.url)}">${escapeHtml(link.provider)} · 查看资源</a>${link.code ? `　提取码：${escapeHtml(link.code)}` : ""}</p>`).join("")}</section>`,

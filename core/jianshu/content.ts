@@ -10,6 +10,7 @@ import {
   collectionShare,
 } from "../../shared/resource-collection";
 import { parseShare } from "../links";
+import { formatShareCopyText } from "../../shared/share-link-text";
 import {
   jianshuArticleHtml,
   jianshuRichFormat,
@@ -115,12 +116,8 @@ export function jianshuDeliveryWithCode(
     throw new Error("资料提取码格式异常，请重新核对本人分享。");
   const linkStart = delivery.text.indexOf(delivery.resourceUrl);
   if (linkStart === -1) return delivery;
-  const nextLine = delivery.text.indexOf(
-    "\n",
-    linkStart + delivery.resourceUrl.length,
-  );
-  const end = nextLine === -1 ? delivery.text.length : nextLine;
-  const text = `${delivery.text.slice(0, end)}\n提取码：${code}${delivery.text.slice(end)}`;
+  const link = formatShareCopyText(delivery.resourceUrl, code);
+  const text = `${delivery.text.slice(0, linkStart)}${link}${delivery.text.slice(linkStart + delivery.resourceUrl.length)}`;
   return {
     ...delivery,
     text,

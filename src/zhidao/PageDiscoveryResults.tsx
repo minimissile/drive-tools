@@ -1,3 +1,7 @@
+import {
+  formatShareCopyText,
+  normalizeShareCopyText,
+} from "../../shared/share-link-text";
 import { useState } from "react";
 import { ExternalLink, Search } from "lucide-react";
 import { Button, Empty, Panel, Status } from "../ui/primitives";
@@ -104,22 +108,25 @@ export function PageDiscoveryResults({ run }: { run: PageDiscoveryRun }) {
                       <small>回答 ID：{item.aid}</small>
                     </td>
                     <td>
-                      <p className="page-discovery-excerpt">{item.answer}</p>
+                      <p className="page-discovery-excerpt">
+                        {normalizeShareCopyText(item.answer)}
+                      </p>
                       <details>
                         <summary>
                           {item.links.length} 个网盘链接 · 查看回答与链接
                         </summary>
-                        <p className="page-discovery-answer">{item.answer}</p>
+                        <p className="page-discovery-answer">
+                          {normalizeShareCopyText(item.answer)}
+                        </p>
                         {item.links.map((link) => (
                           <div
                             className="page-discovery-evidence"
                             key={link.url}
                           >
                             <span>{collectionDriveLabels[link.provider]}</span>
-                            <span>{link.url}</span>
-                            {link.code ? (
-                              <small>提取码：{link.code}</small>
-                            ) : null}
+                            <span>
+                              {formatShareCopyText(link.url, link.code)}
+                            </span>
                           </div>
                         ))}
                       </details>

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import { ipc } from "../api/client";
 import { useAppActions, useAppData, useAppNavigation } from "../state";
@@ -15,7 +15,7 @@ import { Select } from "../ui/Select";
 import { Pagination } from "../ui/Pagination";
 import { QueryError } from "../ui/QueryError";
 import { formatTime } from "../lib/format";
-import { useBitBrowserWindows } from "./useBitBrowserWindows";
+import type { useBitBrowserWindows } from "./useBitBrowserWindows";
 import { BitBrowserWindowRow } from "./BitBrowserWindowRow";
 import { BitBrowserCloseDialog } from "./BitBrowserCloseDialog";
 import { prepareEnvironmentAccounts } from "./environment-navigation";
@@ -33,6 +33,11 @@ export function BitBrowserWindows({
   environments,
   onImport,
   onChanged,
+  model,
+  onCreate,
+  editing,
+  environmentActions,
+  children,
 }: {
   environments: BrowserEnvironmentView[] | null;
   onImport(
@@ -40,12 +45,16 @@ export function BitBrowserWindows({
     trigger: HTMLButtonElement,
   ): void;
   onChanged(): void;
+  model: ReturnType<typeof useBitBrowserWindows>;
+  onCreate(trigger: HTMLButtonElement): void;
+  editing: boolean;
+  environmentActions(environment: BrowserEnvironmentView): ReactNode;
+  children?: ReactNode;
 }) {
   const { data } = useAppData();
   const { notify } = useAppActions();
   const { navigate, openSettings } = useAppNavigation();
   const connector = data!.settings.bitUrl;
-  const model = useBitBrowserWindows(connector, environments);
   const [expanded, setExpanded] = useState("");
   const [closing, setClosing] = useState<{
     profile: BitBrowserWindow;
@@ -73,7 +82,7 @@ export function BitBrowserWindows({
       notify(
         account
           ? "已打开关联平台，请在窗口内核对当前账号。"
-          : "比特窗口已打开。",
+          : "浏览器环境已启动。",
         "info",
       );
       model.reload();
@@ -96,16 +105,23 @@ export function BitBrowserWindows({
   const connected = !!model.snapshot;
   return (
     <Panel
-      title="比特浏览器窗口"
+      title="浏览器窗口与环境"
       className="bit-windows-panel"
       extra={
         <div className="row">
+          <Button
+            disabled={editing}
+            onClick={(event) => onCreate(event.currentTarget)}
+          >
+            新建环境
+          </Button>
           <Button quiet onClick={() => openSettings("browser")}>
             连接设置
           </Button>
           <Button
             disabled={!connector || model.loading || !!pending}
             onClick={model.reload}
+            title="仅读取窗口列表与运行状态，不会打开网页。"
           >
             <RefreshCw
               size={14}
@@ -116,9 +132,6 @@ export function BitBrowserWindows({
         </div>
       }
     >
-      <p className="muted">
-        查看比特已有的全部窗口，选择接入盘序后关联平台账号。刷新只读取列表和运行状态。
-      </p>
       {!connector ? (
         <Empty compact title="先连接比特浏览器">
           在“连接与设置”填写比特 Local API 地址，然后返回读取已有窗口。
@@ -147,7 +160,7 @@ export function BitBrowserWindows({
                     <input
                       type="search"
                       aria-label="搜索比特窗口"
-                      placeholder="名称、序号、ID 或备注"
+                      placeholder="名称、序号、ID、备注或环境"
                       value={model.search}
                       onChange={(event) => model.setSearch(event.target.value)}
                     />
@@ -197,31 +210,37 @@ export function BitBrowserWindows({
               </div>
               <div className="bit-windows-summary" aria-live="polite">
                 <span>
-                  {model.snapshot!.windows.length} 个窗口 ·{" "}
+                  {model.snapshot!.windows.length} 个比特窗口 ·{" "}
                   {model.filtered.length} 个符合条件
                 </span>
-                {model.loading ? (
-                  <Loading label="正在刷新，保留上次列表…" />
-                ) : (
-                  <span>上次读取 {formatTime(model.snapshot!.checkedAt)}</span>
-                )}
                 {model.hasFilters ? (
                   <Button quiet size="compact" onClick={model.clearFilters}>
                     清除筛选
                   </Button>
                 ) : null}
+                <span className="bit-windows-read-time">
+                  {model.loading ? (
+                    <Loading label="正在刷新，保留上次列表…" />
+                  ) : (
+                    <>上次读取 {formatTime(model.snapshot!.checkedAt)}</>
+                  )}
+                </span>
               </div>
               {model.snapshot!.statusError && !model.error ? (
                 <Notice warning>{model.snapshot!.statusError}</Notice>
               ) : null}
               {!environments ? (
                 <Notice>
-                  本地环境信息尚未读到，暂不能接入或操作窗口。请在下方“已登记环境”重试读取。
+                  本地环境信息尚未读到，暂不能接入或操作窗口。请在下方重试读取环境信息。
                 </Notice>
               ) : null}
               {model.rows.length ? (
                 <div className="table-scroll">
-                  <table className="bit-windows-table">
+                  <table
+                    className="bit-windows-table"
+                    aria-label="比特浏览器窗口列表"
+                    aria-busy={model.loading}
+                  >
                     <thead>
                       <tr>
                         <th>序号 / 窗口</th>
@@ -245,6 +264,13 @@ export function BitBrowserWindows({
                           expanded={expanded === profile.id}
                           failure={
                             failure?.id === profile.id ? failure.message : ""
+                          }
+                          environmentActions={
+                            model.environmentMap.get(profile.id)
+                              ? environmentActions(
+                                  model.environmentMap.get(profile.id)!,
+                                )
+                              : undefined
                           }
                           onOpen={(account) => void action(profile, account)}
                           onAccounts={accounts}
@@ -316,6 +342,7 @@ export function BitBrowserWindows({
           ) : null}
         </>
       )}
+      {children}
       {closing ? (
         <BitBrowserCloseDialog
           profile={closing.profile}

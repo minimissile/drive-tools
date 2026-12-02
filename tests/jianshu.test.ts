@@ -1246,10 +1246,10 @@ test("提取码从SecretStore读取用于预览和真实交接，不明文写入
       accountId: f.account.id,
     });
     const delivered = await f.service.deliveryDetail(draft.article.id);
-    assert.match(delivered.delivery.text, /提取码：k9z7/);
-    assert.match(delivered.delivery.html, /提取码：k9z7/);
+    assert.match(delivered.delivery.text, /\?pwd=k9z7/);
+    assert.match(delivered.delivery.html, /\?pwd=k9z7/);
     await f.service.prepare({ id: draft.article.id, revision: 1 });
-    assert.match(f.state.prepared!.text, /提取码：k9z7/);
+    assert.match(f.state.prepared!.text, /\?pwd=k9z7/);
     const stored = f.db.setting<JianshuArticle>(
       `jianshu:article:v1:${draft.article.id}`,
       draft.article,
@@ -1261,7 +1261,7 @@ test("提取码从SecretStore读取用于预览和真实交接，不明文写入
       revision: 1,
       url: "https://www.jianshu.com/p/123456abcdef",
     });
-    assert.match(f.state.checked!.text, /提取码：k9z7/);
+    assert.match(f.state.checked!.text, /\?pwd=k9z7/);
     const other = create(f, {
       copyId: f.copy.id,
       title: "后来改变提取码",
@@ -1478,7 +1478,7 @@ test("配图校验期间资料入口变化，最终冻结内容与实际交接�
     const detail = await f.service.deliveryDetail(draft.article.id);
     assert.equal(detail.delivery.resourceUrl, f.copy.shareUrl);
     assert.equal(detail.delivery.text, f.state.prepared!.text);
-    assert.match(detail.delivery.text, /提取码：new8/);
+    assert.match(detail.delivery.text, /\?pwd=new8/);
     assert.ok(!detail.delivery.text.includes(oldUrl));
     assert.ok(!detail.delivery.text.includes("old7"));
     assert.equal(detail.article.preparedDelivery!.resourceUrl, f.copy.shareUrl);

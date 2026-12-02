@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { build } from "esbuild";
-import { document } from "../tests/resource-landing-fixture.ts";
+import { document, introductionArticle } from "../tests/resource-landing-fixture.ts";
 
 const require = createRequire(import.meta.url);
 const runtime = process.argv[2]
@@ -63,9 +63,10 @@ const check = (value, message) => {
 try {
   const db = await mf.getD1Database("DB");
   // D1 exec expects one complete statement per call; prepare supports trigger SQL.
-  for (const name of ["0001_resource_links.sql", "0002_resource_pages.sql"]) {
+  const migrations = "cloudflare/resource-links/migrations";
+  for (const name of (await readdir(migrations)).filter((entry) => entry.endsWith(".sql")).sort()) {
     const sql = await readFile(
-      `cloudflare/resource-links/migrations/${name}`,
+      `${migrations}/${name}`,
       "utf8",
     );
     let buffer = "";
@@ -243,6 +244,33 @@ try {
       })
     ).status === 409,
     "duplicate article blocked across resources",
+  );
+  const intro = {
+    ...write,
+    operationId: randomUUID(),
+    document: document(),
+  };
+  intro.document.source.basis = "resource_record";
+  intro.document.source.documents = [];
+  intro.document.source.facts = intro.document.source.facts.filter((fact) => !fact.id.startsWith("doc-"));
+  intro.document.source.facts.push({ id: "access", label: "获取方式", text: "已核验本人分享。" });
+  intro.document.article = introductionArticle();
+  check(
+    (await request("/api/pages/link-fixture2", intro)).status === 200,
+    "approved introduction publishes at the existing address",
+  );
+  const introductionPage = await request("/r/secondSlug123");
+  const introductionHtml = await introductionPage.text();
+  check(
+    introductionPage.status === 200 &&
+    introductionPage.headers.get("X-Robots-Tag").includes("noindex") &&
+    introductionHtml.includes(intro.document.article.summary) &&
+    introductionHtml.includes("打开前先看文件名"),
+    "introduction is visible to visitors with noindex and server-rendered prose",
+  );
+  check(
+    !(await (await request("/sitemaps/resources-1.xml")).text()).includes("secondSlug123"),
+    "introductions stay outside the SEO sitemap",
   );
   const disable = {
     ...link,

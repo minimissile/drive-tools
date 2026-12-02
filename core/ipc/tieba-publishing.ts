@@ -10,15 +10,16 @@ import {
   tiebaRepostTransferSchema,
   tiebaRepostImagesSchema,
   tiebaRepostSaveSchema,
+  tiebaRepostOptimizeSchema,
 } from "../../shared/tieba-publishing";
-import type { TiebaPublishing } from "../tieba-publishing/service";
 import { readTiebaRepostSource } from "../tieba-publishing/repost-source";
-import type { HandlerMap } from "./types";
+import { optimizeTiebaRepost } from "../tieba-publishing/repost-copy";
+import type { HandlerMap, HandlerServices } from "./types";
 export function createTiebaPublishingHandlers({
   tiebaPublishing,
-}: {
-  tiebaPublishing: TiebaPublishing;
-}) {
+  ai,
+  repo,
+}: Pick<HandlerServices, "tiebaPublishing" | "ai" | "repo">) {
   return {
     "tieba.publishing.repostSource": (raw) =>
       readTiebaRepostSource(tiebaRepostSourceSchema.parse(raw).threadId),
@@ -28,6 +29,8 @@ export function createTiebaPublishingHandlers({
       tiebaPublishing.transferRepost(tiebaRepostTransferSchema.parse(raw)),
     "tieba.publishing.repostImages": (raw) =>
       tiebaPublishing.saveRepostImages(tiebaRepostImagesSchema.parse(raw)),
+    "tieba.publishing.optimizeRepost": (raw) =>
+      optimizeTiebaRepost(ai, repo, tiebaRepostOptimizeSchema.parse(raw)),
     "tieba.publishing.saveRepost": (raw) =>
       tiebaPublishing.saveRepost(tiebaRepostSaveSchema.parse(raw)),
     "tieba.publishing.openRepost": (raw) =>

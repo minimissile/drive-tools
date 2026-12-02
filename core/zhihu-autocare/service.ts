@@ -1,4 +1,8 @@
 import { id, now, type Database } from "../database";
+import {
+  aiProviderDetails,
+  aiProviderForModel,
+} from "../../shared/ai-providers";
 import { AppError, safeMessage } from "../errors";
 import { RuntimeLog } from "../runtime-log";
 import type { ZhihuParticipation } from "../zhihu-participation/service";
@@ -276,6 +280,8 @@ export class ZhihuAutocare {
   }
   snapshot() {
     const usage = this.d.pipix.requestPolicy();
+    const modelName = this.d.ai.modelFor("copy"),
+      serviceProvider = aiProviderForModel(modelName);
     const zhihu = this.d.zhihu.snapshot();
     const participation = this.d.participation.snapshot();
     const accounts = zhihu.accounts;
@@ -330,7 +336,7 @@ export class ZhihuAutocare {
             this.state.config.accountIds.includes(a.accountId),
         ),
       },
-      modelName: this.d.ai.modelFor("copy"),
+      modelName,
       generationCount: this.generationCount(),
       requestsRemaining: usage.remainingToday,
       requestsLimit: usage.policy.dailyRequests,
@@ -342,9 +348,13 @@ export class ZhihuAutocare {
           blockers.some((item) => item.accountId === id && item.blocking),
         ),
       globalAiBudgetMicros: this.d.db.setting<number | null>(
-        "dailyAiBudgetMicros",
+        serviceProvider === "siliconflow"
+          ? "dailySiliconflowBudgetMicros"
+          : "dailyAiBudgetMicros",
         null,
       ),
+      globalAiProvider: serviceProvider,
+      globalAiBudgetCurrency: aiProviderDetails[serviceProvider].currency,
     };
   }
   private generationCount() {
@@ -1017,7 +1027,7 @@ export class ZhihuAutocare {
   }
   private unknownCosts() {
     return !!this.d.db.get(
-      "SELECT id FROM api_calls WHERE endpoint='openrouter' AND phase LIKE 'zhihu_autocare:%' AND status IN ('reserved','uncertain') LIMIT 1",
+      "SELECT id FROM api_calls WHERE endpoint IN ('openrouter','siliconflow') AND phase LIKE 'zhihu_autocare:%' AND status IN ('reserved','uncertain') LIMIT 1",
     );
   }
   private cycleKinds(): AutocareCycleKind[] {

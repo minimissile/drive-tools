@@ -1,6 +1,13 @@
 import type { Page, Request } from "playwright-core";
 import { tiebaCurrentUser } from "./identity";
 import type { TiebaAutocarePageSnapshot } from "./autocare-page";
+import {
+  officialTiebaImage,
+  tiebaReceiptLinkLabel,
+  tiebaReceiptLinkTarget,
+  type TiebaTopicPageSnapshot,
+} from "./topic-page";
+import { tiebaObjectId, tiebaThreadIdFromUrl } from "./participation-page";
 
 const object = (v: unknown): Record<string, any> =>
   v && typeof v === "object" && !Array.isArray(v)
@@ -48,25 +55,145 @@ export function tiebaModernForum(value: unknown) {
   };
 }
 type ModernForum = NonNullable<ReturnType<typeof tiebaModernForum>>;
+export function tiebaModernThread(value: unknown) {
+  const data = object(value);
+  const user = object(data.user);
+  const viewer =
+    data.error_code === 0
+      ? tiebaCurrentUser({ ...user, open_uid: undefined })
+      : null;
+  const forum = object(data.forum);
+  const thread = object(data.thread);
+  const floor = object(data.first_floor);
+  const tid = tiebaObjectId(thread.id);
+  const pid = tiebaObjectId(floor.id);
+  const uid = tiebaObjectId(floor.author_id);
+  if (
+    !viewer ||
+    !tiebaObjectId(forum.id) ||
+    typeof forum.name !== "string" ||
+    !tid ||
+    !pid ||
+    !uid ||
+    tiebaObjectId(thread.post_id) !== pid ||
+    tiebaObjectId(object(thread.author).id ?? object(thread.author).user_id) !==
+      uid ||
+    floor.floor !== 1 ||
+    !Array.isArray(floor.content) ||
+    typeof thread.title !== "string"
+  )
+    return null;
+  const replies = Array.isArray(data.post_list) ? data.post_list : [];
+  const seen = new Set([pid]);
+  const topicPosts = [tiebaModernPost(floor, 1, pid, uid)];
+  for (const value of replies) {
+    const reply = object(value);
+    const replyId = tiebaObjectId(reply.id);
+    const author = tiebaObjectId(reply.author_id);
+    const floorNumber = number(reply.floor);
+    if (
+      !replyId ||
+      !author ||
+      !floorNumber ||
+      floorNumber < 2 ||
+      seen.has(replyId) ||
+      !Array.isArray(reply.content)
+    )
+      continue;
+    seen.add(replyId);
+    topicPosts.push(tiebaModernPost(reply, floorNumber, replyId, author));
+  }
+  return {
+    viewer: { id: viewer.uid, is_login: 1 },
+    forum: { id: String(forum.id), name: forum.name },
+    thread: { id: tid },
+    title: thread.title,
+    sort: number(data.sort_type),
+    topicPosts,
+  };
+}
+
+function tiebaModernPost(
+  floor: Record<string, unknown>,
+  floorNumber: number,
+  pid: string,
+  uid: string,
+): TiebaTopicPageSnapshot["topicPosts"][number] {
+  let text = "";
+  let linkText = "";
+  const links: { text: string; href: string }[] = [];
+  const replacedLinkHrefs: string[] = [];
+  const images: string[] = [];
+  let truncated = flag(floor.is_fold) === true;
+  for (const part of Array.isArray(floor.content) ? floor.content : []) {
+    const block = object(part);
+    if (block.type === 0 && typeof block.text === "string") {
+      text += block.text;
+      linkText += block.text;
+    } else if (
+      block.type === 1 &&
+      typeof block.text === "string" &&
+      typeof block.link === "string"
+    ) {
+      const label = block.text.trim();
+      const target = tiebaReceiptLinkLabel(label)
+        ? tiebaReceiptLinkTarget(block.link)
+        : null;
+      links.push({ text: label, href: block.link });
+      text += block.text;
+      if (target) replacedLinkHrefs.push(target);
+      linkText += target ?? block.text;
+    } else if (block.type === 3) {
+      const url =
+        block.origin_src ?? block.big_cdn_src ?? block.cdn_src ?? block.src;
+      if (typeof url === "string" && officialTiebaImage(url)) images.push(url);
+      else truncated = true;
+    } else {
+      truncated = true;
+    }
+  }
+  return {
+    data: {
+      author: { user_id: uid },
+      content: { post_no: floorNumber, post_id: pid },
+    },
+    createdAt: String(floor.time ?? ""),
+    text: text.trim(),
+    linkText: linkText.trim(),
+    links,
+    replacedLinkHrefs,
+    images,
+    truncated,
+  };
+}
+type ModernThread = NonNullable<ReturnType<typeof tiebaModernThread>>;
 const captures = new WeakMap<
   Page,
   {
     read(): ModernForum | null;
     viewer(): ReturnType<typeof tiebaModernViewer>;
     wait(): Promise<ModernForum | null>;
+    thread(): ModernThread | null;
+    waitThread(): Promise<ModernThread | null>;
   }
 >();
 export function captureTiebaModernPage(page: Page) {
+  const existing = captures.get(page);
+  if (existing) return existing;
   let epoch = 0,
     current: ModernForum | null = null;
   let viewer: ReturnType<typeof tiebaModernViewer> = null;
+  let thread: ModernThread | null = null;
   const requests = new WeakMap<Request, number>();
   let resolve: ((v: ModernForum | null) => void) | undefined;
+  let resolveThread: ((v: ModernThread | null) => void) | undefined;
   page.on("request", (request) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
       epoch++;
       current = null;
       viewer = null;
+      thread = null;
+      resolveThread?.(null);
       resolve?.(null);
       resolve = undefined;
     }
@@ -77,12 +204,21 @@ export function captureTiebaModernPage(page: Page) {
       generation = requests.get(response.request());
     if (
       url.origin !== "https://tieba.baidu.com" ||
-      url.pathname !== "/c/f/frs/page_pc" ||
+      !["/c/f/frs/page_pc", "/c/f/pb/page_pc"].includes(url.pathname) ||
       !response.ok()
     )
       return;
     try {
       const data = await response.json();
+      if (generation !== epoch) return;
+      if (url.pathname === "/c/f/pb/page_pc") {
+        if (response.request().frame() !== page.mainFrame()) return;
+        const parsed = tiebaModernThread(data);
+        if (parsed?.thread.id !== tiebaThreadIdFromUrl(page.url())) return;
+        thread = parsed;
+        resolveThread?.(thread);
+        return;
+      }
       const identity = tiebaModernViewer(data);
       const parsed = tiebaModernForum(data);
       if (generation !== epoch || !identity) return;
@@ -97,6 +233,22 @@ export function captureTiebaModernPage(page: Page) {
   const capture = {
     read: () => current,
     viewer: () => viewer,
+    thread: () => thread,
+    waitThread: () =>
+      thread
+        ? Promise.resolve(thread)
+        : new Promise<ModernThread | null>((done) => {
+            const timer = setTimeout(() => {
+              if (resolveThread === receive) resolveThread = undefined;
+              done(null);
+            }, 6000);
+            const receive = (value: ModernThread | null) => {
+              clearTimeout(timer);
+              if (resolveThread === receive) resolveThread = undefined;
+              done(value);
+            };
+            resolveThread = receive;
+          }),
     wait: async () =>
       current || viewer
         ? current

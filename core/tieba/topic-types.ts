@@ -2,7 +2,8 @@ import type { WebsiteAccount } from "../../shared/website-accounts";
 import type { TiebaTopicReceipt } from "../../shared/tieba-topics";
 import type { TiebaReplyReceipt } from "../../shared/tieba-participation";
 export interface TiebaRepostComment {
-  topic: TiebaTopicPayload;
+  topic: TiebaTopicEvidence;
+  images?: TiebaTopicReceipt["images"];
   threadId: string;
   body: string;
 }
@@ -22,11 +23,17 @@ export interface TiebaTopicPayload {
 export type TiebaTopicEvidence = Omit<TiebaTopicPayload, "images"> & {
   images: { sha256: string }[];
 };
+export type TiebaRepostVerification = (waiting: boolean) => void;
 export interface TiebaTopicPublisher {
+  automaticRepost?: true;
   prepareRepostComment?(
     account: WebsiteAccount,
     expectedUid: string,
     comment: TiebaRepostComment,
+    submission?: {
+      beforeClick: () => Promise<void>;
+      verification: TiebaRepostVerification;
+    },
   ): Promise<void>;
   reconcileRepostComment?(
     account: WebsiteAccount,
@@ -38,11 +45,14 @@ export interface TiebaTopicPublisher {
     expectedUid: string,
     payload: TiebaTopicPayload,
     beforeHandoff: (images?: TiebaTopicReceipt["images"]) => Promise<void>,
+    verification?: TiebaRepostVerification,
   ): Promise<void>;
   openRepost?(
     account: WebsiteAccount,
     expectedUid: string,
     payload: TiebaTopicPayload,
+    threadId?: string,
+    focusExisting?: boolean,
   ): Promise<void>;
   reconcileRepost?(
     account: WebsiteAccount,

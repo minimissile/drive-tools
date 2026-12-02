@@ -159,7 +159,7 @@ test("复用现有配置仍拒绝变更或非本地连接；无存活配置时�
   assert.equal(connected, 0);
 });
 
-test("网盘操作直接附加现有比特窗口并保留后台模式核验", async (t) => {
+test("网盘操作复用空闲的关联浏览器，已有任务时不并行接入", async (t) => {
   const { chromium } = await import("playwright-core");
   const endpoint = "ws://127.0.0.1:52236/devtools/browser/drive-fixture";
   const paths: string[] = [];
@@ -190,6 +190,7 @@ test("网盘操作直接附加现有比特窗口并保留后台模式核验", as
       assert.equal(id, "drive-fixture");
       return endpoint;
     },
+    () => "headless",
   );
   for (let task = 0; task < 2; task++) {
     await bit.withDriveProfile("drive-fixture", false, async (c, mode) => {
@@ -198,10 +199,14 @@ test("网盘操作直接附加现有比特窗口并保留后台模式核验", as
     });
   }
   args = [];
-  await assert.rejects(
-    () => bit.withDriveProfile("drive-fixture", false, async () => assert.fail()),
-    { code: "BIT_HEADFUL_OPEN" },
-  );
+  await bit.withDriveProfile("drive-fixture", false, async (c, mode) => {
+    assert.equal(c, context);
+    assert.equal(mode.headless, false);
+    await assert.rejects(
+      () => bit.withDriveProfile("drive-fixture", false, async () => assert.fail()),
+      { code: "ENVIRONMENT_BUSY" },
+    );
+  });
   assert.equal(connections, 3);
   assert.deepEqual(paths, ["/browser/detail", "/browser/detail", "/browser/detail"]);
 });

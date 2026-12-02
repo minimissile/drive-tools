@@ -1,52 +1,81 @@
 import { AppError } from "./errors";
 import { fetchJson } from "./http";
 
-export function openRouterTarget(raw: string, method = "GET") {
+export function aiProviderTarget(raw: string, method = "GET") {
   const url = new URL(raw);
-  const allowed =
-    method.toUpperCase() === "GET"
+  const verb = method.toUpperCase();
+  const openrouter =
+    url.origin === "https://openrouter.ai" &&
+    !url.search &&
+    (verb === "GET"
       ? ["/api/v1/key", "/api/v1/models"].includes(url.pathname)
-      : method.toUpperCase() === "POST" &&
-        (url.pathname === "/api/v1/chat/completions" ||
-          url.href === "https://openrouter.ai/api/v1/images");
+      : verb === "POST" &&
+        ["/api/v1/chat/completions", "/api/v1/images"].includes(url.pathname));
+  const params = [...url.searchParams];
+  const siliconflow =
+    url.origin === "https://api.siliconflow.cn" &&
+    (verb === "GET" && url.pathname === "/v1/models"
+      ? params.length === new Set(params.map(([key]) => key)).size &&
+        params.every(([key, value]) =>
+          key === "type"
+            ? ["text", "image", "audio", "video"].includes(value)
+            : key === "sub_type" &&
+              [
+                "chat",
+                "embedding",
+                "reranker",
+                "text-to-image",
+                "image-to-image",
+                "speech-to-text",
+                "text-to-video",
+              ].includes(value),
+        )
+      : verb === "POST" &&
+        !url.search &&
+        ["/v1/chat/completions", "/v1/images/generations"].includes(
+          url.pathname,
+        ));
   if (
-    url.origin !== "https://openrouter.ai" ||
     url.username ||
     url.password ||
-    url.search ||
-    url.hash ||
-    !allowed
+    url.href.includes("#") ||
+    url.href.endsWith("?") ||
+    (!openrouter && !siliconflow)
   )
     throw new AppError(
       "AI_NETWORK_TARGET",
-      "AI网络请求不属于允许的OpenRouter接口。",
+      "AI网络请求不属于允许的官方AI服务接口。",
     );
   return url;
 }
 
-export function openRouterJsonRequest(
+export function aiProviderJsonRequest(
   request?: (url: string, init: RequestInit) => Promise<Response>,
 ): typeof fetchJson {
   return async (url, init = {}, timeout, onResponse) =>
     fetchJson(
-      openRouterTarget(url, init.method).href,
+      aiProviderTarget(url, init.method).href,
       init,
       timeout,
       onResponse,
       request,
       new Headers(init.headers).get("Accept") === "text/event-stream"
-        ? decodeOpenRouterChatStream
+        ? decodeChatStream
         : undefined,
     );
 }
 
-function decodeOpenRouterChatStream(response: Response) {
+/** Existing desktop wiring keeps its public names while supporting both fixed official origins. */
+export const openRouterTarget = aiProviderTarget;
+export const openRouterJsonRequest = aiProviderJsonRequest;
+
+function decodeChatStream(response: Response) {
   if (
     /^text\/event-stream(?:\s*;|$)/i.test(
       response.headers.get("content-type") ?? "",
     )
   )
-    return readOpenRouterChat(response.body);
+    return readChatStream(response.body);
 }
 
 async function* readChatEvents(body: ReadableStream<Uint8Array> | null) {
@@ -58,7 +87,11 @@ async function* readChatEvents(body: ReadableStream<Uint8Array> | null) {
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        pending += decoder.decode();
+        if (pending.trim()) yield pending;
+        break;
+      }
       size += value.byteLength;
       if (size > 8_000_000)
         throw new AppError(
@@ -75,7 +108,7 @@ async function* readChatEvents(body: ReadableStream<Uint8Array> | null) {
   }
 }
 
-async function readOpenRouterChat(body: ReadableStream<Uint8Array> | null) {
+async function readChatStream(body: ReadableStream<Uint8Array> | null) {
   const response: Record<string, unknown> = {};
   const choice: Record<string, unknown> = {};
   const content: string[] = [];
@@ -109,7 +142,8 @@ async function readOpenRouterChat(body: ReadableStream<Uint8Array> | null) {
     const first = chunk.choices?.[0];
     const remoteError = chunk.error ?? first?.error;
     if (remoteError) return { ...response, error: remoteError };
-    if (first?.finish_reason != null) choice.finish_reason = first.finish_reason;
+    if (first?.finish_reason != null)
+      choice.finish_reason = first.finish_reason;
     if (first?.native_finish_reason != null)
       choice.native_finish_reason = first.native_finish_reason;
     if (typeof first?.delta?.content === "string")

@@ -1,3 +1,4 @@
+import { formatShareCopyText } from "../shared/share-link-text";
 import {
   setImmediate as yieldLoop,
   setTimeout as wait,
@@ -47,6 +48,19 @@ const trialPageSize = 50;
 type PreparedShare = DistributionSubmissionItem & { singleFile: boolean };
 const yisoProtectedShare = "易搜只接收无提取码的分享，已跳过这条带提取码的链接。";
 const yisoUnknownAccess = "没有可读的本地提取码记录，无法确认此分享免提取码。";
+const yisoProgressReconciled = "distribution:yiso-progress-reconciled";
+type YisoAccess = "protected" | "public" | "unknown";
+const yisoQueueStatuses: readonly DistributionTask["status"][] = [
+  "ready",
+  "blocked",
+  "waiting_login",
+  "waiting_rules",
+  "skipped_access",
+];
+const yisoAccessIssues: Partial<Record<YisoAccess, string>> = {
+  protected: yisoProtectedShare,
+  unknown: yisoUnknownAccess,
+};
 const shareSecretKey = (source: ShareSource) =>
   source.splitItemId ? `split:${source.splitItemId}` : `share:${source.copyId}`;
 
@@ -109,6 +123,8 @@ function characterLimit(platform: DistributionPlatform) {
 export class Distribution {
   private store: DistributionStore;
   private jobs = new Map<DistributionPlatformId, AbortController>();
+  private yisoProgressRefresh?: Promise<void>;
+  private yisoProgressAbort = new AbortController();
   private closed = false;
   constructor(
     private db: Database,
@@ -127,6 +143,18 @@ export class Distribution {
       library: libraryShareCounts(this.db),
       platforms: this.store.summary(),
     };
+  }
+  async readOverview() {
+    if (
+      !this.yisoProgressRefresh &&
+      !this.db.setting(yisoProgressReconciled, false) &&
+      !this.jobs.has("yiso")
+    ) {
+      this.yisoProgressRefresh = this.refreshYisoAccess(this.yisoProgressAbort.signal)
+        .finally(() => { this.yisoProgressRefresh = undefined; });
+    }
+    await this.yisoProgressRefresh;
+    return this.overview();
   }
   assertAvailable(platformId: DistributionPlatformId) {
     const platform = distributionPlatform(platformId);
@@ -170,7 +198,7 @@ export class Distribution {
       );
     const item = await this.submissionItem(task);
     if (submission === "manual") return item.link;
-    return [item.title, item.link, item.code ? `提取码：${item.code}` : ""]
+    return [item.title, formatShareCopyText(item.link, item.code)]
       .filter(Boolean)
       .join("\n");
   }
@@ -231,7 +259,7 @@ export class Distribution {
       if (prepared && !receipts.complete && !receipts.results.length) {
         for (const taskId of prepared) {
           if (this.store.get(taskId).status !== "ready") continue;
-          this.store.event(taskId, "uncertain", "已在官网点击提交，正在等待逐条回执。");
+          this.store.setTaskStatus(taskId, "uncertain", "已在官网点击提交，正在等待逐条回执。");
           changed = true;
         }
       }
@@ -250,7 +278,7 @@ export class Distribution {
         }
         if (result.status !== "accepted") {
           if (prepared && task.status === "uncertain" && receipts.complete) {
-            this.store.event(task.id, "uncertain", "官网结果待核对。", result.message);
+            this.store.setTaskStatus(task.id, "uncertain", result.message || "官网结果待核对。");
             changed = true;
           }
           unresolved++;
@@ -261,7 +289,7 @@ export class Distribution {
           unresolved++;
           continue;
         }
-        this.store.event(task.id, "submitted", "已核对官网提交回执。", result.message);
+        this.store.setTaskStatus(task.id, "submitted");
         this.store.reconcileBatch(task.batchId);
         updated++;
       }
@@ -272,17 +300,20 @@ export class Distribution {
   list(input: z.output<typeof distributionListInput>) {
     return { ...this.store.list(input), platformId: input.platformId };
   }
-  history(taskId: string, page: number) {
-    return this.store.history(taskId, page);
-  }
   batches(platformId: DistributionPlatformId, page: number) {
     return this.store.batches(platformId, page);
   }
   prepare(platformId: DistributionPlatformId) {
     this.assertAvailable(platformId);
     return this.launch(platformId, async (signal) => {
+      if (platformId === "yiso") await this.yisoProgressRefresh;
+      signal.throwIfAborted();
       await this.scan(platformId, signal);
-      if (platformId === "yiso") await this.filterYisoQueue(signal);
+      if (platformId === "yiso") {
+        this.store.state("yiso", "scanning", "正在筛选无提取码的本人分享…");
+        this.changed();
+        await this.refreshYisoAccess(signal, true);
+      }
       signal.throwIfAborted();
       const readiness = await this.inspect(platformId);
       if (this.closed) return;
@@ -366,25 +397,13 @@ export class Distribution {
   retry(platformId: DistributionPlatformId) {
     this.assertAvailable(platformId);
     this.assertIdle(platformId);
-    let updated = 0;
-    this.db.transaction(() => {
-      const at = now(),
-        note = "用户要求重试明确失败项，尚未重新投稿。";
+    const updated = Number(
       this.db.run(
-        "INSERT INTO distribution_events(task_id,status,note,at) SELECT id,'ready',?,? FROM distribution_tasks WHERE platform_id=? AND status IN ('failed','rejected')",
-        note,
-        at,
+        "UPDATE distribution_tasks SET status='ready',message='',updated_at=? WHERE platform_id=? AND status IN ('failed','rejected') AND yiso_has_code=0",
+        now(),
         platformId,
-      );
-      updated = Number(
-        this.db.run(
-          "UPDATE distribution_tasks SET status='ready',message=?,updated_at=? WHERE platform_id=? AND status IN ('failed','rejected')",
-          note,
-          at,
-          platformId,
-        ).changes,
-      );
-    });
+      ).changes,
+    );
     this.store.state(
       platformId,
       "paused",
@@ -444,12 +463,11 @@ export class Distribution {
         throw new AppError("INVALID_LINK", "结果链接必须属于当前平台。");
     }
     this.db.transaction(() => {
-      this.store.event(
+      this.store.setTaskStatus(
         task.id,
         input.status,
         input.note,
-        input.receipt,
-        input.url,
+        input.url || input.receipt,
       );
       this.store.reconcileBatch(task.batchId);
     });
@@ -458,6 +476,7 @@ export class Distribution {
   }
   close() {
     this.closed = true;
+    this.yisoProgressAbort.abort();
     for (const controller of this.jobs.values()) controller.abort();
   }
   private assertAutomatic(platformId: DistributionPlatformId) {
@@ -588,13 +607,13 @@ export class Distribution {
   private current(task: DistributionTask) {
     return this.currentSources(task).next().value!;
   }
-  private *currentSources(task: DistributionTask): Generator<ShareSource, void> {
+  private *currentSources(task: DistributionTask, requireUsable = true): Generator<ShareSource, void> {
     const usable = (recordId: string) => {
       const source = shareSource(this.db, recordId);
-      if (!source?.eligible || !source.shareUrl) return undefined;
+      if (!source?.shareUrl || (requireUsable && !source.eligible)) return undefined;
       try {
         return parseShare(source.shareUrl).url === task.shareUrl &&
-          (recordId !== task.shareRecordId ||
+          (!requireUsable || recordId !== task.shareRecordId ||
             source.shareVersion === task.shareVersion)
           ? source
           : undefined;
@@ -623,56 +642,72 @@ export class Distribution {
       if (aliases.length < 100) break;
       cursor = aliases.at(-1)!.share_record_id;
     }
-    if (!found)
+    if (!found && requireUsable)
       throw new AppError(
         "DISTRIBUTION_SHARE_CHANGED",
         "本人分享已变化或未就绪。请修复资源库后重新准备全库链接。",
       );
   }
-  private async yisoAccessIssue(task: DistributionTask) {
+  private async yisoAccess(task: DistributionTask): Promise<YisoAccess> {
+    try {
+      if (parseShare(task.shareUrl).code) return "protected";
+    } catch {}
     let storedPublic = false;
     // Equivalent links share a queue record. Any stored code for that link
     // takes precedence over an empty value attached to another copy.
-    for (const source of this.currentSources(task)) {
-      if (parseShare(source.shareUrl!).code) return yisoProtectedShare;
+    for (const source of this.currentSources(task, false)) {
+      if (parseShare(source.shareUrl!).code) return "protected";
       const code = await this.secrets.get(shareSecretKey(source)).catch(() => null);
-      if (code?.trim()) return yisoProtectedShare;
+      if (code?.trim()) return "protected";
       if (code !== null) storedPublic = true;
     }
-    return storedPublic ? undefined : yisoUnknownAccess;
+    return storedPublic ? "public" : "unknown";
   }
-  private async filterYisoQueue(signal: AbortSignal) {
-    this.store.state("yiso", "scanning", "正在筛选无提取码的本人分享…");
-    this.changed();
+  private async checkYisoAccess(task: DistributionTask) {
+    this.current(task);
+    const access = await this.yisoAccess(task);
+    if (access !== "unknown") this.store.setYisoHasCode(task.id, access === "protected");
+    return yisoAccessIssues[access];
+  }
+  private async refreshYisoAccess(signal: AbortSignal, updateQueue = false) {
     let cursor = 0;
     for (;;) {
       signal.throwIfAborted();
       const page = this.store.yisoAccessPage(cursor);
-      if (!page.length) return;
-      const outcomes: { id: string; issue?: string }[] = [];
+      if (!page.length) break;
+      const outcomes: { task: DistributionTask; access: YisoAccess; editable: boolean }[] = [];
       for (const task of page) {
         signal.throwIfAborted();
-        try {
-          const issue = await this.yisoAccessIssue(task);
-          if (issue || task.status === "skipped_access") outcomes.push({ id: task.id, issue });
-        } catch (error) {
-          if (!(error instanceof AppError) || error.code !== "DISTRIBUTION_SHARE_CHANGED") throw error;
+        const access = await this.yisoAccess(task);
+        let editable = updateQueue && !task.acceptedAt && yisoQueueStatuses.includes(task.status);
+        if (editable && access !== "protected") {
+          try {
+            this.current(task);
+          } catch (error) {
+            if (!(error instanceof AppError) || error.code !== "DISTRIBUTION_SHARE_CHANGED") throw error;
+            editable = false;
+          }
         }
+        outcomes.push({ task, access, editable });
       }
       signal.throwIfAborted();
       this.db.transaction(() => {
-        for (const { id, issue } of outcomes) {
-          const task = this.store.get(id);
+        for (const { task, access, editable } of outcomes) {
+          const { id } = task;
+          if (access !== "unknown") this.store.setYisoHasCode(id, access === "protected");
+          if (!editable) continue;
+          const issue = yisoAccessIssues[access];
           if (issue && (task.status !== "skipped_access" || task.message !== issue))
-            this.store.event(id, "skipped_access", issue);
+            this.store.setTaskStatus(id, "skipped_access", issue);
           if (!issue && task.status === "skipped_access")
-            this.store.event(id, "ready", "本人分享已确认无提取码，等待分发。");
+            this.store.setTaskStatus(id, "ready");
         }
       });
       cursor = page.at(-1)!.rowId;
-      this.changed();
+      if (updateQueue) this.changed();
       await yieldLoop(undefined, { signal });
     }
+    this.db.setSetting(yisoProgressReconciled, true);
   }
   private async submissionItem(
     task: DistributionTask,
@@ -720,10 +755,10 @@ export class Distribution {
         signal.throwIfAborted();
         try {
           if (platform.id === "yiso") {
-            const issue = await this.yisoAccessIssue(task);
+            const issue = await this.checkYisoAccess(task);
             signal.throwIfAborted();
             if (issue) {
-              this.store.event(task.id, "skipped_access", issue);
+              this.store.setTaskStatus(task.id, "skipped_access", issue);
               continue;
             }
           }
@@ -891,7 +926,7 @@ export class Distribution {
               platform.supportedProviders &&
               !platform.supportedProviders.includes(task.provider)
             ) {
-              this.store.event(
+              this.store.setTaskStatus(
                 task.id,
                 "skipped",
                 `${platform.name}的分发范围不包含此网盘，已跳过。`,
@@ -905,7 +940,7 @@ export class Distribution {
                   ready.map((item) => item.id),
                 )
               ) {
-                this.store.event(
+                this.store.setTaskStatus(
                   task.id,
                   "skipped",
                   `${platform.name}禁止同一资源重复投稿；已跳过此链接变体，保留资源与分享 ID 记录。`,
@@ -916,10 +951,10 @@ export class Distribution {
             // Read the existing URL and locally encrypted extraction code only.
             // Distribution never invokes copy.link/split.link or drive providers.
             if (platformId === "yiso") {
-              const issue = await this.yisoAccessIssue(task);
+              const issue = await this.checkYisoAccess(task);
               signal.throwIfAborted();
               if (issue) {
-                this.store.event(task.id, "skipped_access", issue);
+                this.store.setTaskStatus(task.id, "skipped_access", issue);
                 continue;
               }
             }
@@ -928,7 +963,7 @@ export class Distribution {
             signal.throwIfAborted();
             const issue = linkIssue(platform, item);
             if (issue) {
-              this.store.event(task.id, issue.status, issue.message);
+              this.store.setTaskStatus(task.id, issue.status, issue.message);
               continue;
             }
             if (
@@ -936,17 +971,13 @@ export class Distribution {
               items[0] &&
               item.category !== items[0].category
             ) {
-              this.store.event(task.id, "ready", "分类不同，留待下一批投稿。");
+              this.store.setTaskStatus(task.id, "ready");
               continue;
             }
             const nextCharacterCount =
               characterCount + item.link.length + (lines.length ? 1 : 0);
             if (nextCharacterCount > maxLength) {
-              this.store.event(
-                task.id,
-                "ready",
-                "本批已达字符限制，留待下一批。",
-              );
+              this.store.setTaskStatus(task.id, "ready");
               continue;
             }
             ready.push(task);
@@ -968,7 +999,7 @@ export class Distribution {
           } catch (error) {
             if (this.closed) return;
             signal.throwIfAborted();
-            this.store.event(task.id, "blocked", safeMessage(error));
+            this.store.setTaskStatus(task.id, "blocked", safeMessage(error));
           }
         }
         signal.throwIfAborted();
@@ -1001,10 +1032,10 @@ export class Distribution {
                 throw new AppError("DISTRIBUTION_LIMIT", "已达到本轮提交批次上限。");
               for (const task of ready) {
                 this.current(task);
-                const issue = platformId === "yiso" ? await this.yisoAccessIssue(task) : undefined;
+                const issue = platformId === "yiso" ? await this.checkYisoAccess(task) : undefined;
                 signal.throwIfAborted();
                 if (issue) {
-                  this.store.event(task.id, "skipped_access", issue);
+                  this.store.setTaskStatus(task.id, "skipped_access", issue);
                   throw new AppError(
                     "DISTRIBUTION_SHARE_CHANGED",
                     "本批的提取码状态已变化，请更新链接后重试。",
@@ -1043,7 +1074,7 @@ export class Distribution {
                 // click. Keep that checkpoint durable until its outcome is known.
                 if (!sent) {
                   for (const task of ready)
-                    this.store.event(task.id, "waiting_verification", message);
+                    this.store.setTaskStatus(task.id, "waiting_verification");
                   this.db.run(
                     "UPDATE distribution_batches SET status='waiting_verification',message=? WHERE id=?",
                     message,

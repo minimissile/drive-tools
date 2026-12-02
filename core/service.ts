@@ -1,3 +1,4 @@
+import { formatShareCopyText } from "../shared/share-link-text";
 import { TelegramResources, type ArchiveTransferAdmission } from "./telegram/service";
 import { classifyTelegramTitles } from "./telegram/classification";
 import { baiduMembershipParserRevision } from "../shared/drive-membership";
@@ -101,7 +102,7 @@ import { SecretStore, type SecretCodec } from "./secrets";
 import { AccountMutex, TransferQueue } from "./queue";
 import { NoteExporter } from "./notes";
 import { AiService } from "./ai";
-import { openRouterJsonRequest } from "./ai-network";
+import { aiProviderJsonRequest } from "./ai-network";
 import { fetchJson } from "./http";
 import { KeywordIdeas } from "./ideas";
 import { ResourceExports } from "./resource-export";
@@ -305,7 +306,7 @@ export class AppService {
         : action(),
     );
     this.ai = new AiService(this.repo, this.secrets, changed,
-      openRouterJsonRequest(browserPorts.openrouterFetch), fetchJson);
+      aiProviderJsonRequest(browserPorts.aiFetch ?? browserPorts.openrouterFetch), fetchJson);
     this.telegram = new TelegramResources({
       db: this.db,
       secrets: this.secrets,
@@ -430,7 +431,7 @@ export class AppService {
       dataPath,
       (bytes) => ports.normalizeCover(bytes),
       changed,
-      studioMediaRequest(browserPorts.openrouterFetch),
+      studioMediaRequest(browserPorts.aiFetch ?? browserPorts.openrouterFetch),
     );
     this.video = new VideoService(this.db, dataPath, changed, {
       bundlePath: ports.localVideoBundlePath,
@@ -468,6 +469,10 @@ export class AppService {
       checkShare: (copyId) => this.checkShare(copyId),
     });
     this.traffic = new TrafficService(this.db, this.secrets, changed);
+    const readWindowMode = (connector: string, profileId: string): import("../shared/bitbrowser").BitWindowMode | null => {
+      const value = this.db.setting<unknown>(`bitWindowMode:${JSON.stringify([connector, profileId])}`, null);
+      return value === "headful" || value === "headless" ? value : null;
+    };
     this.bit = new BitBrowser(
       async () => ({
         url: this.db.setting("bitUrl", ""),
@@ -481,6 +486,8 @@ export class AppService {
           action,
         );
       },
+      undefined,
+      readWindowMode,
     );
     this.environments.setExternalConfigurationReader((profileId) =>
       this.bit.environmentConfiguration(profileId),
@@ -633,6 +640,8 @@ export class AppService {
       csdn: () => this.csdn.history(),
     });
     this.bitManagement = new BitBrowserManagement({
+      readWindowMode,
+      saveWindowMode: (connector, profileId, mode) => { this.db.setSetting(`bitWindowMode:${JSON.stringify([connector, profileId])}`, mode); changed(); },
       readIdlePolicy: (key) => this.db.setting<number>(`bitIdle:${key}`, 0),
       saveIdlePolicy: (key, minutes) => { this.db.setSetting(`bitIdle:${key}`, minutes); changed(); },
       bit: this.bit,
@@ -1993,7 +2002,7 @@ export class AppService {
       const code = await this.secrets.get(
         split ? `split:${split.id}` : `share:${copy.id}`,
       );
-      const linkText = `\n\n资源链接：${ownUrl}${code ? `\n提取码：${code}` : ""}`;
+      const linkText = `\n\n资源链接：${formatShareCopyText(ownUrl, code ?? "")}`;
       delivery = {
         position: linkPosition,
         label: linkPositionLabels[linkPosition],

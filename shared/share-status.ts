@@ -25,7 +25,7 @@ export interface CopyShareStatus {
   canCreate: boolean;
 }
 
-/** Display share health separately from the resource's archival status. */
+/** Share health uses the saved verification, independently of the current browser session. */
 export function copyShareStatus(
   copy: ResourceCopy,
   account?: Account,
@@ -50,27 +50,26 @@ export function copyShareStatus(
       label: "账号待连接",
       kind: "warning",
     };
-  if (account?.status !== "connected")
-    return {
-      ...actions,
-      state: "unavailable",
-      label: "账号待登录",
-      kind: "warning",
-    };
   const currentCheck =
     check &&
     (!copy.shareVerifiedAt ||
       Date.parse(check.checkedAt) >= Date.parse(copy.shareVerifiedAt));
-  if (currentCheck && check.status !== "valid")
+  if (currentCheck && check.status === "invalid")
     return {
       ...actions,
-      state: check.status,
-      label:
-        check.status === "invalid" ? "分享已失效或不匹配" : "分享检查未完成",
+      state: "invalid",
+      label: "分享已失效或不匹配",
       kind: "warning",
     };
   if (hasVerifiedShare(copy, account))
     return { ...actions, state: "valid", label: "分享可用", kind: "good" };
+  if (currentCheck && check.status === "unavailable")
+    return {
+      ...actions,
+      state: "unavailable",
+      label: "分享检查未完成",
+      kind: "warning",
+    };
   if (copy.status === "recorded" && !copy.shareUrl && actions.canCreate)
     return {
       ...actions,

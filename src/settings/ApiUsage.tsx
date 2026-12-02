@@ -1,6 +1,10 @@
-import { useAppActions, useAppActivity, useAppData } from "../state";
+import {
+  useAppActions,
+  useAppActivity,
+  useAppData,
+  useAppNavigation,
+} from "../state";
 import { Button, Empty, Notice, Panel } from "../ui/primitives";
-import { focusSection } from "../ui/SectionNav";
 
 import { formatMoney, formatTime } from "../lib/format";
 import { endpointSpecs } from "../../shared/platforms";
@@ -9,10 +13,11 @@ import type { Endpoint } from "../../shared/types";
 
 export function ApiUsage() {
   const { data } = useAppData();
+  const { openSettings } = useAppNavigation();
 
   const { command, notify } = useAppActions();
   const { busy } = useAppActivity();
-  const { cny, usd } = data!.apiUsage;
+  const { cny, usd, siliconflow } = data!.apiUsage;
   return (
     <>
       <Notice warning>
@@ -42,10 +47,10 @@ export function ApiUsage() {
       </div>
       <div className="stat-strip usage-strip">
         <div>
-          AI累计生成请求<strong>{usd.requestCount}</strong>
+          OpenRouter累计生成请求<strong>{usd.requestCount}</strong>
         </div>
         <div>
-          AI已返回实际费用
+          OpenRouter已返回实际费用
           <strong>{formatMoney(usd.confirmedMicros, "USD")}</strong>
           <small>
             {usd.confirmedUnknownCount
@@ -54,7 +59,8 @@ export function ApiUsage() {
           </small>
         </div>
         <div>
-          AI待核预留<strong>{formatMoney(usd.pendingMicros, "USD")}</strong>
+          OpenRouter待核预留
+          <strong>{formatMoney(usd.pendingMicros, "USD")}</strong>
           <small>
             {usd.pendingCount}笔待核
             {usd.pendingUnknownCount
@@ -63,6 +69,35 @@ export function ApiUsage() {
           </small>
         </div>
       </div>
+      {siliconflow ? (
+        <div
+          className="stat-strip usage-strip"
+          aria-label="硅基流动人民币调用统计"
+        >
+          <div>
+            硅基流动累计生成请求<strong>{siliconflow.requestCount}</strong>
+          </div>
+          <div>
+            硅基流动本地估算
+            <strong>{formatMoney(siliconflow.estimatedMicros, "CNY")}</strong>
+            <small>
+              {siliconflow.estimateUnknownCount
+                ? `另有${siliconflow.estimateUnknownCount}笔未配置单价或预留`
+                : "按已配置单价与用量估算，实扣金额未提供"}
+            </small>
+          </div>
+          <div>
+            硅基流动待核预留
+            <strong>{formatMoney(siliconflow.pendingMicros, "CNY")}</strong>
+            <small>
+              {siliconflow.pendingCount}笔待核
+              {siliconflow.pendingUnknownCount
+                ? `，其中${siliconflow.pendingUnknownCount}笔金额未知`
+                : ""}
+            </small>
+          </div>
+        </div>
+      ) : null}
       <small>
         累计统计来自全部本地台账；5118缓存命中{cny.cacheHits}
         次。下表仅展示最近500笔。人民币和美元分别计算，不换汇合并。
@@ -70,7 +105,7 @@ export function ApiUsage() {
       <Panel
         title="计费口径"
         extra={
-          <Button onClick={() => focusSection("settings-traffic")}>
+          <Button onClick={() => openSettings("traffic")}>
             接口与套餐设置
           </Button>
         }
@@ -136,10 +171,12 @@ export function ApiUsage() {
                     <small>
                       {c.endpoint === "openrouter"
                         ? "OpenRouter（美元）"
-                        : c.endpoint === "tikhub:music"
-                          ? "TikHub 音乐（美元）"
-                          : (endpointSpecs[c.endpoint as Endpoint]?.name ??
-                            c.endpoint)}
+                        : c.endpoint === "siliconflow"
+                          ? "硅基流动（人民币）"
+                          : c.endpoint === "tikhub:music"
+                            ? "TikHub 音乐（美元）"
+                            : (endpointSpecs[c.endpoint as Endpoint]?.name ??
+                              c.endpoint)}
                     </small>
                   </td>
                   <td>{c.requestCount}</td>

@@ -8,6 +8,7 @@ import { parseCsv } from "../core/bulk";
 import { inspectBackup, stageRestore, fileHash } from "../core/backups";
 import { Database } from "../core/database";
 import { platformSpecs } from "../shared/platforms";
+import { copyShareStatus } from "../shared/share-status";
 import type {
   ImportPreview,
   ResourcePage,
@@ -190,16 +191,29 @@ test("本人分享巡检区分有效、失效与网络失败；不转存、不�
       })) as ShareCheck[];
     assert.equal((await check()).length, 1);
     assert.equal((await check())[0].status, "valid");
+    const account = f.app.repo.getAccount(f.account.id);
+    const copy = f.app.repo.getCopy(saved.copyId);
+    assert.equal(
+      copyShareStatus(copy, { ...account, status: "expired" }).state,
+      "valid",
+    );
     const verify = f.provider.verifyShare.bind(f.provider);
     f.provider.verifyShare = async () => {
       throw new Error("网络中断");
     };
-    assert.equal((await check())[0].status, "unavailable");
+    const [interrupted] = await check();
+    assert.equal(interrupted.status, "unavailable");
     assert.ok(f.app.repo.getCopy(saved.copyId).shareVerifiedAt);
+    assert.equal(copyShareStatus(copy, account, interrupted).state, "valid");
     f.provider.verifyShare = verify;
     f.provider.ownValid = false;
-    assert.equal((await check())[0].status, "invalid");
+    const [invalid] = await check();
+    assert.equal(invalid.status, "invalid");
     assert.equal(f.app.repo.getCopy(saved.copyId).shareVerifiedAt, null);
+    assert.equal(
+      copyShareStatus(f.app.repo.getCopy(saved.copyId), account, invalid).state,
+      "invalid",
+    );
     f.provider.ownValid = true;
     f.provider.uid = "other-owner";
     assert.equal((await check())[0].status, "unavailable");

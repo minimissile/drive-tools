@@ -1,4 +1,11 @@
 import { z } from "zod";
+import {
+  aiProviderForModel,
+  aiProviderSchema,
+  type SiliconflowModelPrices,
+} from "../../shared/ai-providers";
+import type { AiModel } from "../../shared/ai-models";
+import { applySiliconflowChatProfile } from "../ai-provider-catalog";
 
 import type { HandlerServices, HandlerMap } from "./types";
 
@@ -18,15 +25,31 @@ export function createAiHandlers(
         .parse(raw);
       return services.ai.probe({ mode, model, provider, network });
     },
-    "ai.connection": async () => {
-      return services.ai.connection();
+    "ai.connection": async (raw) => {
+      const input = z
+        .object({ provider: aiProviderSchema.default("openrouter") })
+        .parse(raw ?? {});
+      return services.ai.connection(input.provider);
     },
-    "ai.models": async () => {
-      return services.ai.models();
+    "ai.models": async (raw) => {
+      const input = z
+        .object({ provider: aiProviderSchema.default("openrouter") })
+        .parse(raw ?? {});
+      return services.ai.models(input.provider);
     },
     "ai.modelCatalog": async () => {
+      const prices = services.db.setting<SiliconflowModelPrices>(
+        "siliconflowModelPrices",
+        {},
+      );
       return {
-        text: services.db.setting("modelCatalog", []),
+        text: services.db
+          .setting<AiModel[]>("modelCatalog", [])
+          .map((model) =>
+            aiProviderForModel(model.id) === "siliconflow"
+              ? applySiliconflowChatProfile(model, prices[model.id])
+              : model,
+          ),
         media: services.db.setting("studio:modelCatalog", []),
       };
     },

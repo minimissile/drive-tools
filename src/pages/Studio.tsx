@@ -1,3 +1,4 @@
+import { aiPurposeConfigured } from "../../shared/ai-providers";
 import { AiIcon } from "../ui/AiIcon";
 import { windowStorage } from "../storage/window-storage";
 import { Select } from "../ui/Select";
@@ -426,7 +427,7 @@ function StudioPlatform({
           />
           <Button
             primary
-            disabled={busy > 0 || !data!.settings.openrouterConfigured}
+            disabled={busy > 0 || !aiPurposeConfigured(data!.settings, "copy")}
             onClick={() => void create("ai")}
           >
             <AiIcon size={15} />
@@ -440,11 +441,11 @@ function StudioPlatform({
             使用本地平台模板
           </Button>
         </div>
-        {!data!.settings.openrouterConfigured ? (
+        {!aiPurposeConfigured(data!.settings, "copy") ? (
           <Notice>
-            尚未配置OpenRouter。可以先手工写稿，或到设置中接入AI。
+            尚未配置当前文案服务商。可以先手工写稿，或到设置中接入AI。
             <Button quiet onClick={() => navigate("settings")}>
-              连接OpenRouter
+              连接AI服务
             </Button>
           </Notice>
         ) : null}
@@ -485,7 +486,7 @@ function StudioPlatform({
         </>
       ) : (
         <Empty title={`为这份资源写一份${spec.format}`}>
-          AI生成需要先接入OpenRouter；也可以直接新建手工草稿。两种方式都会保存在本地。
+          AI生成使用已配置的文案服务商；也可以直接新建手工草稿。两种方式都会保存在本地。
         </Empty>
       )}
     </Panel>

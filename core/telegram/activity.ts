@@ -80,6 +80,21 @@ export function readTelegramActivity(
     budgetDayStart(),
     telegramAiPhase,
   )!;
+  const siliconflow = db.get<{
+    count: number; todayEstimatedMicros: number; totalEstimatedMicros: number; unknown: number;
+  }>(
+    `SELECT COUNT(*) count,
+       COALESCE(SUM(CASE WHEN created_at>=? THEN estimated_micros END),0) todayEstimatedMicros,
+       COALESCE(SUM(estimated_micros),0) totalEstimatedMicros,
+       COALESCE(SUM(estimated_micros IS NULL),0) unknown
+     FROM api_calls WHERE endpoint='siliconflow' AND phase=? AND status IN ('success','uncertain','reserved')`,
+    budgetDayStart(), telegramAiPhase,
+  )!;
+  if (siliconflow.count) fees.siliconflow = {
+    todayEstimatedMicros: siliconflow.todayEstimatedMicros,
+    totalEstimatedMicros: siliconflow.totalEstimatedMicros,
+    unknown: siliconflow.unknown,
+  };
   const queue = db.get<NonNullable<TelegramActivity["queue"]>>(
     `SELECT COALESCE(SUM(${telegramPending}),0) pending,
       COALESCE(SUM(j.stage IN (${telegramActiveStages})),0) active,

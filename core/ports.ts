@@ -3,6 +3,8 @@ import type { Account } from "../shared/types";
 export interface AppPorts {
   /** Official OpenRouter requests through the isolated desktop network stack. */
   openrouterFetch?(url: string, init: RequestInit): Promise<Response>;
+  /** Isolated desktop transport for the explicitly allowed AI provider endpoints. */
+  aiFetch?(url: string, init: RequestInit): Promise<Response>;
   jianshu?: import("../shared/jianshu").JianshuPort;
   bilibili?: import("../shared/bilibili").BilibiliContentPort;
   localVideoBundlePath?: string;

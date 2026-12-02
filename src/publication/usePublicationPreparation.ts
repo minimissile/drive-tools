@@ -1,3 +1,4 @@
+import { formatShareCopyText } from "../../shared/share-link-text";
 import { windowStorage } from "../storage/window-storage";
 import { useIpcQuery } from "../api/useIpcQuery";
 import { useDraftDeliveryStatus } from "./useDraftDeliveryStatus";
@@ -134,7 +135,7 @@ export function usePublicationPreparation(platform?: Platform) {
           text:
             part === "delivery"
               ? result.delivery
-                ? `${result.delivery.label}：${result.delivery.url}${result.delivery.code ? `\n提取码：${result.delivery.code}` : ""}\n${result.delivery.instruction}`
+                ? `${result.delivery.label}：${formatShareCopyText(result.delivery.url, result.delivery.code)}\n${result.delivery.instruction}`
                 : ""
               : part === "summary"
                 ? csdnHandoff({ ...result, tags: draft.tags }).summary

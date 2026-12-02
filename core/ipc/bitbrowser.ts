@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   bitProfileCommandSchema,
   bitIdlePolicySchema,
+  bitWindowModeSchema,
 } from "../../shared/bitbrowser";
 import { environmentAccountSchema } from "../../shared/browser-environments";
 import type { HandlerMap, HandlerServices } from "./types";
@@ -10,6 +11,10 @@ export function createBitBrowserHandlers(
   s: Pick<HandlerServices, "bitManagement">,
 ) {
   return {
+    "bit.windowMode": (input) =>
+      s.bitManagement.windowMode(bitProfileCommandSchema.parse(input)),
+    "bit.setWindowMode": (input) =>
+      s.bitManagement.setWindowMode(bitWindowModeSchema.parse(input)),
     "bit.pages": (input) =>
       s.bitManagement.pages(bitProfileCommandSchema.parse(input)),
     "bit.cleanPages": (input) =>

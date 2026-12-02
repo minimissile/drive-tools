@@ -1,5 +1,35 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import {
+  distributionIssueStatuses,
+  distributionNoteLimit,
+} from "../../shared/distribution";
+
+export function compactDistributionRecords(db: DatabaseSync) {
+  db.exec(`
+    ALTER TABLE distribution_tasks ADD COLUMN result_reference TEXT NOT NULL DEFAULT '';
+    UPDATE distribution_tasks AS task
+    SET message=CASE WHEN status IN (${distributionIssueStatuses.map((status) => `'${status}'`).join(",")})
+      THEN substr(trim(message),1,${distributionNoteLimit}) ELSE '' END,
+    result_reference=COALESCE((
+      SELECT CASE WHEN e.url<>'' THEN e.url ELSE trim(e.receipt) END
+      FROM distribution_events e
+      WHERE e.task_id=task.id AND (e.url<>'' OR (
+        trim(e.receipt)<>'' AND e.receipt<>COALESCE((
+          SELECT b.receipt FROM distribution_batches b WHERE b.id=task.batch_id
+        ),'')
+      ))
+      ORDER BY e.id DESC LIMIT 1
+    ),'');
+    UPDATE distribution_batches
+    SET message=substr(trim(message),1,${distributionNoteLimit})
+    WHERE length(message)>${distributionNoteLimit};
+    DELETE FROM distribution_attempts WHERE sent_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day');
+    DROP TABLE distribution_events;
+    DROP TABLE distribution_batch_items;
+    CREATE INDEX distribution_task_batch ON distribution_tasks(batch_id) WHERE batch_id IS NOT NULL;
+  `);
+}
 
 /** Normalize the early assisted-posting records without dropping their receipts. */
 export function migrateDistribution(db: DatabaseSync) {

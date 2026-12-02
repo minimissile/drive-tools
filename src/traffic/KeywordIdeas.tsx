@@ -1,3 +1,4 @@
+import { aiPurposeConfigured } from "../../shared/ai-providers";
 import { AiIcon } from "../ui/AiIcon";
 import { Select } from "../ui/Select";
 import { updateSelection } from "../lib/selection";
@@ -275,7 +276,7 @@ export default function KeywordIdeas({
             </div>
             <Notice>
               只发送本次主题、资源文字和最多50条相关本地参考词给已配置的
-              OpenRouter 模型。生成遵守美元预算并记账；本地参考是历史积累，AI
+              资源分析模型。生成遵守对应服务商的预算并记账；本地参考是历史积累，AI
               候选的搜索量与竞争度均未验证。不会自动请求5118。
             </Notice>
             <div className="row">
@@ -283,7 +284,7 @@ export default function KeywordIdeas({
                 primary
                 disabled={
                   busy > 0 ||
-                  !data?.settings.openrouterConfigured ||
+                  !(data && aiPurposeConfigured(data.settings, "analysis")) ||
                   (!topic.trim() && !(bound && resource))
                 }
                 onClick={() => void generate()}
@@ -304,9 +305,9 @@ export default function KeywordIdeas({
               >
                 查看本地参考
               </Button>
-              {!data?.settings.openrouterConfigured ? (
+              {!(data && aiPurposeConfigured(data.settings, "analysis")) ? (
                 <span className="muted">
-                  请先在连接与设置中配置 OpenRouter。
+                  请先在连接与设置中配置当前分析服务商。
                 </span>
               ) : null}
               <small>GEO 指生成式引擎优化，不是地理位置优化。</small>

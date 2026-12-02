@@ -18,6 +18,7 @@ import {
   publishingSelectionRevision,
   publishingCanKeepDrafts,
   publishingIsSuggestion,
+  publishingSearchProviders,
 } from "../../shared/zhidao-workflow";
 import {
   defaultGenerationRules,
@@ -28,6 +29,7 @@ import {
 import type { HandlerServices } from "../ipc/types";
 import { AppError, safeMessage } from "../errors";
 import { parseShare, shareUrlWithCode } from "../links";
+import { resourceShareSearchUrl } from "../resource-search";
 import { now } from "../database";
 import { hasVerifiedShare } from "../../shared/share-status";
 import type { Job, ShareCheck } from "../../shared/types";
@@ -41,6 +43,7 @@ import {
   publishingTextKey,
   planPublishingTopics,
   reviewPublishingDrafts,
+  savedFailedPublishingPlan,
 } from "./publishing-generation";
 import { researchPublishingTopics } from "./publishing-research";
 
@@ -229,17 +232,30 @@ export class ZhidaoPublishingWorkflow {
     return true;
   }
   resources(query: string): PublishingResourceCandidate[] {
-    const term = `%${query.trim().replace(/[\\%_]/g, "\\$&")}%`;
-    const db = this.d.repo.db;
-    const candidates = db.all<{ id: string }>(
-      "SELECT id FROM resources WHERE provider='baidu' AND title LIKE ? ESCAPE '\\' ORDER BY updated_at DESC LIMIT 50",
-      term,
-    );
+    const term = query.trim();
+    const shareUrl = resourceShareSearchUrl(term);
+    if (
+      shareUrl &&
+      !publishingSearchProviders.includes(parseShare(shareUrl).provider)
+    )
+      return [];
+    const { items: candidates } = this.d.repo.resourcePage({
+      query: shareUrl ? "" : term.slice(0, 200),
+      shareUrl,
+      category: "all",
+      sourceProviders: publishingSearchProviders,
+      accountId: "all",
+      page: 1,
+      pageSize: 50,
+    });
     if (!candidates.length) return [];
 
     // Audit counts apply to the entire platform task. Keep all submitted rows
     // in its denominator, including rows whose resource is outside this search.
-    const history = db.all<{ resource_id: string; published: number }>(
+    const history = this.d.repo.db.all<{
+      resource_id: string;
+      published: number;
+    }>(
       `WITH submissions AS (
          SELECT r.id AS run_id, json_extract(i.data, '$.taskId') AS task_id,
                 c.resource_id, count(*) AS resource_rows
@@ -271,9 +287,9 @@ export class ZhidaoPublishingWorkflow {
         entry.published ? ("published" as const) : ("submitted" as const),
       ]),
     );
-    return candidates.map(({ id }) => ({
-      ...this.d.repo.getResource(id),
-      questionPublicationStatus: statuses.get(id),
+    return candidates.map((resource) => ({
+      ...resource,
+      questionPublicationStatus: statuses.get(resource.id),
     }));
   }
   private store(record: PublishingRecord) {
@@ -906,6 +922,10 @@ export class ZhidaoPublishingWorkflow {
         record.generation?.status === "failed" &&
         record.generation.validation?.status === "failed" &&
         record.generation.topics?.length;
+      const savedPlan =
+        record.contentFirst && resuming
+          ? savedFailedPublishingPlan(this.d.repo.db, record)
+          : undefined;
       if (correcting) {
         this.d.ai.assertTextConfigured("copy");
         const previous = record.generation!;
@@ -1022,10 +1042,13 @@ export class ZhidaoPublishingWorkflow {
       try {
         if (record.contentFirst && !generation.topics) {
           if (
+            !savedPlan &&
             !generation.research &&
             /简介|剧情|结局|主演|演员|男主|更新|推荐|最火|十部|教程|使用|怎么|如何|设置|故障|区别|对比|其他作品/u.test(
               record.resource.keywords.join(" "),
-            )
+            ) &&
+            this.d.ai.assertTextConfigured("copy").serviceProvider ===
+              "openrouter"
           ) {
             generation.message = "正在检索补充资料，扩展可回答的关键词需求…";
             this.store(record);
@@ -1044,6 +1067,7 @@ export class ZhidaoPublishingWorkflow {
             record,
             assertCurrent,
             copy?.files ?? [],
+            savedPlan,
           );
           assertCurrent();
           generation.topics = plan.topics.map((topic) => ({
@@ -1067,6 +1091,7 @@ export class ZhidaoPublishingWorkflow {
         const remaining = generation.targets.filter(
           (index) => !generation.drafts.some((row) => row.index === index),
         );
+        const incomplete: string[] = [];
         for (const indexes of publishingDraftBatches(record, remaining)) {
           assertCurrent();
           const batch = await generatePublishingBatch(
@@ -1077,9 +1102,15 @@ export class ZhidaoPublishingWorkflow {
             assertCurrent,
           );
           assertCurrent();
-          generation.drafts.push(...batch);
+          generation.drafts.push(...batch.drafts);
+          incomplete.push(...batch.issues);
           this.store(record);
         }
+        if (incomplete.length)
+          throw new AppError(
+            "INVALID_AI_RESPONSE",
+            `还有 ${incomplete.length} 条问答需要补写。${incomplete[0]}。已保留完成的问答，继续时仅补写剩余内容。`,
+          );
         if (generation.planVersion) {
           // Rewriting has finished. If the review request fails, resuming only
           // rechecks these drafts instead of paying to rewrite them again.

@@ -1,3 +1,4 @@
+import { aiPurposeConfigured } from "../../shared/ai-providers";
 import type { OperationRun } from "../../shared/zhidao";
 import { useState } from "react";
 import { operationLabels, zhidaoAccountLabel } from "../../shared/zhidao";
@@ -42,8 +43,8 @@ export function ResumeRunDialog({
     run.kind !== "answer" &&
     !(run.kind === "template" && templateUsesAi(run.config))
       ? ""
-      : !data!.settings.openrouterConfigured
-        ? "请先保存 OpenRouter API Key，再继续任务。"
+      : !aiPurposeConfigured(data!.settings, "copy")
+        ? "请先保存当前文案服务商的 API Key，再继续任务。"
         : !data!.settings.aiModels.copy
           ? "请先选择文案创作模型并保存设置，再继续任务。"
           : "";

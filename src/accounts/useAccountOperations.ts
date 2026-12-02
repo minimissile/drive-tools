@@ -19,7 +19,7 @@ export function useAccountOperations() {
           { id: account.id },
           {
             text: account.browser
-              ? "关联的比特登录窗口已打开。完成登录后，请关闭此比特环境，再核验后台登录。"
+              ? "关联的比特登录窗口已打开。完成登录后，返回盘序核验登录。"
               : "官方登录窗口已打开。完成登录后，请返回核验本人UID。",
             tone: "info",
           },
@@ -28,7 +28,7 @@ export function useAccountOperations() {
         await command(
           "account.check",
           { id: account.id },
-          "登录已核验；容量和会员信息读取结果见账号列表，原账号任务可继续执行。",
+          "登录已核验。容量和会员信息读取结果见账号列表，原账号任务可继续执行。",
         );
       else {
         const result = await command("account.capacity", { id: account.id });

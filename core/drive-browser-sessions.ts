@@ -242,7 +242,7 @@ export class DriveBrowserSessions {
     )
       throw new AppError(
         "AUTH_EXPIRED",
-        "此比特环境中的百度登录已失效，请完成官方登录后关闭窗口，再核验后台登录。",
+        "此比特环境中的百度登录已失效，请在关联浏览器完成登录后重试。",
       );
     return {
       identity: {
@@ -258,7 +258,10 @@ export class DriveBrowserSessions {
     provider: DriveBrowserProvider,
   ) {
     const a = accountId ? this.d.repo.getAccount(accountId) : undefined;
-    if (a?.uid && a.uid !== uid)
+    const boundUid = accountId
+      ? this.db.setting<DriveBrowserBinding | null>(key(accountId), null)?.uid
+      : undefined;
+    if ((a?.uid && a.uid !== uid) || (boundUid && boundUid !== uid))
       throw new AppError(
         "ACCOUNT_UID_MISMATCH",
         "此比特环境中的网盘 UID 与原账号不同，请选择原账号环境或新建账号记录。",
@@ -519,9 +522,9 @@ export class DriveBrowserSessions {
             ),
             v.uid,
             Number(isDefault),
-            result.state.headless ? "connected" : "expired",
-            result.state.headless ? time : null,
-            result.state.headless ? null : "请将已选环境转为后台后核验登录",
+            "connected",
+            time,
+            null,
             time,
             time,
           );
@@ -532,11 +535,7 @@ export class DriveBrowserSessions {
           );
           this.db.setSetting(key(accountId), binding);
           this.db.setSetting(`drive-browser-mode:${accountId}`, "bitbrowser");
-          if (result.state.headless)
-            this.d.environments.confirm(
-              { kind: "drive", id: accountId },
-              v.uid,
-            );
+          this.d.environments.confirm({ kind: "drive", id: accountId }, v.uid);
         });
         this.newPreviews.delete(token);
         this.d.changed();
@@ -643,35 +642,23 @@ export class DriveBrowserSessions {
       };
       this.db.transaction(() => {
         this.db.setSetting(key(v.accountId), binding);
+        // This refresh re-verifies the same drive UID. Share and draft
+        // verification belongs to the files and share, not the browser exit.
         this.db.run(
           "UPDATE accounts SET uid=?,status=?,verified_at=?,error=?,updated_at=? WHERE id=?",
           v.uid,
-          result.state.headless ? "connected" : "expired",
-          result.state.headless ? now() : null,
-          result.state.headless
-            ? null
-            : "已关联比特环境，请关闭可见窗口后核验后台登录。",
+          "connected",
+          now(),
+          null,
           now(),
           v.accountId,
         );
-        this.invalidate(v.accountId);
       });
-      if (result.state.headless)
-        this.d.environments.confirm({ kind: "drive", id: v.accountId }, v.uid);
+      this.d.environments.confirm({ kind: "drive", id: v.accountId }, v.uid);
       this.previews.delete(token);
       this.d.changed();
       return { ...v, headless: result.state.headless };
     });
-  }
-  private invalidate(accountId: string) {
-    this.db.run(
-      "UPDATE copies SET share_verified_at=NULL,share_version=share_version+1 WHERE account_id=?",
-      accountId,
-    );
-    this.db.run(
-      "UPDATE drafts SET reviewed=0 WHERE copy_id IN (SELECT id FROM copies WHERE account_id=?)",
-      accountId,
-    );
   }
   async unbind(accountId: string) {
     throw new AppError(
@@ -990,7 +977,8 @@ export class DriveBrowserSessions {
     const b = this.binding(accountId);
     return this.d.environments.controlWindow(b.environmentId, async () => {
       await this.d.bit.keepWindow(b.profileId, b.connectorKey);
-      await this.d.bit.stopDriveHeadless(b.profileId, b.connectorKey);
+      if (await this.d.bit.preferredWindowMode(b.profileId, b.connectorKey) === null)
+        await this.d.bit.stopDriveHeadless(b.profileId, b.connectorKey);
       await this.d.bit.withProfile(
         b.profileId,
         async (context) => {
@@ -998,6 +986,7 @@ export class DriveBrowserSessions {
           await page.bringToFront();
         },
         b.connectorKey,
+        { replacePages: true },
       );
     });
   }

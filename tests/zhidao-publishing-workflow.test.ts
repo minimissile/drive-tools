@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { fixture, file } from "./helpers";
+import { AiService } from "../core/ai";
+import { AppError } from "../core/errors";
 import { ZhidaoPublishingWorkflow } from "../core/zhidao/publishing-workflow";
 import {
   preparePublishingSchema,
@@ -18,8 +20,12 @@ import {
   generationHtml,
   generationQuestion,
 } from "../shared/zhidao-generation";
-import { publishingGenerationInstruction } from "../core/zhidao/publishing-generation";
+import {
+  planPublishingTopics,
+  publishingGenerationInstruction,
+} from "../core/zhidao/publishing-generation";
 import coverageReplay from "./fixtures/zhidao-keyword-coverage-20261125.json";
+import clockReplay from "./fixtures/zhidao-clock-siliconflow-plan.json";
 
 type GenerationInput = {
   resource: {
@@ -33,6 +39,8 @@ type GenerationInput = {
     keyword: string;
     kind?: string;
     answerPoints?: string[];
+    corrections?: string[];
+    previousDraft?: { question: string; introduction: string };
   }[];
   previous: { question: string; introduction: string }[];
 };
@@ -47,6 +55,7 @@ async function setup() {
   const reviewCalls: unknown[] = [];
   const planCalls: unknown[] = [];
   const researchCalls: unknown[] = [];
+  const instructions = new Map<string, string>();
   let aiOutput: ((input: GenerationInput) => unknown) | undefined;
   let beforeAi: (() => Promise<void> | void) | undefined;
   f.app.ai.resourceExport = (async (
@@ -57,6 +66,7 @@ async function setup() {
     _images,
     options,
   ) => {
+    instructions.set(_name, instruction);
     if (_name === "zhidao_publishing_research") {
       options?.beforeRequest?.();
       researchCalls.push(input);
@@ -247,6 +257,7 @@ async function setup() {
     planCalls,
     researchCalls,
     reviewCalls,
+    instructions,
     setReviewOutput: (value: unknown) => {
       reviewOutput = value;
     },
@@ -1339,12 +1350,6 @@ test("规划允许少于20条，拒绝无效分组；生成中断保留规划和
     };
     f.flow.planMany([resource]);
     f.setPlanOutput({
-      groups: [{ index: 0, related: [0], intent: "办公练习获取" }],
-      excluded: [],
-    });
-    await assert.rejects(() => f.flow.generate(resource.key), /重复或无效序号/);
-    assert.equal(f.aiCalls.length, 0);
-    f.setPlanOutput({
       groups: resource.keywords.slice(0, 9).map((_, index) => ({
         index,
         intent: `办公练习主题${index + 1}获取`,
@@ -1511,6 +1516,68 @@ test("本地已提交URL不再次分配，导出前新增提交记录也会阻�
   }
 });
 
+test("问答搜索仅匹配移动云盘和百度网盘资源，其他网盘的同名资源与链接均排除", async () => {
+  const f = await setup();
+  try {
+    await f.add(false, {
+      title: "阳光照耀青春里",
+      sourceText: "https://pan.quark.cn/s/sunshine",
+      summary: "电影资料",
+      tags: ["青春电影"],
+    });
+    const mobileAccount = (await f.app.invoke("account.add", {
+      provider: "cmcc",
+      alias: "移动云盘测试账号",
+    })) as Account;
+    await f.app.invoke("account.check", { id: mobileAccount.id });
+    const mobileUrl = "https://yun.139.com/shareweb/#/w/i/sunshine-mobile";
+    const mobile = await f.add(false, {
+      accountId: mobileAccount.id,
+      title: "阳光照耀青春里",
+      sourceText: mobileUrl,
+      tags: ["青春电影"],
+    });
+    const baidu = await f.add(false, {
+      accountId: f.account.id,
+      title: "阳光摄影练习",
+      sourceText: "https://pan.baidu.com/s/sunlight",
+    });
+    const search = (query: string) =>
+      f.app.invoke("zhidao.workflow.resources", { query }) as Promise<
+        ReturnType<typeof f.flow.resources>
+      >;
+    assert.deepEqual(
+      new Set((await search("阳光")).map(({ id }) => id)),
+      new Set([mobile.resourceId, baidu.resourceId]),
+    );
+    assert.deepEqual(
+      (await search("青春电影")).map(({ id }) => id),
+      [mobile.resourceId],
+    );
+    assert.deepEqual(
+      (await search(`分享链接 ${mobileUrl}&pwd=abcd`)).map(({ id }) => id),
+      [mobile.resourceId],
+    );
+    assert.deepEqual(
+      (await search("https://pan.baidu.com/s/sunlight?pwd=abcd")).map(
+        ({ id }) => id,
+      ),
+      [baidu.resourceId],
+    );
+    assert.deepEqual(
+      await search("https://pan.quark.cn/s/sunshine?pwd=abcd"),
+      [],
+    );
+    assert.deepEqual(await search("无匹配的案例"), []);
+    assert.deepEqual(
+      new Set((await search("")).map(({ provider }) => provider)),
+      new Set(["baidu", "cmcc"]),
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("问答资源搜索按本地回执标记，混合批次只标记可确认发布的资源，不写资源库", async () => {
   const f = await setup();
   try {
@@ -1603,7 +1670,253 @@ test("问答资源搜索按本地回执标记，混合批次只标记可确认�
   }
 });
 
-test("第三步逐词记录去向：漏词/重复排除阻断，缺资料的方法词说明原因，无有效词保留原因", async () => {
+test("切到硅基流动后可从未完成的关键词分组继续生成，使用已有资源资料", async () => {
+  const f = await setup();
+  try {
+    const resource = { ...f.resource, keywords: ["办公练习清单怎么获取"] };
+    const [planned] = f.flow.planMany([resource]);
+    const resourceExport = f.app.ai.resourceExport;
+    f.app.ai.resourceExport = (async (...args) => {
+      if (args[5]?.webSearch) throw new Error("模拟旧渠道检索失败");
+      return resourceExport(...args);
+    }) as typeof f.app.ai.resourceExport;
+    await assert.rejects(() => f.flow.generate(planned.id), /模拟旧渠道检索失败/);
+    const failed = f.flow.get(planned.id);
+    assert.equal(failed.generation?.status, "failed");
+    assert.equal(failed.generation?.topics, undefined);
+    const model = "siliconflow:deepseek-ai/DeepSeek-V4.1-Flash";
+    await f.app.secrets.set("siliconflow", "fixture-siliconflow-key");
+    f.app.db.setSetting("aiModels", { copy: model });
+    f.app.db.setSetting("modelCatalog", [
+      { id: model, structured: true, responseFormat: "prompt_json" },
+    ]);
+    const result = await f.flow.generate(planned.id);
+    assert.equal(result.generation?.id, failed.generation?.id);
+    assert.equal(result.generation?.status, "completed");
+    assert.equal(result.generation?.research, undefined);
+    assert.equal(result.rows.length, 1);
+    assert.equal(result.generation?.validation?.status, "passed");
+    assert.equal(f.aiCalls[0].resource.summary, resource.summary);
+    assert.equal(f.counts().creates, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const { label, mode, plan, rows, draftBatches } of [
+  { label: "重复关键词归并", mode: "new", plan: clockReplay.plan, rows: 13, draftBatches: [2, 6, 5] },
+  { label: "缺少关联词字段，复用已计费回执", mode: "cached", plan: clockReplay.planWithOmittedRelated, rows: 18, draftBatches: [2, 6, 6, 4] },
+  { label: "方法题行内步骤，保留已完成的两条问答", mode: "resume", plan: clockReplay.planWithOmittedRelated, rows: 18, draftBatches: [6, 6, 4] },
+  { label: "知识题部分缺正文，仅补写缺失的问答", mode: "partial", plan: clockReplay.planWithOmittedRelated, rows: 18, draftBatches: [6, 6, 4, 5] },
+  { label: "知识题超时后保留进度，明确继续才发送剩余批次", mode: "timeout", plan: clockReplay.planWithOmittedRelated, rows: 18, draftBatches: [6, 6, 6, 4] },
+]) test(`真实硅基流动回执回放：${label}、分批撰写、检查与保存`, async () => {
+  const f = await setup();
+  try {
+    const resource = {
+      ...f.resource,
+      ...clockReplay.resource,
+      resourceId: "",
+      copyId: "",
+    };
+    const [planned] = f.flow.planMany([resource]);
+    const url = "https://example.com/practice";
+    const research = {
+      checkedAt: new Date().toISOString(),
+      sources: [{ url, title: "桌面小工具", content: "包含时钟和日历。".repeat(700) }],
+      facts: [{ sourceUrls: [url], statement: "包含时钟和日历。" }],
+      gaps: [],
+    };
+    const failure = "模拟关键词归并字段校验失败";
+    const failedRecord: PublishingRecord = {
+      ...planned,
+      generation: {
+        id: "saved-timeout",
+        status: "failed",
+        message: failure,
+        targets: [],
+        drafts: [],
+        research,
+      },
+    };
+    const resumingWriting = mode === "resume" || mode === "partial" || mode === "timeout";
+    if (resumingWriting) {
+      const { topics, excludedKeywords } = await planPublishingTopics(
+        { resourceExport: async (_name, schema) => schema.parse(plan) },
+        failedRecord,
+        () => {},
+      );
+      const identified = topics.map((topic) => ({ ...topic, id: randomUUID() }));
+      failedRecord.keywordPlan = { topics: identified, excludedKeywords };
+      failedRecord.generation = {
+        ...failedRecord.generation!,
+        topics: identified,
+        planVersion: 3,
+        targets: identified.map((_, index) => index),
+        excludedKeywords,
+        drafts: clockReplay.completedDrafts,
+      };
+    }
+    f.app.db.setSetting(`zhidao-publishing-resource:${planned.id}`, failedRecord);
+    const model = "siliconflow:deepseek-ai/DeepSeek-V4.1-Flash";
+    await f.app.secrets.set("siliconflow", "fixture-key");
+    f.app.db.setSetting("aiModels", { copy: model });
+    f.app.db.setSetting("modelCatalog", [
+      { id: model, structured: true, responseFormat: "prompt_json" },
+    ]);
+    f.app.db.setSetting("dailySiliconflowBudgetMicros", 10_000_000);
+    if (mode === "cached") {
+      const callId = randomUUID();
+      f.app.db.run(
+        "INSERT INTO api_calls (id, endpoint, phase, units, status, estimated_micros, created_at) VALUES (?, 'siliconflow', 'zhidao_publishing_plan', 1, 'success', 100, ?)",
+        callId,
+        planned.updatedAt,
+      );
+      f.app.db.run(
+        "INSERT INTO api_cache (key, value, expires_at) VALUES (?, ?, ?)",
+        `ai-response:${callId}`,
+        JSON.stringify({ raw: JSON.stringify(plan), finishReason: "stop" }),
+        new Date(Date.now() + 60_000).toISOString(),
+      );
+      f.app.db.run(
+        "INSERT INTO runtime_logs (domain, level, event, message, task_id, details, created_at) VALUES ('zhidao', 'error', 'operation.failed', ?, ?, ?, ?)",
+        failure,
+        planned.id,
+        JSON.stringify({ apiCallId: callId, failureKind: "schema", code: "INVALID_AI_RESPONSE" }),
+        planned.updatedAt,
+      );
+    }
+    const phases: string[] = [];
+    const ai = new AiService(
+      f.app.repo,
+      f.app.secrets,
+      () => {},
+      async (url, init, timeout) => {
+        assert.equal(url, "https://api.siliconflow.cn/v1/chat/completions");
+        assert.equal(timeout, 180_000);
+        const payload = JSON.parse(String(init?.body));
+        assert.equal(payload.enable_thinking, false);
+        assert.deepEqual(payload.response_format, { type: "json_object" });
+        const instruction = payload.messages[0].content as string;
+        assert.ok(!instruction.includes('"$schema"'));
+        const hintAt = instruction.lastIndexOf("）：");
+        assert.ok(hintAt >= 0);
+        const example = JSON.parse(instruction.slice(hintAt + 2));
+        const input = JSON.parse(payload.messages[1].content);
+        let output;
+        if (Array.isArray(example.groups)) {
+          phases.push("plan");
+          assert.equal(payload.stream, true);
+          assert.equal(input.keywords.length, 54);
+          assert.deepEqual(input.resource.research, {
+            facts: [{ ...research.facts[0], sourceUrls: ["[链接已省略]"] }],
+          });
+          output = plan;
+        } else if (Array.isArray(example.rows)) {
+          phases.push(`draft-${input.rows.length}`);
+          const knowledge = input.rows[0].kind === "knowledge";
+          if (knowledge) {
+            assert.equal(payload.stream, true);
+            assert.ok(input.rows.length <= 6);
+          }
+          if (mode === "timeout" && phases.length === 2)
+            throw new AppError("AI_REQUEST_TIMEOUT", "模拟模型响应超时", true);
+          output = {
+            rows: input.rows.map(({ index, keyword }: { index: number; keyword: string }) =>
+              (resumingWriting && clockReplay.troubleshootingBatch.find((row) => row.index === index)) ||
+              {
+                index,
+                question: `Win11桌面时钟的${keyword}能在哪看？`,
+                introduction: `这份 Win11 桌面小工具包括时钟和日历。第${index + 1}条说明用于验证问答批次是否完整。`,
+              },
+            ),
+          };
+          if (mode === "partial" && phases.length === 1) {
+            assert.deepEqual(
+              input.rows.map((row: { index: number }) => row.index),
+              clockReplay.incompleteWritingBatch.map((row) => row.index),
+            );
+            output = { rows: clockReplay.incompleteWritingBatch };
+          } else if (mode === "partial" && phases.length === 4) {
+            assert.deepEqual(
+              input.rows.map((row: { index: number }) => row.index),
+              clockReplay.incompleteWritingBatch.slice(1).map((row) => row.index),
+            );
+          }
+        } else {
+          phases.push("review");
+          assert.ok(Array.isArray(example.issues));
+          assert.equal(payload.stream, true);
+          assert.equal(input.rows.length, rows);
+          assert.equal(input.resource.research.sources[0].content, research.sources[0].content);
+          output = { issues: [] };
+        }
+        return {
+          usage: { prompt_tokens: 100, completion_tokens: 50 },
+          choices: [{ finish_reason: "stop", message: { content: JSON.stringify(output) } }],
+        };
+      },
+    );
+    f.app.ai.resourceExport = ai.resourceExport.bind(ai);
+    if (mode === "partial") {
+      await assert.rejects(() => f.flow.generate(planned.id), /还有 5 条问答需要补写/);
+      const partial = f.flow.get(planned.id);
+      assert.equal(partial.generation?.drafts.length, 13);
+      assert.equal(partial.generation?.drafts[2]?.index, 1);
+      assert.deepEqual(phases, ["draft-6", "draft-6", "draft-4"]);
+    }
+    if (mode === "timeout") {
+      await assert.rejects(() => f.flow.generate(planned.id), { code: "AI_REQUEST_TIMEOUT" });
+      assert.deepEqual(phases, ["draft-6", "draft-6"]);
+      assert.equal(f.flow.get(planned.id).generation?.drafts.length, 8);
+      assert.equal(
+        f.app.db.get<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM api_calls WHERE status='uncertain'",
+        )?.count,
+        1,
+      );
+    }
+    const result = await f.flow.generate(planned.id);
+    assert.equal(result.generation?.id, "saved-timeout");
+    assert.equal(result.generation?.status, "completed");
+    assert.deepEqual(result.generation.research, research);
+    assert.equal(f.researchCalls.length, 0);
+    assert.deepEqual(phases, [
+      ...(mode === "new" ? ["plan"] : []),
+      ...draftBatches.map((size) => `draft-${size}`),
+      "review",
+    ]);
+    assert.equal(result.generation.validation?.status, "passed");
+    assert.equal(result.rows.length, rows);
+    if (mode === "resume") {
+      assert.deepEqual(
+        result.generation.drafts.slice(0, 2),
+        clockReplay.completedDrafts,
+      );
+      assert.deepEqual(
+        result.generation.drafts.slice(2, 10),
+        clockReplay.troubleshootingBatch,
+      );
+    }
+    const covered = result.rows
+      .flatMap((row) => [row.keyword, ...(row.relatedKeywords ?? [])])
+      .filter((keyword) => resource.keywords.includes(keyword));
+    assert.equal(covered.length, 54);
+    assert.deepEqual(new Set(covered), new Set(resource.keywords));
+    for (const group of plan.groups)
+      assert.ok(result.rows.some((row) => row.keyword === resource.keywords[group.index]));
+    const saved = f.flow.saveRows(
+      result.id,
+      result.rows.map((row) => ({ ...row, reviewed: true })),
+      result.generation.id,
+    );
+    assert.equal(saved.rows.filter((row) => row.reviewed).length, rows);
+    assert.equal(f.counts().creates, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("第三步逐词记录去向：有效分组可以继续，未归入的词保留原因", async () => {
   const f = await setup();
   try {
     const resource = {
@@ -1612,25 +1925,17 @@ test("第三步逐词记录去向：漏词/重复排除阻断，缺资料的方�
     };
     f.flow.planMany([resource]);
     f.setPlanOutput({
-      groups: [{ index: 0, related: [], intent: "办公工具安装包获取" }],
-      excluded: [],
-    });
-    await assert.rejects(() => f.flow.generate(resource.key), /未说明去向/);
-    assert.equal(f.aiCalls.length, 0);
-    f.setPlanOutput({
-      groups: [{ index: 0, related: [1, 2], intent: "办公工具安装包获取" }],
-      excluded: [{ index: 2, reason: "重复序号测试" }],
-    });
-    await assert.rejects(() => f.flow.generate(resource.key), /重复或无效序号/);
-    f.setPlanOutput({
-      groups: [{ index: 0, related: [1], intent: "办公工具安装包获取" }],
+      groups: [{ index: 0, related: [0, 1, 1, -1, 100], intent: "办公工具安装包获取" }],
       excluded: [
-        { index: 2, reason: "未提供查看IP的具体方法依据，需补充步骤资料" },
+        { index: 1, reason: "重复排除一个已存在的关联词" },
+        { index: 100, reason: "超出本次关键词序号范围" },
       ],
     });
     const result = await f.flow.generate(resource.key);
     assert.equal(result.rows.length, 1);
     assert.equal(result.generation?.excludedKeywords?.length, 1);
+    assert.equal(result.generation?.excludedKeywords?.[0].keyword, resource.keywords[2]);
+    assert.match(result.generation?.excludedKeywords?.[0].reason ?? "", /保留供核对/);
     assert.equal(result.generation?.planVersion, 3);
     assert.equal(result.generation?.validation?.status, "passed");
     assert.equal(f.reviewCalls.length, 1);
@@ -1776,6 +2081,166 @@ test("空介绍的本地资源在分组、生成、检查中使用相同文件�
       /完整版|免费版|高清版|来自远方/,
     );
     assert.equal(generated.generation?.validation?.status, "passed");
+    assert.equal(f.counts().creates, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("打印机功能与兼容性问答强调资源用处和链接内容，提示词不照搬原帖署名或核验过程", async () => {
+  const f = await setup();
+  try {
+    const resource = {
+      ...f.resource,
+      title: "一键共享打印机",
+      summary:
+        "论坛原帖作者提到，工具用于设置 Windows 局域网打印机共享，并附有针对部分连接错误的修复工具。",
+      keywords: ["一键共享打印机功能", "一键共享打印机能在 Win10 上使用吗"],
+    };
+    f.flow.planMany([resource]);
+    f.setPlanOutput({
+      groups: [
+        {
+          index: 0,
+          related: [],
+          kind: "knowledge",
+          intent: "了解工具能做什么",
+          answerPoints: ["设置局域网共享并提供部分连接修复"],
+        },
+        {
+          index: 1,
+          related: [],
+          kind: "knowledge",
+          intent: "了解 Win10 连接共享打印机的适用条件",
+          answerPoints: ["核对局域网及主机共享设置，工具兼容性取决于具体版本"],
+        },
+      ],
+      excluded: [],
+    });
+    f.setAiOutput(() => ({
+      rows: [
+        {
+          index: 0,
+          question: "一键共享打印机工具有哪些功能？",
+          introduction:
+            "这款工具用来简化 Windows 局域网里的打印机共享设置。其他电脑连接共享打印机时如果报错，可以点开链接查看附带的修复工具，按遇到的问题选择对应项目。",
+        },
+        {
+          index: 1,
+          question: "一键共享打印机工具能在 Win10 上使用吗？",
+          introduction:
+            "在 Win10 电脑上连接共享打印机时，先确认它和主机处于同一局域网，并检查主机是否开启共享。链接里的工具提供共享设置和连接修复项，能否使用要看具体工具版本。",
+        },
+      ],
+    }));
+
+    const generated = await f.flow.generate(resource.key);
+    assert.equal(generated.rows.length, 2);
+    assert.equal(generated.generation?.validation?.status, "passed");
+    assert.match(
+      f.instructions.get("zhidao_publishing_plan")!,
+      /原帖作者、论坛昵称、发帖日期和核验经过仅供溯源/,
+    );
+    const writing = f.instructions.get("zhidao_publishing_questions")!;
+    assert.match(writing, /打开链接可以查看什么/);
+    assert.match(writing, /不复述原帖作者、昵称、论坛、发帖日期/);
+    assert.match(writing, /影响读者使用的限制用一句交代/);
+    assert.match(
+      f.instructions.get("zhidao_publishing_review")!,
+      /按intent给出编辑建议/,
+    );
+    for (const row of generated.rows) {
+      assert.match(row.answer, /链接.*(?:工具|修复)/);
+      assert.doesNotMatch(row.answer, /原帖|作者自称|第三方下载页|Win10专用版/);
+    }
+    assert.equal(f.counts().creates, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("桌面时钟实录的价格、表盘和兼容性问题可定向修正文案", async () => {
+  const f = await setup();
+  try {
+    const resource = { ...f.resource, ...clockReplay.resource, copyId: "", resourceId: "" };
+    const [planned] = f.flow.planMany([resource]);
+    f.setPlanOutput(clockReplay.planWithOmittedRelated);
+    const corrections = clockReplay.wordingReview;
+    const rejected = new Map(corrections.map(({ draft }) => [draft.index, draft]));
+    f.setAiOutput(({ rows }) => ({
+      rows: rows.map(
+        ({ index, keyword }) =>
+          rejected.get(index) ?? {
+            index,
+            question: `Win11桌面时钟的${keyword}在哪里查看？`,
+            introduction: `桌面小工具可以添加时钟和日历。想找第${index + 1}项说明，可以回到桌面打开右键菜单查看。`,
+          },
+      ),
+    }));
+    f.setReviewOutput({ issues: corrections.map(({ issue }) => issue) });
+    await assert.rejects(() => f.flow.generate(planned.id), {
+      code: "QUESTION_INTENT_REVIEW",
+    });
+    const before = f.flow.get(planned.id);
+    assert.equal(before.generation?.drafts.length, 18);
+    const calls = f.aiCalls.length;
+    const revised = [
+      "只想在桌面上看时间和日期，可以试这款 Win11 小工具。装好后在桌面点右键，打开「小工具」，选上想显示的部件。想自己挑时钟样式，也可以看看 Rainmeter 的时钟皮肤。",
+      "喜欢一排数字的样式，可以选 fGadget Digital Clock。它可以切换 12 小时或 24 小时制，也能显示秒数。",
+      "用 Win10 的话，可以看看 fGadget Calendar 和 Vealo。前者支持 Win10 17763.0 及以上版本，后者可以按日、周或月看日程。这里分享的小工具目前只标注了 Win11。",
+    ];
+    const replacements = new Map(corrections.map(({ draft }, index) => [
+      draft.index,
+      { ...draft, introduction: revised[index] },
+    ]));
+    f.setAiOutput(({ rows }) => ({
+      rows: rows.map(({ index }) => {
+        const replacement = replacements.get(index);
+        assert.ok(replacement);
+        return replacement;
+      }),
+    }));
+    f.setReviewOutput((input: unknown) => {
+      assert.deepEqual(
+        (input as { recheckIndexes: number[] }).recheckIndexes,
+        [2, 5, 13],
+      );
+      return {
+        issues: [{
+          index: 14,
+          kind: "unsupported",
+          duplicateOf: null,
+          reason: "测试复查忽略超出本次修正范围的行",
+        }],
+      };
+    });
+    const after = await f.flow.generate(planned.id, false, true);
+    assert.equal(after.generation?.validation?.status, "passed");
+    assert.equal(after.rows.length, 18);
+    assert.equal(f.planCalls.length, 1);
+    assert.equal(f.aiCalls.length, calls + 1);
+    const repair = f.aiCalls[calls].rows;
+    assert.deepEqual(repair.map(({ index }) => index), [2, 5, 13]);
+    for (const [i, { draft, issue }] of corrections.entries()) {
+      assert.deepEqual(repair[i].previousDraft, {
+        question: draft.question,
+        introduction: draft.introduction,
+      });
+      assert.deepEqual(repair[i].corrections, [issue.reason]);
+      assert.ok(after.rows[draft.index].answer.includes(revised[i]));
+    }
+    assert.deepEqual(
+      after.generation?.drafts.filter(({ index }) => !rejected.has(index)),
+      before.generation?.drafts.filter(({ index }) => !rejected.has(index)),
+    );
+    const writing = f.instructions.get("zhidao_publishing_questions")!;
+    assert.match(writing, /第一句说结论或第一步/);
+    assert.match(writing, /比较和推荐通常选二到三个有依据的选项/);
+    assert.match(writing, /显示秒数’不能推断为‘带动画秒针/);
+    const review = f.instructions.get("zhidao_publishing_review")!;
+    assert.match(review, /确认主张说的是哪个对象/);
+    assert.match(review, /风格问题只作intent编辑建议/);
+    assert.match(review, /本流程会在确认后附上百度网盘链接/);
     assert.equal(f.counts().creates, 0);
   } finally {
     await f.cleanup();

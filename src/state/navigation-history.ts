@@ -91,6 +91,7 @@ export function parseNavigationHistory(
     settingsSection: z.enum([
       "sources",
       "resource-links",
+      "resource-mcp",
       "ai",
       "traffic",
       "costs",

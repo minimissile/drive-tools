@@ -1,57 +1,112 @@
 .ai-model-settings {
-  margin-top: 20px;
+  margin-top: 14px;
 }
-.ai-model-settings h3 {
-  margin: 0 0 8px;
-}
-.ai-model-settings > .row {
-  align-items: flex-start;
-  gap: 16px;
+.ai-model-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 6px;
 }
-.ai-model-settings > .row > div:first-child {
-  flex: 1;
-  min-width: 240px;
-}
-.ai-purpose-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
-  margin: 16px 0;
-}
-.ai-purpose-card {
-  border-top: 1px solid var(--line);
-  padding: 16px 0;
-  display: grid;
-  grid-template-columns: minmax(240px, 1fr) minmax(180px, 0.8fr);
-  gap: 8px 24px;
-  align-items: start;
-  min-width: 0;
-  background: var(--surface);
-}
-.ai-purpose-card .field {
+.ai-model-toolbar h3 {
   margin: 0;
+  font-size: 14px;
 }
-.ai-purpose-card input {
+.ai-model-toolbar .row {
+  gap: 8px;
+}
+.ai-model-table-wrap {
+  min-width: 0;
+}
+.ai-model-table {
   width: 100%;
+  table-layout: fixed;
 }
-.ai-purpose-description {
-  display: grid;
-  gap: 6px;
-  padding-top: 2px;
+.ai-model-purpose-column {
+  width: 100px;
 }
-.ai-purpose-card strong {
-  font-size: 13px;
+.ai-model-summary-column {
+  width: 34%;
+}
+.ai-model-table th,
+.ai-model-table td {
+  padding: 9px 10px;
+  vertical-align: middle;
+}
+.ai-model-table tbody th {
+  font-weight: 500;
+}
+.ai-model-table td > small,
+.ai-model-capability {
+  display: block;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.ai-purpose-card small {
-  line-height: 1.6;
+.ai-model-table td > small {
+  margin-top: 3px;
+}
+.ai-model-choice {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.ai-model-choice .search-select {
+  width: 100%;
+}
+.ai-model-choice input {
+  min-width: 0;
 }
 .ai-model-warning {
   color: var(--amber);
 }
-@container settings-content (max-width: 650px) {
-  .ai-purpose-card {
-    grid-template-columns: minmax(0, 1fr);
+.ai-model-advanced {
+  margin-top: 14px;
+}
+.ai-model-advanced summary {
+  font-size: 12px;
+  color: var(--muted);
+}
+.ai-model-advanced p {
+  font-size: 12px;
+  line-height: 1.7;
+  max-width: 85ch;
+  margin: 10px 0;
+}
+.ai-provider-prices {
+  margin-top: 14px;
+}
+.ai-provider-prices h4 {
+  font-size: 13px;
+  margin: 0 0 8px;
+}
+.ai-provider-price-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) repeat(2, minmax(100px, 0.6fr));
+  gap: 12px 16px;
+  align-items: end;
+  margin: 12px 0;
+}
+.ai-provider-price-row > strong {
+  align-self: center;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.ai-provider-price-row .field {
+  margin: 0;
+}
+@container settings-content (max-width: 700px) {
+  .ai-model-purpose-column {
+    width: 88px;
+  }
+  .ai-model-summary-column {
+    width: 29%;
+  }
+  .ai-provider-price-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ai-provider-price-row > strong {
+    grid-column: 1 / -1;
   }
 }

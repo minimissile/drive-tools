@@ -105,7 +105,7 @@ export async function resolveKeyboardSkinDraft(d: Dependencies, ids: string[]) {
         );
       const preview = await previewItem(d.dataPath, candidate);
       const shareUrl = shareUrlWithCode(share.url, code);
-      const codeText = code ? ` 提取码：${code}` : "";
+      const codeText = code && shareUrl === share.url ? ` 提取码：${code}` : "";
       const link: SmzdmResourceLink = {
         id: id("smzlink"),
         url: share.url,

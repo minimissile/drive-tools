@@ -5,8 +5,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { BitBrowser } from "../core/bitbrowser";
+import { BitBrowserManagement } from "../core/bitbrowser-management";
 import { findEnvironmentPage } from "../core/browser-pages";
-import { createTemporaryPage } from "../core/browser-page-lifecycle";
+import {
+  createTemporaryPage,
+  openBackgroundPage,
+  releaseTemporaryPage,
+} from "../core/browser-page-lifecycle";
+import { createBrowserPlatformPorts } from "../core/browser-platform-ports";
+import { withEnvironmentBrowser } from "../core/environment-browser-runtime";
+import { withTiebaBusinessPage } from "../core/tieba/browser-runtime";
+import type { BrowserEnvironments } from "../core/browser-environments";
+import type { AppPorts } from "../core/ports";
+import type { WebsiteAccount } from "../shared/website-accounts";
 
 async function fixture(
   t: TestContext,
@@ -23,6 +34,8 @@ async function fixture(
       const path = new URL(address).pathname;
       const body = JSON.parse(String(init?.body));
       requests.push({ path, body });
+      if (path === "/browser/pids/all" || path === "/browser/pids")
+        return { success: true, data: { [id]: 123 } };
       if (path === "/browser/detail") return { success: true, data: { id } };
       assert.equal(path, "/browser/open");
       // Dedicated Local API transport fixture: reproduce restoring old tabs when
@@ -56,6 +69,10 @@ async function fixture(
       ...(options.drive ? ["--panxu-drive-headless"] : []),
     ],
   });
+  // This is only the launch/fixture observer. Do not let its default dialog
+  // handling accept a beforeunload prompt on behalf of the attached controller.
+  context.on("page", (page) => page.on("dialog", () => {}));
+  for (const page of context.pages()) page.on("dialog", () => {});
   t.after(async () => {
     await context.close();
     await rm(directory, { recursive: true, force: true });
@@ -93,6 +110,121 @@ test("首次打开禁止恢复历史页，并在本次目标打开后清除工�
     f.context.pages().map((page) => page.url()),
     ["https://tieba.baidu.com/f?kw=current"],
   );
+});
+
+test("贴吧适配层打开目标仅导航一次，后台核验不替换页面，再次打开清除安全闲置标签", async (t) => {
+  const f = await fixture(t, { existing: true });
+  const account = {
+    id: "web_tieba_window",
+    provider: "tieba",
+    uid: "111",
+  } as WebsiteAccount;
+  const ref = { kind: "website", id: account.id } as const;
+  const environment = {
+    id: "env_tieba",
+    engine: "bitbrowser",
+    profileId: f.id,
+    connectorKey: f.connector,
+    accounts: [{ ...ref, platform: "tieba" }],
+  };
+  const environments = {
+    forAccount: () => environment,
+    list: () => [environment],
+  } as unknown as BrowserEnvironments;
+  const sessions = createBrowserPlatformPorts(
+    {} as AppPorts,
+    environments,
+    () => f.bit,
+  ).websiteSessions!;
+  const controls = new BitBrowserManagement({
+    bit: f.bit,
+    environments,
+    connector: () => f.connector,
+    openAccount: async (selected) => {
+      assert.equal(selected.id, account.id);
+      return sessions.login(account);
+    },
+    accountState: () => assert.fail("打开窗口不读取或同步账号状态"),
+    pendingOperations: () => [],
+    readIdlePolicy: () => 0,
+    saveIdlePolicy: () => {},
+    readWindowMode: () => null,
+    saveWindowMode: () => {},
+  });
+  t.after(() => controls.dispose());
+  const navigations: string[] = [];
+  await f.context.route("https://tieba.baidu.com/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().isNavigationRequest()) navigations.push(url.pathname);
+    if (url.pathname === "/f/user/json_userinfo")
+      return route.fulfill({ json: { data: { open_uid: "999", is_login: 1 } } });
+    if (url.pathname === "/c/f/frs/page_pc") {
+      assert.equal(route.request().method(), "POST");
+      return route.fulfill({ json: { error_code: 0, user: { id: "111", is_login: 1 } } });
+    }
+    if (url.pathname === "/f" && url.searchParams.get("kw") === "贴吧")
+      return route.fulfill({
+        contentType: "text/html",
+        body: "<script>void fetch('/c/f/frs/page_pc',{method:'POST'});</script>",
+      });
+    return route.fulfill({ contentType: "text/html", body: "<textarea></textarea>" });
+  });
+  const blank = f.context.pages().find((page) => page.url() === "about:blank")!;
+  const stale = await f.context.newPage();
+  await stale.goto("https://tieba.baidu.com/f/user/json_userinfo");
+  await stale.evaluate((key) => { window.name = key; }, `panxu:tieba:${account.id}`);
+  const draft = await f.context.newPage();
+  await draft.goto("https://tieba.baidu.com/f?kw=草稿");
+  await draft.locator("textarea").fill("未提交的帖子");
+  navigations.length = 0;
+  await controls.open({ profileId: f.id, connectorKey: f.connector });
+  const target = f.context.pages().find((page) => page.url() === "https://tieba.baidu.com/");
+  assert.ok(target);
+  assert.deepEqual(f.context.pages(), [draft, target]);
+  assert.deepEqual(navigations, ["/"]);
+  assert.ok(blank.isClosed() && stale.isClosed());
+
+  const idle = await f.context.newPage();
+  await idle.goto("https://tieba.baidu.com/p/1234");
+  navigations.length = 0;
+  const identity = await sessions.verify!(account);
+  assert.equal(identity.uid, "111");
+  assert.equal(identity.tiebaOpenUid, "999");
+  await withEnvironmentBrowser(environments, f.bit, ref, (context) =>
+    withTiebaBusinessPage(context, async (_page, go) => {
+      await go("https://tieba.baidu.com/p/4321");
+    }),
+  );
+  assert.deepEqual(f.context.pages(), [draft, target, idle]);
+  assert.deepEqual(navigations, ["/f", "/p/4321"]);
+
+  navigations.length = 0;
+  await sessions.login(account);
+  assert.deepEqual(f.context.pages(), [draft, target]);
+  assert.deepEqual(navigations, []);
+  assert.equal(await draft.locator("textarea").inputValue(), "未提交的帖子");
+  assert.equal(f.requests.filter(({ path }) => path === "/browser/open").length, 0);
+
+  await target.close();
+  const manualTarget = await f.context.newPage();
+  await manualTarget.goto("https://tieba.baidu.com/");
+  navigations.length = 0;
+  await controls.open({ profileId: f.id, connectorKey: f.connector });
+  assert.deepEqual(f.context.pages(), [draft, manualTarget]);
+  assert.deepEqual(navigations, []);
+});
+
+test("后台核验页切到前台并输入后，释放时保留该标签", async (t) => {
+  const f = await fixture(t, { existing: true });
+  const url = "https://tieba.baidu.com/f?kw=核验";
+  await f.bit.withProfile(f.id, async (context) => {
+    const reader = await createTemporaryPage(context, url, () => openBackgroundPage(context), true);
+    await reader.goto(url);
+    await reader.bringToFront();
+    await reader.locator("textarea").fill("用户正在编辑");
+    await releaseTemporaryPage(reader);
+    assert.equal(reader.isClosed(), false);
+  }, f.connector, { replacePages: false });
 });
 
 test("现有窗口清除手动阅读页、旧任务页和空白页，只保留本次目标与未提交草稿", async (t) => {
@@ -204,6 +336,28 @@ test("网盘后台启动也只保留本次业务页，不留下工作台和空�
     f.context.pages().map((page) => page.url()),
     ["https://pan.baidu.com/disk/main"],
   );
+});
+
+test("网盘接用空闲关联窗口时保留原有标签和草稿", async (t) => {
+  const f = await fixture(t, { existing: true, drive: true });
+  const existing = f.context.pages()[0];
+  await existing.goto("https://tieba.baidu.com/f?kw=existing");
+  const draft = await f.context.newPage();
+  await draft.goto("https://tieba.baidu.com/f?kw=draft");
+  await draft.locator("textarea").fill("用户未提交的草稿");
+
+  await f.bit.withDriveProfile(f.id, false, async (context) => {
+    await findEnvironmentPage(
+      context,
+      "fixture:drive",
+      "https://pan.baidu.com/disk/main",
+    );
+  });
+
+  assert.ok(!f.requests.some(({ path }) => path === "/browser/open"));
+  assert.ok(f.context.pages().includes(existing));
+  assert.equal(await draft.locator("textarea").inputValue(), "用户未提交的草稿");
+  assert.ok(f.context.pages().some((page) => page.url() === "https://pan.baidu.com/disk/main"));
 });
 
 test("同环境有重叠操作时保留对方仍可能使用的临时页", async (t) => {
@@ -321,5 +475,128 @@ test("旧贴吧阅读页达到4页时先清理再核验，4份草稿则停止开
       .filter((page) => URL.parse(page.url())?.hostname === "tieba.baidu.com")
       .length,
     4,
+  );
+});
+
+test("启动临时页出现仅在脚本中的未提交状态后，不会被第二轮临时清理关闭", async (t) => {
+  const f = await fixture(t);
+  let draftUrl = "";
+  await f.bit.withProfile(f.id, async (context) => {
+    const draft = context.pages()[0];
+    draftUrl = draft.url();
+    await draft.evaluate(() => {
+      window.addEventListener("beforeunload", (event) => {
+        event.preventDefault();
+        event.returnValue = "";
+      });
+    });
+    await findEnvironmentPage(
+      context,
+      "fixture:target",
+      "https://tieba.baidu.com/p/target",
+    );
+  });
+  assert.equal(f.context.pages().length, 2);
+  assert.ok(f.context.pages().some((page) => page.url() === draftUrl));
+});
+
+test("清理目标环境不关闭其他环境的普通阅读页", async (t) => {
+  const f = await fixture(t, { existing: true });
+  const other = await fixture(t, { existing: true });
+  const reading = await other.context.newPage();
+  await reading.goto("https://tieba.baidu.com/p/other-profile");
+  const before = other.context.pages().map((page) => page.url());
+  await f.bit.withProfile(f.id, async (context) => {
+    await findEnvironmentPage(
+      context,
+      "fixture:target",
+      "https://tieba.baidu.com/p/target",
+    );
+  });
+  assert.equal(reading.isClosed(), false);
+  assert.deepEqual(
+    other.context.pages().map((page) => page.url()),
+    before,
+  );
+});
+
+test("只查询身份或Cookie不触发旧页替换，避免后台核验关闭刚打开的入口", async (t) => {
+  const f = await fixture(t, { existing: true });
+  const login = await f.context.newPage();
+  await login.goto("https://tieba.baidu.com/");
+  const before = f.context.pages().map((page) => page.url());
+  assert.equal(
+    await f.bit.withProfile(f.id, async (context) => {
+      await context.cookies();
+      return "identity-only";
+    }),
+    "identity-only",
+  );
+  assert.equal(login.isClosed(), false);
+  assert.deepEqual(
+    f.context.pages().map((page) => page.url()),
+    before,
+  );
+});
+
+test("空富文本编辑框不阻止清理阅读页，只有图片的草稿仍保留", async (t) => {
+  const f = await fixture(t, { existing: true });
+  const empty = await f.context.newPage();
+  await empty.goto("https://tieba.baidu.com/f?kw=empty");
+  await empty.evaluate(() => {
+    document.body.innerHTML =
+      '<div class="ql-editor" contenteditable="true"><p><br></p></div>';
+  });
+  const image = await f.context.newPage();
+  await image.goto("https://tieba.baidu.com/f?kw=image-draft");
+  await image.evaluate(() => {
+    document.body.innerHTML =
+      '<div class="ql-editor" contenteditable="true"><p><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="></p></div>';
+  });
+  await f.bit.withProfile(f.id, async (context) => {
+    await findEnvironmentPage(
+      context,
+      "fixture:target",
+      "https://tieba.baidu.com/p/target",
+    );
+  });
+  assert.equal(empty.isClosed(), true);
+  assert.equal(image.isClosed(), false);
+});
+
+test("普通阅读页仅注册统计类离开监听时仍清理，不把监听器存在当作草稿", async (t) => {
+  const f = await fixture(t, { existing: true });
+  const reading = await f.context.newPage();
+  await reading.goto("https://pan.baidu.com/disk/main");
+  await reading.evaluate(() => {
+    window.addEventListener("beforeunload", () => {});
+  });
+  await f.bit.withProfile(f.id, async (context) => {
+    await findEnvironmentPage(
+      context,
+      "fixture:target",
+      "https://zhidao.baidu.com/",
+    );
+  });
+  assert.equal(reading.isClosed(), true);
+  assert.deepEqual(
+    f.context.pages().map((page) => page.url()),
+    ["https://zhidao.baidu.com/"],
+  );
+});
+
+test("从后台切换可见窗口时，已有草稿阻止整窗关闭", async (t) => {
+  const f = await fixture(t, { existing: true, drive: true });
+  const draft = await f.context.newPage();
+  await draft.goto("https://tieba.baidu.com/f?kw=draft");
+  await draft.locator("textarea").fill("不可丢失的后台草稿");
+  await assert.rejects(() => f.bit.stopDriveHeadless(f.id, f.connector), {
+    code: "BIT_DRAFT_PROTECTED",
+  });
+  assert.equal(draft.isClosed(), false);
+  assert.ok(!f.requests.some((request) => request.path === "/browser/close"));
+  assert.equal(
+    await draft.locator("textarea").inputValue(),
+    "不可丢失的后台草稿",
   );
 });

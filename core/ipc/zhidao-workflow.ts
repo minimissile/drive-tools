@@ -64,7 +64,7 @@ export function createZhidaoWorkflowHandlers({
       zhidaoWorkflow.pause(publishingIdSchema.parse(raw).id),
     "zhidao.workflow.resources": (raw) =>
       zhidaoWorkflow.resources(
-        z.object({ query: z.string().max(200) }).parse(raw).query,
+        z.object({ query: z.string().max(8000) }).parse(raw).query,
       ),
     "zhidao.workflow.prepare": (raw) => {
       const v = preparePublishingSchema.parse(raw);

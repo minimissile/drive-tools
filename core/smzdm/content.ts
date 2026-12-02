@@ -3,7 +3,11 @@ import type {
   SmzdmIssue,
   SmzdmResourceLink,
 } from "../../shared/smzdm";
-import { parseShare, shareUrlWithCode } from "../links";
+import { parseShare } from "../links";
+import {
+  formatShareCopyText,
+  formatShareLink,
+} from "../../shared/share-link-text";
 import { id } from "../database";
 
 const urls = /https?:\/\/[^\s<>"'，。；）)\]]+/gi;
@@ -40,7 +44,7 @@ export function articleLinks(body: string): SmzdmResourceLink[] {
       result.push({
         id: id("smzlink"),
         url: share.url,
-        sourceText: `${share.url}${share.code ? ` 提取码：${share.code}` : ""}`,
+        sourceText: formatShareCopyText(share.url, share.code),
         code: share.code,
         provider: share.provider,
         copyId: null,
@@ -63,17 +67,29 @@ export function replaceArticleLinks(
     );
     const own = link && replacements.get(link.id);
     if (!link || !own) continue;
+    const target = formatShareLink(own.url, own.code);
     edits.push({
       start: occurrence.start,
       end: occurrence.end,
-      text: shareUrlWithCode(own.url, own.code),
+      text: target.url,
     });
-    if (occurrence.codeStart !== null)
+    if (occurrence.codeStart !== null) {
+      const end = occurrence.codeStart + occurrence.codeText.length;
+      const delimiter = occurrence.codeLabel.match(/(?:\*\*|`)$/)?.[0];
+      const space = target.code
+        ? ""
+        : (body
+            .slice(occurrence.end, occurrence.codeStart)
+            .match(/[ \t]+$/)?.[0] ?? "");
       edits.push({
-        start: occurrence.codeStart,
-        end: occurrence.codeStart + occurrence.codeText.length,
-        text: own.code ? occurrence.codeLabel + own.code : "",
+        start: occurrence.codeStart - space.length,
+        end:
+          !target.code && delimiter && body.startsWith(delimiter, end)
+            ? end + delimiter.length
+            : end,
+        text: target.code ? occurrence.codeLabel + target.code : "",
       });
+    }
   }
   for (const edit of edits.sort((a, b) => b.start - a.start))
     body = body.slice(0, edit.start) + edit.text + body.slice(edit.end);

@@ -1,13 +1,26 @@
 import { z } from "zod";
 import { settingsSecretKind } from "../../shared/settings";
 import {
+  aiProviderForModel,
+  aiConfiguredProvider,
+  aiModelsByProvider,
+  aiProviderSchema,
+  aiProviderModelsSchema,
+  aiProviders,
+  type AiProvider,
+  type AiProviderModels,
+  siliconflowModelPricesSchema,
+} from "../../shared/ai-providers";
+import {
   aiModelSelection,
   aiPurposes,
   aiPurposeDetails,
   modelsForPurpose,
+  resolveAiModels,
 } from "../../shared/ai-models";
 import { now } from "../database";
 import { AppError } from "../errors";
+import { applySiliconflowChatProfile } from "../ai-provider-catalog";
 import { validateLoopback } from "../links";
 
 import type { HandlerServices, HandlerMap } from "./types";
@@ -15,7 +28,16 @@ import type { HandlerServices, HandlerMap } from "./types";
 export function createSettingsHandlers(
   services: Pick<
     HandlerServices,
-    "changed" | "db" | "notes" | "ports" | "repo" | "secrets" | "environments" | "environmentQueue" | "bitManagement" | "pipix"
+    | "changed"
+    | "db"
+    | "notes"
+    | "ports"
+    | "repo"
+    | "secrets"
+    | "environments"
+    | "environmentQueue"
+    | "bitManagement"
+    | "pipix"
   >,
 ) {
   return {
@@ -55,9 +77,17 @@ export function createSettingsHandlers(
         .object({
           model: z.string().max(200),
           aiModels: aiModelSelection.optional(),
+          aiProvider: aiProviderSchema,
+          aiProviderModels: aiProviderModelsSchema,
           exportCodes: z.boolean(),
           bitUrl: z.string().max(300),
           dailyAiBudgetMicros: z.number().int().nonnegative().nullable(),
+          dailySiliconflowBudgetMicros: z
+            .number()
+            .int()
+            .nonnegative()
+            .nullable(),
+          siliconflowModelPrices: siliconflowModelPricesSchema,
         })
         .partial()
         .refine(
@@ -66,10 +96,84 @@ export function createSettingsHandlers(
         )
         .parse(object);
       if (input.bitUrl) validateLoopback(input.bitUrl);
-      if (input.bitUrl !== undefined && input.bitUrl !== services.db.setting("bitUrl", "") &&
-        (services.environments.isBusy || services.environmentQueue.isBusy || services.bitManagement.isBusy))
-        throw new AppError("ENVIRONMENT_BUSY", "浏览器环境正在操作或排队，请处理完成后再更换比特连接地址。");
-      if (input.aiModels) {
+      if (
+        input.bitUrl !== undefined &&
+        input.bitUrl !== services.db.setting("bitUrl", "") &&
+        (services.environments.isBusy ||
+          services.environmentQueue.isBusy ||
+          services.bitManagement.isBusy)
+      )
+        throw new AppError(
+          "ENVIRONMENT_BUSY",
+          "浏览器环境正在操作或排队，请处理完成后再更换比特连接地址。",
+        );
+      const hasAiSelection =
+        input.aiModels !== undefined ||
+        input.aiProvider !== undefined ||
+        input.aiProviderModels !== undefined;
+      if (hasAiSelection) {
+        const legacyModel = services.db.setting("model", "");
+        const storedModels = services.db.setting("aiModels", null);
+        const previous = {
+          aiProvider: services.db.setting<AiProvider | undefined>(
+            "aiProvider",
+            undefined,
+          ),
+          aiProviderModels: services.db.setting<AiProviderModels>(
+            "aiProviderModels",
+            {},
+          ),
+          aiModels:
+            storedModels == null && !legacyModel
+              ? undefined
+              : resolveAiModels(storedModels, legacyModel),
+          model: legacyModel,
+        };
+        const previousProfiles = aiModelsByProvider(previous);
+        const active =
+          input.aiProvider ??
+          previous.aiProvider ??
+          aiConfiguredProvider({
+            ...previous,
+            aiModels: input.aiModels ?? previous.aiModels,
+          });
+        const profiles = { ...previousProfiles, ...input.aiProviderModels };
+        const current =
+          input.aiModels ??
+          input.aiProviderModels?.[active] ??
+          profiles[active];
+        const explicitProvider = input.aiProvider ?? previous.aiProvider;
+        if (
+          explicitProvider &&
+          aiPurposes.some((purpose) => {
+            const chosen = current[purpose];
+            return chosen && aiProviderForModel(chosen) !== explicitProvider;
+          })
+        )
+          throw new AppError(
+            "AI_PROVIDER_MISMATCH",
+            "当前模型必须属于所选AI服务商，请切换渠道或重新选择对应模型。",
+          );
+        for (const provider of aiProviders) {
+          const profile = input.aiProviderModels?.[provider];
+          if (
+            profile &&
+            aiPurposes.some(
+              (purpose) =>
+                profile[purpose] &&
+                aiProviderForModel(profile[purpose]) !== provider,
+            )
+          )
+            throw new AppError(
+              "AI_PROVIDER_MISMATCH",
+              "保存的渠道模型包含其他服务商的模型，请重新选择。",
+            );
+        }
+        const nextProfiles = aiModelsByProvider({
+          aiProvider: active,
+          aiProviderModels: profiles,
+          aiModels: current,
+        });
         const catalog = {
           text: services.db.setting<import("../ai").AiModel[]>(
             "modelCatalog",
@@ -79,21 +183,46 @@ export function createSettingsHandlers(
             import("../../shared/studio").MediaModel[]
           >("studio:modelCatalog", []),
         };
-        for (const purpose of aiPurposes) {
-          const chosen = input.aiModels[purpose];
-          if (
-            chosen &&
-            !modelsForPurpose(purpose, catalog).some((m) => m.id === chosen)
-          )
-            throw new AppError(
-              "MODEL_CAPABILITY_MISMATCH",
-              `${aiPurposeDetails[purpose].label}所选模型不在当前可用目录中，或能力不匹配。请刷新模型目录后重新选择。`,
-            );
+        for (const provider of aiProviders) {
+          for (const purpose of aiPurposes) {
+            const chosen = nextProfiles[provider][purpose];
+            if (
+              chosen &&
+              chosen !== previousProfiles[provider][purpose] &&
+              !modelsForPurpose(purpose, catalog).some(
+                (model) => model.id === chosen,
+              )
+            )
+              throw new AppError(
+                "MODEL_CAPABILITY_MISMATCH",
+                `${aiPurposeDetails[purpose].label}所选模型不在当前可用目录中，或能力不匹配。请刷新模型目录后重新选择。`,
+              );
+          }
         }
+        input.aiProvider = active;
+        input.aiProviderModels = nextProfiles;
+        input.aiModels = nextProfiles[active];
+        input.model = input.aiModels.copy;
       }
       services.db.transaction(() => {
         for (const [key, value] of Object.entries(input))
           services.db.setSetting(key, value);
+        if (input.siliconflowModelPrices) {
+          const prices = input.siliconflowModelPrices;
+          services.db.setSetting(
+            "modelCatalog",
+            services.db
+              .setting<import("../ai").AiModel[]>("modelCatalog", [])
+              .map((model) => {
+                if (aiProviderForModel(model.id) !== "siliconflow")
+                  return model;
+                return {
+                  ...applySiliconflowChatProfile(model, prices[model.id]),
+                  pricingUpdatedAt: now(),
+                };
+              }),
+          );
+        }
       });
       services.changed();
       return true;
@@ -103,8 +232,11 @@ export function createSettingsHandlers(
       const value = await services.secrets.get(kind);
       return {
         configured: !!value,
-        masked: !value ? "" : value.length >= 16
-          ? `${value.slice(0, 4)}********${value.slice(-4)}` : "********",
+        masked: !value
+          ? ""
+          : value.length >= 16
+            ? `${value.slice(0, 4)}********${value.slice(-4)}`
+            : "********",
       };
     },
     "secret.save": async (object) => {

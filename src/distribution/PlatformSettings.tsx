@@ -163,90 +163,94 @@ export function PlatformSettings({
             onCheckedChange={(headed) => update({ headed })}
           />
         </div> : null}
-        {isQqq ? (
-          <Field label="投稿方式">
-            <Select
-              className="distribution-link-limit"
-              value={submissionMode}
-              items={[
-                { value: "single", label: "单条投稿" },
-                { value: "batch", label: "批量投稿" },
-              ]}
-              onValueChange={(value) =>
-                update({
-                  submissionMode: value === "batch" ? "batch" : "single",
-                })
-              }
-            />
-          </Field>
-        ) : null}
-        {!isQqq || submissionMode === "batch" ? (
-          <Field
-            label="每次官网提交的链接数"
-            hint={
-              isQqq
-                ? `同分类的链接会合为一批，每批最多 ${batchLimit} 条，留空默认 ${qqqDefaultBatchSize} 条。`
-                : manualDraft
-                  ? `盘序默认每批准备 ${defaultBatchSize} 条。`
-                  : batchLimit > 1
-                  ? `每批最多 ${batchLimit} 条，留空默认 ${defaultBatchSize} 条。`
-                  : "此平台每次只提交 1 条。"
-            }
-          >
-            <input
-              className="distribution-link-limit"
-              type="number"
-              min={1}
-              max={batchLimit}
-              step={1}
-              value={batchLimit === 1 ? "1" : maxLinks}
-              readOnly={batchLimit === 1}
-              placeholder={String(
-                isQqq ? qqqDefaultBatchSize : defaultBatchSize,
-              )}
-              onChange={(event) => update({ maxLinks: event.target.value })}
-            />
-          </Field>
-        ) : null}
-        {!manualSubmission ? (
-          <fieldset
-            className="distribution-wait-range"
-            aria-describedby={waitHelp}
-          >
-            <legend>随机等待</legend>
-            <p className="muted" id={waitHelp}>
-              {requiresWindow
-                ? "用于自动重试。留空默认等待 1–3 秒。"
-                : isQqq
-                  ? "用于两次投稿之间，留空默认等待 5 秒。"
-                  : "用于下一次提交或自动重试。留空时，提交间隔为 5 秒，服务器错误重试等 1–3 秒。"}
-            </p>
-            <div className="field-pair distribution-wait-inputs">
-              <Field label="最短（秒）">
-                <input
-                  type="number"
-                  min={0}
-                  max={distributionMaxWaitSeconds}
-                  step={1}
-                  value={minWait}
-                  placeholder={requiresWindow ? "1" : "5"}
-                  onChange={(event) => update({ minWait: event.target.value })}
+        <div className="distribution-setting-options">
+          <div className="distribution-batch-options">
+            {isQqq ? (
+              <Field label="投稿方式">
+                <Select
+                  className="distribution-link-limit"
+                  value={submissionMode}
+                  items={[
+                    { value: "single", label: "单条投稿" },
+                    { value: "batch", label: "批量投稿" },
+                  ]}
+                  onValueChange={(value) =>
+                    update({
+                      submissionMode: value === "batch" ? "batch" : "single",
+                    })
+                  }
                 />
               </Field>
-              <Field label="最长（秒）">
+            ) : null}
+            {!isQqq || submissionMode === "batch" ? (
+              <Field
+                label="每次官网提交的链接数"
+                hint={
+                  isQqq
+                    ? `同分类的链接会合为一批，每批最多 ${batchLimit} 条，留空默认 ${qqqDefaultBatchSize} 条。`
+                    : manualDraft
+                      ? `盘序默认每批准备 ${defaultBatchSize} 条。`
+                      : batchLimit > 1
+                      ? `每批最多 ${batchLimit} 条，留空默认 ${defaultBatchSize} 条。`
+                      : "此平台每次只提交 1 条。"
+                }
+              >
                 <input
+                  className="distribution-link-limit"
                   type="number"
-                  min={0}
-                  max={distributionMaxWaitSeconds}
+                  min={1}
+                  max={batchLimit}
                   step={1}
-                  value={maxWait}
-                  placeholder={requiresWindow ? "3" : "5"}
-                  onChange={(event) => update({ maxWait: event.target.value })}
+                  value={batchLimit === 1 ? "1" : maxLinks}
+                  readOnly={batchLimit === 1}
+                  placeholder={String(
+                    isQqq ? qqqDefaultBatchSize : defaultBatchSize,
+                  )}
+                  onChange={(event) => update({ maxLinks: event.target.value })}
                 />
               </Field>
-            </div>
-          </fieldset>
-        ) : null}
+            ) : null}
+          </div>
+          {!manualSubmission ? (
+            <fieldset
+              className="distribution-wait-range"
+              aria-describedby={waitHelp}
+            >
+              <legend>随机等待</legend>
+              <p className="muted" id={waitHelp}>
+                {requiresWindow
+                  ? "用于自动重试。留空默认等待 1–3 秒。"
+                  : isQqq
+                    ? "用于两次投稿之间，留空默认等待 5 秒。"
+                    : "用于下一次提交或自动重试。留空时，提交间隔为 5 秒，服务器错误重试等 1–3 秒。"}
+              </p>
+              <div className="field-pair distribution-wait-inputs">
+                <Field label="最短（秒）">
+                  <input
+                    type="number"
+                    min={0}
+                    max={distributionMaxWaitSeconds}
+                    step={1}
+                    value={minWait}
+                    placeholder={requiresWindow ? "1" : "5"}
+                    onChange={(event) => update({ minWait: event.target.value })}
+                  />
+                </Field>
+                <Field label="最长（秒）">
+                  <input
+                    type="number"
+                    min={0}
+                    max={distributionMaxWaitSeconds}
+                    step={1}
+                    value={maxWait}
+                    placeholder={requiresWindow ? "3" : "5"}
+                    onChange={(event) => update({ maxWait: event.target.value })}
+                  />
+                </Field>
+              </div>
+            </fieldset>
+          ) : null}
+        </div>
         {error ? (
           <Notice danger>
             <span role="alert">{error}</span>

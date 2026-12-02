@@ -64,6 +64,7 @@ export const findEnvironmentPage = async (
   accepts?: (page: Page) => boolean,
   role: ManagedPageRole = "interactive",
   createPage: () => Promise<Page> = () => context.newPage(),
+  reuseAddress: boolean | ((page: Page) => boolean) = false,
 ): Promise<Page> => {
   const ledger = pageLedger(context);
   const pending = ledger.pending.get(key);
@@ -73,10 +74,44 @@ export const findEnvironmentPage = async (
       requireOperationPage(context, page);
       return page;
     }
-    return findEnvironmentPage(context, key, url, accepts, role, createPage);
+    return findEnvironmentPage(
+      context,
+      key,
+      url,
+      accepts,
+      role,
+      createPage,
+      reuseAddress,
+    );
   }
   const run = async () => {
-    const existing = await lookupEnvironmentPage(context, key, url, accepts);
+    let existing: Page | null = null;
+    if (typeof reuseAddress === "function") {
+      existing =
+        context
+          .pages()
+          .find(
+            (page) =>
+              !page.isClosed() &&
+              (!accepts || accepts(page)) &&
+              reuseAddress(page),
+          ) ?? null;
+      if (existing) await recordManagedPage(context, existing, { key, role });
+    }
+    existing ??= await lookupEnvironmentPage(context, key, url, accepts);
+    if (!existing && reuseAddress) {
+      const address = new URL(url).href;
+      existing =
+        context
+          .pages()
+          .find(
+            (page) =>
+              !page.isClosed() &&
+              page.url() === address &&
+              (!accepts || accepts(page)),
+          ) ?? null;
+      if (existing) await recordManagedPage(context, existing, { key, role });
+    }
     if (existing) {
       requireOperationPage(context, existing);
       await prepareOperationPage(context);

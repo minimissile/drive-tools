@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  aiProviderDetails,
+  aiProviderForModel,
+} from "../../shared/ai-providers";
 import { id } from "../database";
 import { AppError, safeMessage } from "../errors";
 import { RuntimeLog } from "../runtime-log";
@@ -327,6 +331,8 @@ export class IntelligentOperations {
   }
   snapshot(): OperationsSnapshot {
     const inventory = operationsInventory(this.d);
+    const model = this.d.ai.modelFor("analysis"),
+      serviceProvider = aiProviderForModel(model);
     let configured = false;
     try {
       this.d.ai.assertTextConfigured("analysis");
@@ -365,9 +371,17 @@ export class IntelligentOperations {
         },
       ],
       aiDefaults: {
-        model: this.d.ai.modelFor("analysis"),
+        model,
         configured,
+        serviceProvider,
+        currency: aiProviderDetails[serviceProvider].currency,
         dailyBudgetMicros: this.d.db.setting<number | null>(
+          serviceProvider === "siliconflow"
+            ? "dailySiliconflowBudgetMicros"
+            : "dailyAiBudgetMicros",
+          null,
+        ),
+        openrouterDailyBudgetMicros: this.d.db.setting<number | null>(
           "dailyAiBudgetMicros",
           null,
         ),
@@ -468,7 +482,7 @@ export class IntelligentOperations {
           p.channels.some((c) => c.enabled && c.channel === a.channel),
       );
       if (!enabled.length) fail("请至少启用一个平台策略并选择未暂停的账号");
-      if (enabled.some(a => this.d.accountOwnedByRules?.(a.accountId)))
+      if (enabled.some((a) => this.d.accountOwnedByRules?.(a.accountId)))
         fail("所选账号由普通自动养号控制，请先关闭该模式再启用此计划。");
       for (const other of this.state.plans.filter(
         (o) => o.active && o.id !== id,

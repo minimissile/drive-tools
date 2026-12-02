@@ -360,7 +360,12 @@ export interface AppSettings {
   exportCodes: boolean;
   model: string;
   aiModels: import("./ai-models").AiModelSelection;
+  aiProvider?: import("./ai-providers").AiProvider;
+  aiProviderModels?: import("./ai-providers").AiProviderModels;
   openrouterConfigured: boolean;
+  siliconflowConfigured?: boolean;
+  dailySiliconflowBudgetMicros?: number | null;
+  siliconflowModelPrices?: import("./ai-providers").SiliconflowModelPrices;
   bitUrl: string;
   bitConfigured: boolean;
   dailyAiBudgetMicros: number | null;
@@ -382,12 +387,15 @@ export interface AppSnapshot {
   apiCalls: ApiCall[];
   asyncQueries: AsyncQuery[];
   suggestionQueries: SuggestionQuery[];
-  apiUsage: { cny: ApiUsage; usd: ApiUsage };
+  apiUsage: { cny: ApiUsage; usd: ApiUsage; siliconflow?: ApiUsage };
   settings: AppSettings;
   appVersion: string;
   dataPath: string;
 }
 export interface AiConnection {
+  serviceProvider?: import("./ai-providers").AiProvider;
+  currency?: import("./ai-providers").AiCurrency;
+  note?: string;
   checkedAt: string;
   usageMicros: number | null;
   usageDailyMicros: number | null;

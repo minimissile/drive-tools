@@ -5,6 +5,11 @@ import "./studio-asset.css";
 import { MediaPreview } from "./MediaPreview";
 import { useAppActions, useAppActivity } from "../state";
 import type { StudioJob } from "../../shared/studio";
+import {
+  aiModelId,
+  aiProviderDetails,
+  aiProviderForModel,
+} from "../../shared/ai-providers";
 const statusNames = {
   submitting: "正在提交",
   pending: "远端排队中",
@@ -147,14 +152,20 @@ export function StudioAsset({
       </div>
       {job ? (
         <small>
-          本次任务：{job.model} · {job.aspectRatio}
+          本次任务：
+          {
+            aiProviderDetails[
+              job.serviceProvider ?? aiProviderForModel(job.model)
+            ].label
+          }{" "}
+          · {aiModelId(job.model)} · {job.aspectRatio}
           {job.kind === "video"
             ? ` · ${job.duration}秒 · ${job.resolution} · ${job.audio ? "含原生音频" : "未请求音频"}`
             : ""}{" "}
           · {job.remoteId ? `远端任务：${job.remoteId} · ` : ""}
           {job.costMicros == null
-            ? `实际费用未返回；预留 $${(job.reservedMicros / 1_000_000).toFixed(4)}`
-            : `实际费用 $${(job.costMicros / 1_000_000).toFixed(6)}`}
+            ? `实际费用未返回；预留 ${aiProviderDetails[job.serviceProvider ?? aiProviderForModel(job.model)].currency === "CNY" ? "¥" : "$"}${(job.reservedMicros / 1_000_000).toFixed(4)}`
+            : `实际费用 ${aiProviderDetails[job.serviceProvider ?? aiProviderForModel(job.model)].currency === "CNY" ? "¥" : "$"}${(job.costMicros / 1_000_000).toFixed(6)}`}
         </small>
       ) : null}
     </div>

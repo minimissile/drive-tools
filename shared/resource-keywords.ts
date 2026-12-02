@@ -111,6 +111,23 @@ export function parseResourceKeywordSeeds(text: string) {
 export function parseResourceKeywordText(text: string) {
   return normalizeResourceKeywords(text.split(/\r?\n/), Infinity);
 }
+export function preserveResourceTitleMarks(word: string, source: string) {
+  const markedNames = Array.from(
+    source.matchAll(/《([^《》\n]+)》/gu),
+    ([, name]) => normalizeDiscoveryWord(name),
+  );
+  const names = [...new Set(markedNames.filter(Boolean))].sort(
+    (a, b) => b.length - a.length,
+  );
+  if (!names.length) return word;
+  const escaped = names.map((name) =>
+    name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"),
+  );
+  return normalizeDiscoveryWord(word).replace(
+    new RegExp(`《[^《》\\n]+》|${escaped.join("|")}`, "giu"),
+    (match) => match.startsWith("《") ? match : `《${match}》`,
+  );
+}
 export function parseImportedResourceKeywords(text: string) {
   // A copied TSV table has keyword in the first column. A plain list may use commas or newlines.
   return normalizeResourceKeywords(

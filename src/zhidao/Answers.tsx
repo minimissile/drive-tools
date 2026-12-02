@@ -1,3 +1,4 @@
+import { aiPurposeConfigured } from "../../shared/ai-providers";
 import { useAppData, useAppNavigation } from "../state";
 import { useIpcQuery } from "../api/useIpcQuery";
 import { useLocalDraft } from "../hooks/useLocalDraft";
@@ -70,8 +71,8 @@ export default function Answers() {
       : autoAnswersStart.safeParse(batchInput).success;
   const manualRunning =
     model.running && model.detail.data?.run.config.mode === "manual";
-  const aiIssue = !data!.settings.openrouterConfigured
-    ? "请先到连接与设置保存 OpenRouter API Key。"
+  const aiIssue = !aiPurposeConfigured(data!.settings, "copy")
+    ? "请先到连接与设置保存当前文案服务商的 API Key。"
     : !data!.settings.aiModels.copy
       ? "请先到连接与设置选择文案创作模型，并点击“保存设置”。"
       : "";

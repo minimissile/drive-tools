@@ -3,6 +3,7 @@ import {
   supportsContentFormat,
 } from "../../shared/channels";
 import { z } from "zod";
+import { aiProviderSchema } from "../../shared/ai-providers";
 import { readFile } from "node:fs/promises";
 import { id, now } from "../database";
 import { creativePackage } from "../../shared/studio";
@@ -46,8 +47,13 @@ export function createStudioHandlers(
         z.object({ id: z.string().max(100) }).parse(object).id,
       );
     },
-    "studio.models": async () => {
-      return services.studio.models();
+    "studio.models": async (raw) => {
+      const input = z
+        .object({
+          provider: aiProviderSchema.default("openrouter"),
+        })
+        .parse(raw ?? {});
+      return services.studio.models(input.provider);
     },
     "studio.modelCatalog": async () => {
       return services.db.setting("studio:modelCatalog", []);

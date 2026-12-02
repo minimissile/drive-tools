@@ -1,6 +1,12 @@
 import { Select } from "../ui/Select";
 import { Button, Field } from "../ui/primitives";
 import { RefreshCw } from "lucide-react";
+import { QueryError } from "../ui/QueryError";
+import {
+  aiModelId,
+  aiProviderDetails,
+  aiProviderForModel,
+} from "../../shared/ai-providers";
 
 import {
   useAppActions,
@@ -24,7 +30,6 @@ export function MediaSettings({
     { busy } = useAppActivity();
   const {
     models,
-    setModels,
     imageModel,
     setImageModel,
     videoModel,
@@ -41,9 +46,25 @@ export function MediaSettings({
     setReference,
     kind,
     model,
+    provider,
+    currency,
+    refresh,
+    refreshing,
+    error,
+    retry,
   } = settings;
+  const budget =
+    provider === "siliconflow"
+      ? data!.settings.dailySiliconflowBudgetMicros
+      : data!.settings.dailyAiBudgetMicros;
+  const currencyName = currency === "CNY" ? "人民币" : "美元";
   return (
     <div className="creative-media-settings">
+      <QueryError
+        error={error}
+        loading={refreshing}
+        onRetry={() => void retry()}
+      />
       <div className="row">
         <Field label={kind === "video" ? "视频模型" : "图片模型"}>
           <Select
@@ -78,18 +99,16 @@ export function MediaSettings({
                 : []),
               ...models
                 .filter((m) => m.kind === kind)
-                .map((m) => ({ value: m.id, label: m.name })),
+                .map((m) => ({
+                  value: m.id,
+                  label: `${aiProviderDetails[aiProviderForModel(m.id)].label} · ${m.name}`,
+                })),
             ]}
           />
         </Field>
         <Button
-          disabled={busy > 0}
-          onClick={async () => {
-            const list = await command("studio.models");
-            if (list) {
-              setModels(list);
-            }
-          }}
+          disabled={busy > 0 || refreshing}
+          onClick={() => void refresh()}
         >
           <RefreshCw size={13} />
           刷新素材模型
@@ -115,7 +134,10 @@ export function MediaSettings({
             quiet
             onClick={() =>
               void command("system.external", {
-                url: `https://openrouter.ai/${model.id.split("/").map(encodeURIComponent).join("/")}`,
+                url:
+                  provider === "siliconflow"
+                    ? "https://cloud.siliconflow.cn/models"
+                    : `https://openrouter.ai/${aiModelId(model.id).split("/").map(encodeURIComponent).join("/")}`,
               })
             }
           >
@@ -175,14 +197,16 @@ export function MediaSettings({
         </div>
       ) : null}
       <div className="row">
-        <details open={data!.settings.dailyAiBudgetMicros != null}>
+        <details open={budget != null || provider === "siliconflow"}>
           <summary>
             费用预留
-            {data!.settings.dailyAiBudgetMicros == null ? "（可选）" : ""}
+            {budget == null && provider !== "siliconflow" ? "（可选）" : ""}
           </summary>
           <Field
             label={
-              kind === "video" ? "本次美元费用预留" : "每张图片美元费用预留"
+              kind === "video"
+                ? `本次${currencyName}费用预留`
+                : `每张图片${currencyName}费用预留`
             }
           >
             <input
@@ -191,6 +215,7 @@ export function MediaSettings({
               min="0.001"
               step="0.01"
               value={reserve}
+              placeholder={`按${currencyName}填写预留`}
               onChange={(e) => setReserve(e.target.value)}
             />
           </Field>
@@ -206,10 +231,12 @@ export function MediaSettings({
         </label>
       </div>
       <small>
-        {data!.settings.dailyAiBudgetMicros == null
-          ? "未设置每日金额上限，可直接生成；预留仅用于实际费用未返回时的本地估算。"
-          : "预留金额计入每日AI美元预算，它是本地估算，服务商实际费用可能更高。"}
-        完成后记录实际返回的费用。参考封面仅在勾选时发送。
+        {provider === "siliconflow"
+          ? "请填写本次人民币费用预留，用于本地预算估算；硅基流动未提供实扣金额，实际费用请到控制台核对。"
+          : budget == null
+            ? "未设置每日金额上限，可直接生成；预留用于实际费用未返回时的本地估算。"
+            : "预留计入OpenRouter每日美元预算，服务商实际费用可能更高。"}
+        参考封面仅在勾选时发送。
       </small>
     </div>
   );

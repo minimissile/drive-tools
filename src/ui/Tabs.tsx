@@ -6,15 +6,18 @@ export function Tabs<T extends string>({
   onChange,
   children,
   className,
+  orientation,
 }: {
   value: T;
   onChange(value: T): void;
   children: ReactNode;
   className?: string;
+  orientation?: "horizontal" | "vertical";
 }) {
   return (
     <BaseTabs.Root
       className={className}
+      orientation={orientation}
       value={value}
       onValueChange={(next) => onChange(next as T)}
     >
@@ -26,12 +29,18 @@ export function Tabs<T extends string>({
 export function TabList<T extends string>({
   label,
   items,
+  className,
 }: {
   label: string;
   items: readonly (readonly [T, ReactNode])[];
+  className?: string;
 }) {
   return (
-    <BaseTabs.List className="tabs" aria-label={label} activateOnFocus>
+    <BaseTabs.List
+      className={className ? `tabs ${className}` : "tabs"}
+      aria-label={label}
+      activateOnFocus
+    >
       {items.map(([value, label]) => (
         <BaseTabs.Tab key={value} value={value}>
           {label}

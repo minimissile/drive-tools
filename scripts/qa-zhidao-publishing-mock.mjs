@@ -142,6 +142,10 @@ export async function publishingMock(method, args) {
       revision: "qa-public-v1",
     };
   }
+  if (method === "zhidao.runs" && args.kind === "publish") {
+    const items = Object.values(current.uploadRuns ?? {}).reverse();
+    return { items, total: items.length, page: 1, pageSize: 25 };
+  }
   if (method === "zhidao.run" && current.uploadRuns?.[args.id])
     return {
       run: current.uploadRuns[args.id],

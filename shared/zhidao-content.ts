@@ -70,5 +70,15 @@ export function zhidaoMethodAnswerIssue(question: string, answer: string) {
   ].filter((entry) => readableAnswer(entry[1]).length >= 6);
   if (steps.length >= 2 || listSteps.length >= 2 || sequence.length >= 3)
     return "";
+  // Troubleshooting can be written as prose, for example with a shortcut
+  // followed by a named menu entry. A generic link or video is not an action.
+  const inlineActions = new Set(
+    (text.match(
+      /按(?:下)?\s*(?:win|ctrl|alt|shift|cmd)(?:\s*\+\s*[a-z0-9]+)+|最小化(?:所有|当前)窗口|(?:右键|右击|单击|点击|选择|打开|勾选|取消勾选)\s*[“「"][^”」"\n]{1,30}[”」"]/gi,
+    ) ?? [])
+      .filter((action) => !/(?:播放|观看|视频|下载|链接|资源|资料|教程)/u.test(action))
+      .map((action) => action.toLowerCase().replace(/\s+/g, "")),
+  );
+  if (inlineActions.size >= 2) return "";
   return "方法类问题的回答仍主要是资料介绍，请补充清晰、可独立操作的步骤；不能用观看视频、播放器说明或资料链接代替教程";
 }

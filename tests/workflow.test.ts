@@ -65,7 +65,7 @@ test("转存 → 本人分享 → 草稿审阅 → 归属复核；重复执行�
     const content = await f.app.contentPackage(draft.id, binding.id, true);
     assert.match(content.text, /own123/);
     assert.doesNotMatch(content.text, /source123/);
-    assert.match(content.text, /提取码：test/);
+    assert.match(content.text, /own123\?pwd=test/);
     f.provider.ownValid = false;
     await assert.rejects(f.app.contentPackage(draft.id, binding.id, true), {
       code: "SHARE_INVALID",

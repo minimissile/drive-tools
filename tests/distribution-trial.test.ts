@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { distributionPlatform, type DistributionManualReceiptState } from "../shared/distribution";
+import { distributionPlatform, type DistributionManualReceiptState, type DistributionOverview } from "../shared/distribution";
 import { fixture } from "./helpers";
 
 async function until(predicate: () => boolean) {
@@ -57,7 +57,10 @@ test("海搜复制本人分享后保留待分发，用户确认后才登记提�
     assert.equal(progress().delivered, 1);
     assert.equal(progress().submitted, 1);
     assert.equal(progress().submittedToday, 0);
-    assert.equal(f.app.distribution.history(task.id, 1).items[0].status, "submitted");
+    assert.equal(
+      f.app.distribution.list({ platformId, status: "all", query: "", page: 1 }).items[0].status,
+      "submitted",
+    );
     assert.equal(f.app.distribution.batches(platformId, 1).total, 0);
     await assert.rejects(f.app.invoke("distribution.copySubmissionDraft", { taskId: task.id }), /没有可复制/);
     f.app.distribution.prepare(platformId);
@@ -418,7 +421,7 @@ test("易搜准备时过滤 URL 和加密记录中的提取码，只试投已确
     await until(() => !f.app.distribution.isBusy);
     assert.equal(progress().pending, 1);
     assert.equal(progress().total, 1);
-    assert.equal(progress().skipped, 4);
+    assert.equal(progress().skipped, 1, "已确认带提取码的链接不计入易搜统计");
     assert.equal(f.app.distribution.list({ platformId, query: "", page: 1, status: "skipped" }).total, 4);
     f.app.distribution.trial(platformId);
     await until(() => !f.app.distribution.isBusy);
@@ -429,9 +432,15 @@ test("易搜准备时过滤 URL 和加密记录中的提取码，只试投已确
     f.app.distribution.prepare(platformId);
     await until(() => !f.app.distribution.isBusy);
     assert.equal(progress().pending, 1, "改为免码的同一分享重新进入队列");
-    assert.equal(progress().skipped, 3);
-    assert.equal(progress().delivered, 1, "不改写历史提交");
+    assert.equal(progress().skipped, 1);
+    assert.equal(progress().delivered, 0, "已提交的带码链接也不参与当前进度");
+    assert.equal(f.app.distribution.list({ platformId, query: "YisoPublic", page: 1, status: "submitted" }).total, 1);
     assert.equal(await f.app.secrets.get(`share:${copies.get("YisoPublic")}`), "rj49");
+    await f.app.secrets.set(`share:${copies.get("YisoPublic")}`, "", { preserveEmpty: true });
+    f.app.distribution.prepare(platformId);
+    await until(() => !f.app.distribution.isBusy);
+    assert.equal(progress().delivered, 1, "恢复免码后沿用已有提交结果");
+    assert.deepEqual(sent, [publicLink]);
   } finally {
     f.app.distribution.pause(platformId);
     await until(() => !f.app.distribution.isBusy);
@@ -477,6 +486,83 @@ test("易搜准备后新增提取码时，放行投稿前拦截旧队列链接",
     assert.equal(f.app.db.get<{ n: number }>("SELECT COUNT(*) n FROM distribution_attempts")?.n, 0);
   } finally {
     f.app.distribution.pause("yiso");
+    await until(() => !f.app.distribution.isBusy);
+    await f.cleanup();
+  }
+});
+
+test("首次读取分发进度时排除易搜的旧带码记录，并保留官网历史", async () => {
+  let inspections = 0;
+  const f = await fixture({}, {
+    distributionSessions: {
+      async open() { assert.fail("核对历史应只读取本地数据"); },
+      isOpen: () => false,
+      async inspect() {
+        inspections++;
+        return { status: "ready", message: "", checkedAt: new Date().toISOString() };
+      },
+      async submit() { assert.fail("核对历史应只读取本地数据"); },
+    },
+  });
+  try {
+    const entries = [
+      ["oldPending", "ready", "code"],
+      ["oldFailure", "failed", "code"],
+      ["oldUnknown", "uncertain", "code"],
+      ["oldSuccess", "submitted", "code"],
+      ["publicPending", "ready", ""],
+      ["publicSuccess", "submitted", ""],
+      ["publicReview", "uncertain", ""],
+    ] as const;
+    const copies = new Map<string, string>();
+    for (const [title] of entries) {
+      const { copyId } = await f.add(false, {
+        title,
+        sourceText: `https://pan.quark.cn/s/source-${title}`,
+      });
+      copies.set(title, copyId);
+      await f.app.secrets.set(`share:${copyId}`, "", { preserveEmpty: true });
+      f.app.db.run(
+        `UPDATE copies SET status='ready',owner_uid=?,share_owner_uid=?,share_id=?,share_url=?,
+          verified_at=CURRENT_TIMESTAMP,share_verified_at=CURRENT_TIMESTAMP WHERE id=?`,
+        f.provider.uid, f.provider.uid, title, `https://pan.quark.cn/s/${title}`, copyId,
+      );
+    }
+    for (const platformId of ["yiso", "qqq"] as const) {
+      f.app.distribution.prepare(platformId);
+      await until(() => !f.app.distribution.isBusy);
+    }
+    const at = new Date().toISOString();
+    for (const [title, status, code] of entries) {
+      if (code) await f.app.secrets.set(`share:${copies.get(title)}`, code);
+      f.app.db.run(
+        "UPDATE distribution_tasks SET status=?,accepted_at=? WHERE platform_id='yiso' AND title=?",
+        status, status === "submitted" ? at : null, title,
+      );
+      if (status !== "ready") f.app.db.run(
+        "INSERT INTO distribution_attempts(id,platform_id,task_id,sent_at) SELECT title,platform_id,id,? FROM distribution_tasks WHERE title=? AND platform_id='yiso'",
+        at, title,
+      );
+    }
+    f.app.db.run("UPDATE copies SET share_verified_at=NULL WHERE id=?", copies.get("oldFailure")!);
+    f.app.db.run("DELETE FROM settings WHERE key='distribution:yiso-progress-reconciled'");
+
+    const { platforms, library } = await f.app.invoke("distribution.overview") as DistributionOverview;
+    const yiso = platforms.find(({ platform }) => platform.id === "yiso")!;
+    assert.deepEqual(
+      [yiso.total, yiso.pending, yiso.delivered, yiso.submitted, yiso.failed, yiso.uncertain, yiso.submittedToday],
+      [3, 1, 1, 1, 0, 1, 2],
+    );
+    assert.equal(platforms.find(({ platform }) => platform.id === "qqq")?.total, 7);
+    assert.equal(library.readyShares, 6);
+    assert.equal(inspections, 2);
+    assert.equal(f.app.distribution.retry("yiso").updated, 0);
+    const history = f.app.distribution.list({ platformId: "yiso", status: "all", page: 1, query: "old" });
+    assert.deepEqual(history.items.map(({ status }) => status).sort(), ["failed", "ready", "submitted", "uncertain"]);
+    assert.equal(f.app.db.get<{ n: number }>("SELECT COUNT(*) n FROM distribution_attempts")?.n, 5);
+  } finally {
+    f.app.distribution.pause("yiso");
+    f.app.distribution.pause("qqq");
     await until(() => !f.app.distribution.isBusy);
     await f.cleanup();
   }

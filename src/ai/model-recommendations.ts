@@ -8,6 +8,10 @@ import {
 } from "../../shared/ai-models";
 import type { MediaModel } from "../../shared/studio";
 import { usd } from "../../shared/model-pricing";
+import {
+  aiProviderDetails,
+  aiProviderForModel,
+} from "../../shared/ai-providers";
 
 export const modelStrategies = [
   {
@@ -166,12 +170,15 @@ export function modelPriceSummary(model: PurposeModel): {
   example: string;
 } {
   if ("promptPrice" in model) {
-    const rate = `每百万令牌：输入 ${known(model.promptPrice) ? usd(model.promptPrice * 1e6) : "未报价"} / 输出 ${known(model.completionPrice) ? usd(model.completionPrice * 1e6) : "未报价"}`;
+    const currency = aiProviderDetails[aiProviderForModel(model.id)].currency;
+    const money = (amount: number) =>
+      currency === "CNY" ? `¥${Number(amount.toFixed(8))}` : usd(amount);
+    const rate = `每百万令牌：输入 ${known(model.promptPrice) ? money(model.promptPrice * 1e6) : "未报价"} / 输出 ${known(model.completionPrice) ? money(model.completionPrice * 1e6) : "未报价"}`;
     return {
       rate,
       example:
         known(model.promptPrice) && known(model.completionPrice)
-          ? `示例：输入2千 + 输出1千令牌约 ${usd(model.promptPrice * 2000 + model.completionPrice * 1000 + (model.requestPrice ?? 0))}；不含图片、缓存与额外推理费用。`
+          ? `示例：输入2千 + 输出1千令牌约 ${money(model.promptPrice * 2000 + model.completionPrice * 1000 + (model.requestPrice ?? 0))}；不含图片、缓存与额外推理费用。`
           : "报价不完整，暂不估算单次费用。",
     };
   }

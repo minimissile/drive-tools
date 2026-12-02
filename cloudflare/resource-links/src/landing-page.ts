@@ -29,6 +29,10 @@ export function renderLanding(
     a = doc.article,
     s = doc.source,
     url = `${origin}/r/${link.slug}`;
+  const fromRecord = s.basis === "resource_record";
+  const sourcesNote = fromRecord
+    ? "这份介绍根据资源名称、录入说明和已核验的文件清单整理。标注“使用建议”的内容用于帮助你判断如何使用资料。AI 参与整理并经过独立内容检查。"
+    : "介绍依据已提取的文件文字和文件记录，引用可定位到具体物理页；抽样范围已在文件信息中注明。标注“使用建议”的段落是编辑建议。AI参与整理并经过独立事实与内容检查，不构成对资料观点、版权或使用效果的背书。";
   const citations = (ids: string[]) =>
     ids.length
       ? `<p class="section-note">资料依据：${ids.map((id) => `<a href="#evidence-${e(id)}">${e(s.facts.find((f) => f.id === id)?.label ?? id)}</a>`).join("")}</p>`
@@ -90,10 +94,10 @@ export function renderLanding(
     ],
   };
   const body = `<nav class="breadcrumbs" aria-label="面包屑"><a href="/">资源目录</a><span>/</span><a href="/?category=${encodeURIComponent(s.category)}">${e(s.category)}</a></nav><div class="article-layout"><article class="article"><h1>${e(a.title)}</h1><div class="article-meta" data-nosnippet><span>盘序编辑 · AI 辅助整理</span><time datetime="${e(page.updatedAt)}">更新于 ${calendar(page.updatedAt)}</time></div><div class="lead">${paragraphs(a.summary)}</div>${a.highlights.length ? `<ul class="highlights">${a.highlights.map((h) => `<li>${e(h)}</li>`).join("")}</ul>` : ""}
-  <section class="article-section" id="files"><h2>这份资源的文件信息</h2><ul class="file-list">${files}</ul><p class="facts-note">${s.manifestTruncated ? "以上是已记录的目录条目，文件夹内的完整内容尚未全部展开。" : "以上为整理时记录的文件名与大小。"}${s.documents?.length ? s.documents.map((d) => (/\.pdf$/i.test(d.name) ? `《${e(d.name)}》共${d.pageCount}个物理页，已提取${d.pages.length}页${d.sampled ? "的抽样文字，介绍限于已读范围" : "文字"}。下文引用均按文件物理页定位。` : `《${e(d.name)}》已提取${d.sampled ? "部分" : "全文"}文字，引用按文本片段定位。`)).join(" ") : "尚未读取正文，介绍范围限于文件记录。"}</p></section>
+  <section class="article-section" id="files"><h2>这份资源的文件信息</h2><ul class="file-list">${files}</ul><p class="facts-note">${s.manifestTruncated ? "以上是已记录的目录条目，文件夹内的完整内容尚未全部展开。" : "以上为整理时记录的文件名与大小。"}${s.documents?.length ? s.documents.map((d) => (/\.pdf$/i.test(d.name) ? `《${e(d.name)}》共${d.pageCount}个物理页，已提取${d.pages.length}页${d.sampled ? "的抽样文字，介绍限于已读范围" : "文字"}。下文引用均按文件物理页定位。` : `《${e(d.name)}》已提取${d.sampled ? "部分" : "全文"}文字，引用按文本片段定位。`)).join(" ") : fromRecord ? "介绍范围为资源说明和已记录的文件信息。" : "尚未读取正文，介绍范围限于文件记录。"}</p></section>
   ${a.sections.map((section, i) => `<section class="article-section" id="section-${i + 1}"><h2>${e(section.heading)}${section.kind === "guide" ? '<span class="section-kind">使用建议</span>' : ""}</h2>${paragraphs(section.body)}${citations(section.evidenceIds)}</section>`).join("")}
   ${a.faq.length ? `<section class="article-section faq" id="faq"><h2>常见问题</h2>${a.faq.map((f) => `<details><summary>${e(f.question)}</summary>${paragraphs(f.answer)}${f.kind === "guide" ? '<p class="caption">以上为通用使用建议，不是文件原文摘录。</p>' : ""}${citations(f.evidenceIds)}</details>`).join("")}</section>` : ""}
-  <details class="sources"><summary>整理依据与信息范围</summary><p>介绍依据已提取的文件文字和文件记录，引用可定位到具体物理页；抽样范围已在文件信息中注明。标注“使用建议”的段落是编辑建议。AI参与整理并经过独立事实与内容检查，不构成对资料观点、版权或使用效果的背书。</p>${s.facts
+  <details class="sources"><summary>整理依据与信息范围</summary><p>${e(sourcesNote)}</p>${s.facts
     .filter(
       (f) =>
         !f.id.startsWith("file-") &&

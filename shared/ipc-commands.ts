@@ -168,7 +168,10 @@ export interface IpcCommands {
   "account.update": Contract<
     Id & Pick<Account, "alias" | "defaultDirectory" | "enabled">
   >;
-  "ai.connection": Contract<undefined, AiConnection>;
+  "ai.connection": Contract<
+    { provider?: import("./ai-providers").AiProvider } | undefined,
+    AiConnection
+  >;
   "ai.probe": Contract<
     {
       authorized: true;
@@ -195,7 +198,10 @@ export interface IpcCommands {
     { resourceId: string },
     { keywords: { word: string; intent: string }[] }
   >;
-  "ai.models": Contract<undefined, AiModel[]>;
+  "ai.models": Contract<
+    { provider?: import("./ai-providers").AiProvider } | undefined,
+    AiModel[]
+  >;
   "api.export": Contract<undefined, string | null>;
   "api.plan": Contract<Omit<ApiPlan, "configured">>;
   "batch.cancel": Contract<Id>;
@@ -243,7 +249,10 @@ export interface IpcCommands {
     Draft
   >;
   "job.cancel": Contract<Id>;
-  "job.abandonTransfer": Contract<Id & { confirmed: true }, { resourceId: string; copyId: string }>;
+  "job.abandonTransfer": Contract<
+    Id & { confirmed: true },
+    { resourceId: string; copyId: string }
+  >;
   "job.retry": Contract<Id>;
   "notes.export": Contract<CopyId>;
   "notes.open": Contract<CopyId>;
@@ -364,9 +373,13 @@ export interface IpcCommands {
     Partial<{
       model: string;
       aiModels: AiModelSelection;
+      aiProvider: import("./ai-providers").AiProvider;
+      aiProviderModels: import("./ai-providers").AiProviderModels;
       exportCodes: boolean;
       bitUrl: string;
       dailyAiBudgetMicros: number | null;
+      dailySiliconflowBudgetMicros: number | null;
+      siliconflowModelPrices: import("./ai-providers").SiliconflowModelPrices;
     }>
   >;
   "settings.vault": Contract<undefined>;
@@ -426,7 +439,10 @@ export interface IpcCommands {
   >;
   "studio.assetExport": Contract<{ name: string }>;
   "studio.create": Contract<z.input<typeof studioCreateInput>, Draft>;
-  "studio.models": Contract<undefined, MediaModel[]>;
+  "studio.models": Contract<
+    { provider?: import("./ai-providers").AiProvider } | undefined,
+    MediaModel[]
+  >;
   "studio.submit": Contract<z.input<typeof mediaSubmitInput>, StudioJob>;
   "studio.templateDelete": Contract<Id>;
   "studio.templateSave": Contract<

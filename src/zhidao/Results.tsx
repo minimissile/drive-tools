@@ -1,5 +1,10 @@
 import { useState } from "react";
 import { Copy, ExternalLink, Pencil, Trash2 } from "lucide-react";
+import {
+  formatShareAccessUrl,
+  formatShareCopyText,
+  normalizeShareCopyText,
+} from "../../shared/share-link-text";
 import type { OperationItem } from "../../shared/zhidao";
 import {
   collectionDriveLabels,
@@ -94,6 +99,12 @@ export function ResultTable({
           </thead>
           <tbody>
             {items.map((item) => {
+              const share = item.link
+                ? formatShareCopyText(item.link, item.code ?? "")
+                : "";
+              const answerText = item.answer
+                ? normalizeShareCopyText(item.answer.replace(/<[^>]*>/g, " "))
+                : "";
               const needsReview = reviewSelection && !selectable(item);
               const selectionFull =
                 !selected.includes(item.id) &&
@@ -177,12 +188,15 @@ export function ResultTable({
                   ) : null}
                   <td>
                     <p className="operation-result-preview">
-                      {item.answer
-                        ? item.answer.replace(/<[^>]*>/g, " ")
-                        : item.link || item.evidence || "等待结果"}
+                      {answerText || share || item.evidence || "等待结果"}
                     </p>
                     {item.sourceName ? <small>{item.sourceName}</small> : null}
-                    {item.code ? <small>提取码：{item.code}</small> : null}
+                    {answerText &&
+                    item.code &&
+                    share &&
+                    !answerText.includes(share) ? (
+                      <small>{share}</small>
+                    ) : null}
                     {item.taskId || item.answerId ? (
                       <small>
                         {item.taskId
@@ -232,7 +246,7 @@ export function ResultTable({
                         onClick={() =>
                           void action.run(
                             "system.copyText",
-                            { text: item.answer || item.link || item.name },
+                            { text: item.answer || share || item.name },
                             undefined,
                             "已复制",
                           )
@@ -261,7 +275,12 @@ export function ResultTable({
                                 })
                               : void action.run("zhidao.open", {
                                   url: resourceCollection
-                                    ? item.link || item.sourceUrl
+                                    ? (item.link &&
+                                        formatShareAccessUrl(
+                                          item.link,
+                                          item.code ?? "",
+                                        )) ||
+                                      item.sourceUrl
                                     : item.sourceUrl || item.link,
                                 })
                           }

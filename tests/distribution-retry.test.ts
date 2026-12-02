@@ -340,7 +340,7 @@ test("平台设置控制易搜的官网单批条数，混合回执只重试服�
 
     f.app.distribution.prepare("yiso");
     await waitForIdle(2000);
-    assert.equal(platform("yiso").skipped, 2);
+    assert.equal(platform("yiso").skipped, 0);
     assert.equal(platform("yiso").total, 4);
     for (const [index, title] of [
       "limitedFirst",

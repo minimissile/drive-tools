@@ -75,11 +75,12 @@ test("内置浏览器用已登录的新版当前用户结果直接核验，不�
   assert.deepEqual(paths, ["/f/user/json_userinfo"]);
 });
 
-test("指纹核验在首页无PageData时识别新版JSON，保留原代理上下文并关闭临时页面", async () => {
+test("指纹核验在原代理上下文读取身份 JSON，接口不作为页面打开", async () => {
   let url = "about:blank",
     closed = false,
     pages = 0;
   const paths: string[] = [];
+  const reads: string[] = [];
   const page = {
     on: () => {},
     route: async () => {},
@@ -97,8 +98,15 @@ test("指纹核验在首页无PageData时识别新版JSON，保留原代理上�
           origin: "https://tieba.baidu.com",
           pathname: new URL(url).pathname,
         },
-        document: {
-          body: { innerText: JSON.stringify({ no: 0, data: modern }) },
+        URL,
+        AbortSignal,
+        fetch: async (path: string) => {
+          reads.push(path);
+          return {
+            url: `https://tieba.baidu.com${path}`,
+            ok: true,
+            text: async () => JSON.stringify({ no: 0, data: modern }),
+          };
         },
       }),
     close: async () => {
@@ -117,7 +125,8 @@ test("指纹核验在首页无PageData时识别新版JSON，保留原代理上�
   assert.equal(result.nickname, "接口昵称甲");
   assert.equal(result.expired, false);
   assert.equal(result.error, null);
-  assert.deepEqual(paths, ["/", "/f/user/json_userinfo"]);
+  assert.deepEqual(paths, ["/"]);
+  assert.deepEqual(reads, ["/f/user/json_userinfo"]);
   assert.equal(pages, 1);
   assert.equal(closed, true);
 });

@@ -148,6 +148,7 @@ test("本人拆分链接用于创作：跨副本与未知归属被拒绝，保�
     assert.equal(saved.splitItemId, item);
     assert.equal(saved.version, 2);
     const other = await f.add(false, {
+      title: "用于核对跨副本绑定的另一份资料",
       sourceText: "https://pan.quark.cn/s/another",
     });
     await assert.rejects(
@@ -196,7 +197,7 @@ test("发布准备使用配套子链接和子提取码，过期版本、文件�
     };
     const pack = await f.app.contentPackage(edited.id, binding.id, true);
     assert.match(pack.text, /child123/);
-    assert.match(pack.text, /提取码：abcd/);
+    assert.match(pack.text, /child123\?pwd=abcd/);
     assert.doesNotMatch(pack.text, /own123|source123/);
     assert.deepEqual(checked, ["child-share"]);
     f.app.db.run("UPDATE split_items SET share_version=2 WHERE id=?", item);

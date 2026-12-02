@@ -61,7 +61,7 @@ export function catalogWechatText(snapshot: CatalogSnapshot) {
             "CATALOG_WECHAT_LINK_LIMIT",
             "公众号每篇最多关联100个网盘链接，请拆分清单后导出；本次未创建草稿。",
           );
-        return `[${markdownText(link.provider)} · 查看资源](${url})${share.code ? ` 提取码：${share.code}` : ""}`;
+        return `[${markdownText(link.provider)} · 查看资源](${url})${share.code && url === share.url ? ` 提取码：${share.code}` : ""}`;
       }),
     ]
       .filter(Boolean)

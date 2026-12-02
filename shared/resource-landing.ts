@@ -107,6 +107,7 @@ export const landingReviewSchema = z.object({
 });
 export type LandingReview = z.infer<typeof landingReviewSchema>;
 export const landingSourceSchema = z.object({
+  basis: z.literal("resource_record").optional(),
   resourceTitle: text(1, 200),
   category: text(1, 80),
   tags: z.array(text(1, 60)).max(20),
@@ -198,6 +199,10 @@ export function landingQuality(
         .filter((id) => ids.has(id)),
     ),
   );
+  const fromRecord = source.basis === "resource_record";
+  const contentIds = fromRecord
+    ? new Set(["summary", "editor", ...source.files.map((file) => file.evidenceId)])
+    : documentIds;
   const checks = [
     {
       label: "标题、摘要与各段内容完整",
@@ -209,11 +214,14 @@ export function landingQuality(
     },
     { label: "有可核对的文件信息", ok: source.files.length > 0 },
     {
-      label: "已读取实际正文，具有可追溯的内容依据",
-      ok:
-        !!source.documents?.length &&
-        documentIds.size > 0 &&
-        source.documents.every((d) => d.pages.length > 0),
+      label: fromRecord
+        ? "简介依据已核验的文件清单与资源资料"
+        : "已读取实际正文，具有可追溯的内容依据",
+      ok: fromRecord
+        ? !source.documents?.length && source.files.length > 0 && ids.has("access")
+        : !!source.documents?.length &&
+          documentIds.size > 0 &&
+          source.documents.every((d) => d.pages.length > 0),
     },
     {
       label: "介绍以资源内容为主，避免通用建议凑篇幅",
@@ -221,7 +229,7 @@ export function landingQuality(
         draft.sections.some(
           (s) =>
             s.kind === "facts" &&
-            s.evidenceIds.some((id) => documentIds.has(id)),
+            s.evidenceIds.some((id) => contentIds.has(id) && ids.has(id)),
         ) &&
         draft.sections
           .filter((s) => s.kind === "facts")

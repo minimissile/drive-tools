@@ -428,11 +428,13 @@ test("v20采集数据迁移保留原知乎素材关联、旧配图及已有文�
       }),
     );
     db.db.exec(
-      // Reconstruct v20 instead of leaving tables introduced by v23–v30.
-      "DROP TABLE runtime_logs; DROP TABLE resource_landing_generations; DROP TABLE resource_landing_pages; " +
+      // Reconstruct v20 instead of leaving tables and columns introduced later.
+      "DROP TABLE share_statistics_summary_snapshots; " +
+        "ALTER TABLE share_statistics_syncs DROP COLUMN disabled_uid; " +
+        "DROP TABLE runtime_logs; DROP TABLE resource_landing_generations; DROP TABLE resource_landing_pages; " +
         "DROP TABLE zhidao_answer_logs; DROP TABLE resource_links; " +
-        "DROP TABLE distribution_runs; DROP TABLE distribution_attempts; DROP TABLE distribution_batch_items; " +
-        "DROP TABLE distribution_batches; DROP TABLE distribution_events; DROP TABLE distribution_task_sources; DROP TABLE distribution_tasks; " +
+        "DROP TABLE distribution_runs; DROP TABLE distribution_attempts; " +
+        "DROP TABLE distribution_batches; DROP TABLE distribution_task_sources; DROP TABLE distribution_tasks; " +
         removeV22 +
         "DROP TABLE content_source_exports; PRAGMA user_version=20;",
     );

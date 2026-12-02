@@ -19,15 +19,16 @@ async function setup() {
     stopWhileNetError: true,
   };
   f.app.environments.setExternalConfigurationReader(async () => config);
-  f.app.environments.setExternalNetworkChecker(async () => "203.0.113.10");
   const calls: { url: string; init: RequestInit }[] = [];
   const state = {
     uid: "quark-fixture-22",
+    exitIp: "203.0.113.10",
     authenticated: true,
     failStorage: false,
     headless: true,
     connections: 0,
   };
+  f.app.environments.setExternalNetworkChecker(async () => state.exitIp);
   const files = [
     {
       fid: "file-1",
@@ -119,7 +120,7 @@ async function setup() {
       url: () => "https://myip.ipip.net/",
       goto: async () => ({
         ok: () => true,
-        text: async () => "当前 IP：203.0.113.10 来自于：中国",
+        text: async () => `当前 IP：${state.exitIp} 来自于：中国`,
       }),
       close: async () => {},
     }),
@@ -166,6 +167,7 @@ async function setup() {
   };
   return {
     ...f,
+    addResource: f.add,
     sessions,
     preview,
     add,
@@ -265,6 +267,60 @@ test("夸克目录、增删改、分享统计与正文读取均使用绑定浏�
       code: "ACCOUNT_UID_MISMATCH",
     });
     assert.equal(f.calls.at(-1)?.url.includes("account/info"), true);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("同一网盘 UID 更新比特出口时保留已核验分享和草稿审核", async () => {
+  const f = await setup();
+  try {
+    const account = await f.add();
+    const { resourceId, copyId } = await f.addResource(false, { accountId: account.id });
+    const db = f.app.db;
+    const verifiedAt = "2026-11-24T14:00:00.000Z";
+    db.run(
+      "UPDATE copies SET status='ready',share_id='share1',share_url=?,share_owner_uid=?,share_verified_at=?,share_version=3 WHERE id=?",
+      "https://pan.quark.cn/s/ownshare",
+      account.uid,
+      verifiedAt,
+      copyId,
+    );
+    db.run(
+      "INSERT INTO drafts(id,resource_id,copy_id,platform,title,body,tags,resource_revision,share_version,model,reviewed,created_at,updated_at) VALUES('reviewed-draft',?,?,'weibo','资料','正文','[]',1,3,'fixture',1,?,?)",
+      resourceId,
+      copyId,
+      verifiedAt,
+      verifiedAt,
+    );
+    const copy = f.app.repo.getCopy(copyId);
+    const ref = { kind: "drive" as const, id: account.id };
+    await f.provider.list(account, "0");
+    const stamp = f.app.environments.stamp(ref);
+    f.state.exitIp = "203.0.113.20";
+    await assert.rejects(f.provider.list(account, "0"), {
+      code: "DRIVE_ENVIRONMENT_CHANGED",
+    });
+    const readCurrent = () => f.sessions.preview({
+      accountId: account.id,
+      profileId: "profile",
+      connectorKey: "http://127.0.0.1:54345",
+      requireProxy: true,
+    });
+    const preview = await readCurrent();
+    f.state.uid = "different-user";
+    await assert.rejects(f.sessions.bind(preview.token), {
+      code: "ACCOUNT_UID_MISMATCH",
+    });
+    f.state.uid = account.uid!;
+    await f.sessions.bind(preview.token);
+    assert.equal(f.app.repo.getAccount(account.id).browser?.exitIp, f.state.exitIp);
+    assert.throws(() => f.app.environments.assertStamp(ref, stamp), {
+      code: "ENVIRONMENT_CHANGED",
+    });
+    await f.provider.list(account, "0");
+    assert.deepEqual(f.app.repo.getCopy(copyId), copy);
+    assert.equal(f.app.repo.draft("reviewed-draft").reviewed, true);
   } finally {
     await f.cleanup();
   }

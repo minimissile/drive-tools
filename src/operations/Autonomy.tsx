@@ -342,7 +342,11 @@ export function OperationsAutonomy({
           plan={plan}
           expectedRevision={grantRevision}
           model={brain.data?.model || s.aiDefaults.model}
-          globalBudget={s.aiDefaults.dailyBudgetMicros}
+          globalBudget={
+            s.aiDefaults.openrouterDailyBudgetMicros === undefined
+              ? s.aiDefaults.dailyBudgetMicros
+              : s.aiDefaults.openrouterDailyBudgetMicros
+          }
           busy={busy}
           run={run}
           close={() => setGrantRevision(null)}

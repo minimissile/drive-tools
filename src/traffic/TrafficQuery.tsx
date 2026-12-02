@@ -1,3 +1,4 @@
+import { aiPurposeConfigured } from "../../shared/ai-providers";
 import { AiIcon } from "../ui/AiIcon";
 import { Select } from "../ui/Select";
 import type { TrafficModel } from "./useTrafficDiscovery";
@@ -111,7 +112,7 @@ export function TrafficQuery({ model }: { model: TrafficModel }) {
           tab === "words" ? (
             <Button
               disabled={
-                !resource || busy > 0 || !data!.settings.openrouterConfigured
+                !resource || busy > 0 || !aiPurposeConfigured(data!.settings, "analysis")
               }
               onClick={() => void extract()}
             >

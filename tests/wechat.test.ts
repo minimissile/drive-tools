@@ -1301,7 +1301,7 @@ test("手动替换更新正文中的重复链接和提取码，并允许送入�
     assert.equal(current.article.links[0].copyId, null);
     assert.equal(current.article.links[0].code, "new8");
     assert.equal(current.article.body.split(`${url}?pwd=new8`).length - 1, 2);
-    assert.ok(current.article.body.includes("提取码：new8"));
+    assert.ok(!current.article.body.includes("提取码：new8"));
     assert.ok(!current.article.body.includes(sourceShare));
     assert.equal(current.article.source.body, original.article.source.body);
     const saved = await f.save(current, { title: "已更新标题" });
@@ -2965,7 +2965,7 @@ test("公众号资源：入库不自动转存，完成选文件转存后替换�
     const prepared = await f.invoke("resource.get", { id: saved.resourceId });
     const preparedCopy = f.app.repo.getCopy(saved.copyId);
     assert.equal(prepared.title, resourceTitle);
-    assert.equal(prepared.category, resourceCategory);
+    assert.equal(prepared.category, "学习与考试");
     assert.equal(prepared.summary, saveInput.summary);
     assert.equal(preparedCopy.status, "draft");
     assert.notEqual(preparedCopy.directory, draftCopy.directory);
@@ -2978,7 +2978,7 @@ test("公众号资源：入库不自动转存，完成选文件转存后替换�
     assert.equal(f.drive.transfers, 1);
     assert.equal(f.drive.shares, 1);
     assert.ok(current.article.body.includes(`${f.drive.ownUrl}?pwd=test`));
-    assert.ok(current.article.body.includes("提取码：test"));
+    assert.ok(!current.article.body.includes("提取码：test"));
     assert.ok(!current.article.body.includes(sourceShare));
     assert.equal(current.article.links[0].ownUrl, f.drive.ownUrl);
     assert.equal(
@@ -3875,7 +3875,8 @@ test("公众号多链接：已就绪的可先替换，之后替换剩余链接�
       final.article.body.split(`${f.drive.ownUrl}?pwd=test`).length - 1,
       2,
     );
-    assert.match(final.article.body, /提取码：test/);
+    assert.match(final.article.body, /\?pwd=test/);
+    assert.doesNotMatch(final.article.body, /提取码：test/);
     assert.ok(!final.article.body.includes(second));
     const unchanged = await f.invoke("wechat.syncLinks", {
       id: first.article.id,

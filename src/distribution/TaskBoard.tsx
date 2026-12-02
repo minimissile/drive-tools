@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import {
+  distributionIssueStatuses,
   distributionPlatform,
   distributionStatusLabels,
   type DistributionPlatformId,
   type DistributionStatus,
-  type DistributionTask,
+  type DistributionRecord,
 } from "../../shared/distribution";
 import { ipc } from "../api/client";
 import { useIpcQuery } from "../api/useIpcQuery";
@@ -51,25 +52,12 @@ export function TaskBoard({
   onStatus(value: DistributionStatus | "all"): void;
   onPage(value: number): void;
 }) {
-  const [resolving, setResolving] = useState<DistributionTask | null>(null);
+  const [resolving, setResolving] = useState<DistributionRecord | null>(null);
   const { tasks } = model;
   const platform = distributionPlatform(platformId);
   const data = tasks.data?.platformId === platformId ? tasks.data : null;
   return (
-    <Panel
-      title="分发记录"
-      extra={
-        <Button
-          quiet
-          size="compact"
-          disabled={model.busy || (tasks.loading && !data)}
-          onClick={model.refresh}
-        >
-          <RefreshCw size={14} />
-          刷新
-        </Button>
-      }
-    >
+    <Panel aria-label="分发记录">
       <div className="distribution-filter">
         <SearchField
           value={query}
@@ -102,6 +90,14 @@ export function TaskBoard({
             onStatus(value as DistributionStatus | "all")
           }
         />
+        <Button
+          quiet
+          disabled={model.busy || (tasks.loading && !data)}
+          onClick={model.refresh}
+        >
+          <RefreshCw size={14} />
+          刷新
+        </Button>
       </div>
       <QueryError
         error={tasks.error}
@@ -124,6 +120,8 @@ export function TaskBoard({
                   <TaskRow
                     key={task.id}
                     task={task}
+                    manualSubmission={platform.manualSubmission}
+                    manualReady={manualReady}
                     onResolve={() => {
                       if (manualReady) {
                         void model.run(
@@ -196,24 +194,21 @@ export function TaskBoard({
 }
 function TaskRow({
   task,
+  manualSubmission,
+  manualReady,
   onResolve,
   onCopy,
   onFill,
   busy,
 }: {
-  task: DistributionTask;
+  task: DistributionRecord;
+  manualSubmission?: boolean;
+  manualReady: boolean;
   onResolve(): void;
   onCopy?(): void;
   onFill?(): void;
   busy: boolean;
 }) {
-  const [expanded, setExpanded] = useState(false),
-    [page, setPage] = useState(1);
-  const history = useIpcQuery(
-    "distribution.history",
-    { taskId: task.id, page },
-    { enabled: expanded, keepPrevious: true, revision: task.updatedAt },
-  );
   const tone =
     task.status === "published"
       ? "good"
@@ -228,84 +223,34 @@ function TaskRow({
             ].includes(task.status)
           ? "warning"
           : "normal";
-  const platform = distributionPlatform(task.platformId);
-  const manualSubmission = platform.manualSubmission;
-  const manualReady = platform.submission === "manual" && task.status === "ready";
+  const canResolve = manualReady || [
+    "submitted",
+    "processing",
+    "reviewing",
+    "published",
+    "uncertain",
+    "failed",
+    "rejected",
+    "skipped",
+  ].includes(task.status);
   return (
     <article className="distribution-record">
-      <div className="distribution-record-top">
-        <div>
+      <div className="distribution-record-info">
+        <div className="distribution-record-title">
           <h3>{task.title}</h3>
-          <p>
-            {providerSpecs[task.provider as Provider]?.name ?? task.provider} ·{" "}
-            {formatTime(task.updatedAt)}
-          </p>
+          <span>{providerSpecs[task.provider as Provider]?.name ?? task.provider}</span>
         </div>
-        <Status kind={tone}>{statusLabel(task.status, manualSubmission)}</Status>
+        {task.message && distributionIssueStatuses.includes(task.status) ? (
+          <p className="distribution-record-message">{task.message}</p>
+        ) : null}
       </div>
-      {["failed", "rejected", "blocked"].includes(task.status) ? (
-        <p className="distribution-record-message">{task.message}</p>
-      ) : null}
-      <div className="row spread">
-        <details
-          className="distribution-history"
-          onToggle={(event) => setExpanded(event.currentTarget.open)}
-        >
-          <summary>查看详情</summary>
-          {expanded ? (
-            <>
-              <p className="distribution-share-url">{task.shareUrl}</p>
-              <p>{task.message}</p>
-              <QueryError
-                error={history.error}
-                loading={history.loading}
-                onRetry={history.reload}
-              />
-              {history.loading && !history.data ? (
-                <LoadingState compact label="正在读取历史…" />
-              ) : history.data ? (
-                <>
-                  <ol>
-                    {history.data.items.map((event) => (
-                      <li key={event.id}>
-                        <strong>
-                          {statusLabel(event.status, manualSubmission)}
-                        </strong>
-                        <time>{formatTime(event.at)}</time>
-                        <p>{event.note}</p>
-                        {event.receipt ? (
-                          <details>
-                            <summary>平台回执</summary>
-                            <p>{event.receipt}</p>
-                          </details>
-                        ) : null}
-                        {event.url ? <p>{event.url}</p> : null}
-                      </li>
-                    ))}
-                  </ol>
-                  <Pagination
-                    label="分发记录历史分页"
-                    page={history.data.page}
-                    pageSize={history.data.pageSize}
-                    total={history.data.total}
-                    onPageChange={setPage}
-                  />
-                </>
-              ) : null}
-            </>
-          ) : null}
-        </details>
-        {manualReady || [
-          "submitted",
-          "processing",
-          "reviewing",
-          "published",
-          "uncertain",
-          "failed",
-          "rejected",
-          "skipped",
-        ].includes(task.status) ? (
-          <div className="row">
+      <div className="distribution-record-actions">
+        {task.status !== "ready" ? (
+          <time dateTime={task.updatedAt}>{formatTime(task.updatedAt)}</time>
+        ) : null}
+        <Status kind={tone}>{statusLabel(task.status, manualSubmission)}</Status>
+        {canResolve ? (
+          <div className="row distribution-record-buttons">
             {onFill ? (
               <Button quiet size="compact" onClick={onFill} disabled={busy}>
                 填入官网
@@ -316,7 +261,7 @@ function TaskRow({
                 {manualReady ? "复制分享链接" : "复制投稿资料"}
               </Button>
             ) : null}
-            <Button quiet size="compact" onClick={onResolve} disabled={manualReady && busy}>
+            <Button quiet size="compact" onClick={onResolve} disabled={busy}>
               {manualReady ? "登记已提交" : "核对结果"}
             </Button>
           </div>
@@ -338,7 +283,7 @@ export function BatchHistory({
     { keepPrevious: true, refreshInterval: 2000 },
   );
   return (
-    <Panel title="提交历史">
+    <Panel aria-label="提交历史">
       <QueryError
         error={query.error}
         loading={query.loading}
@@ -353,7 +298,10 @@ export function BatchHistory({
               {query.data.items.map((batch) => (
                 <article key={batch.id}>
                   <div className="row spread">
-                    <strong>{batch.count} 条链接</strong>
+                    <div className="distribution-record-title">
+                      <strong>{batch.count} 条链接</strong>
+                      <time dateTime={batch.createdAt}>{formatTime(batch.createdAt)}</time>
+                    </div>
                     <Status
                       kind={
                         batch.status === "uncertain"
@@ -375,20 +323,18 @@ export function BatchHistory({
                                 : batch.status)}
                     </Status>
                   </div>
-                  <small>{formatTime(batch.createdAt)}</small>
-                  <p>{batch.message}</p>
+                  {batch.message && ["failed", "uncertain", "partial", "ready"].includes(batch.status) ? (
+                    <p className="distribution-record-message">{batch.message}</p>
+                  ) : null}
                   {batch.receipt ? (
-                    <details className="distribution-history">
-                      <summary>查看平台回执</summary>
-                      <p>{batch.receipt}</p>
-                    </details>
+                    <p className="distribution-record-message">回执 {batch.receipt}</p>
                   ) : null}
                 </article>
               ))}
             </div>
           ) : (
             <Empty title="还没有提交批次">
-              开始分发后，会按批保存提交记录和回执。
+              开始分发后，可在这里查看每批的提交结果。
             </Empty>
           )}
           <Pagination

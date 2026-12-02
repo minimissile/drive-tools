@@ -18,6 +18,9 @@ export const aiModelSelection = z.object({
 });
 export type AiModelSelection = z.infer<typeof aiModelSelection>;
 export interface AiModel {
+  serviceProvider?: import("./ai-providers").AiProvider;
+  currency?: import("./ai-providers").AiCurrency;
+  responseFormat?: "json_schema" | "json_object" | "prompt_json";
   id: string;
   name: string;
   promptPrice: number | null;
@@ -105,11 +108,15 @@ export const qualityModels: Record<AiPurpose, string[]> = {
 export function resolveAiModels(raw: unknown, legacy = ""): AiModelSelection {
   const parsed = aiModelSelection.safeParse(raw ?? {});
   const result = parsed.success ? parsed.data : aiModelSelection.parse({});
+  const existing =
+    raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   return {
     ...result,
-    copy: result.copy || legacy,
-    analysis: result.analysis || legacy,
-    vision: result.vision || legacy,
+    // An explicitly cleared purpose stays unconfigured; legacy defaults apply
+    // only when the old record never stored that purpose.
+    copy: Object.hasOwn(existing, "copy") ? result.copy : legacy,
+    analysis: Object.hasOwn(existing, "analysis") ? result.analysis : legacy,
+    vision: Object.hasOwn(existing, "vision") ? result.vision : legacy,
   };
 }
 export function purposeForCall(

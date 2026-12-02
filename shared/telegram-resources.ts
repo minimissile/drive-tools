@@ -24,7 +24,12 @@ export function telegramPostUrl(channel: string, messageId: number) {
 }
 
 export interface TelegramActivity {
-  fees: { todayMicros: number; totalMicros: number; pending: number };
+  fees: {
+    todayMicros: number;
+    totalMicros: number;
+    pending: number;
+    siliconflow?: { todayEstimatedMicros: number; totalEstimatedMicros: number; unknown: number };
+  };
   logs: { at: string; message: string; level: "info" | "warning" }[];
   queue?: { pending: number; active: number; needsBatch: number };
 }

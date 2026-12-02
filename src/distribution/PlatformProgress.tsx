@@ -117,60 +117,62 @@ export function PlatformProgress({
           </Button>
         </div>}
       </div>
-      <p className="muted">
-        分发资源库中已保存的本人分享，已提交的链接自动跳过。
-      </p>
-      <div className="distribution-progress-caption">
-        <strong>
-          已提交 {item.delivered.toLocaleString()} /{" "}
-          {item.total.toLocaleString()} 条
-        </strong>
-        <span>{percent}%</span>
+      <div className="distribution-overview">
+        <div className="distribution-progress-summary">
+          <div className="distribution-progress-caption">
+            <strong>
+              已提交 {item.delivered.toLocaleString()} /{" "}
+              {item.total.toLocaleString()} 条
+            </strong>
+            <span>{percent}%</span>
+          </div>
+          <progress
+            className="distribution-progress"
+            max={Math.max(1, item.total)}
+            value={item.delivered}
+            aria-label={`${item.platform.name}分发提交进度`}
+          />
+        </div>
+        <dl className="distribution-counts">
+          <div>
+            <dt>待分发</dt>
+            <dd>{item.pending.toLocaleString()}</dd>
+          </div>
+          <div>
+            <dt>等待收录</dt>
+            <dd>{(item.submitted + item.processing + item.reviewing).toLocaleString()}</dd>
+          </div>
+          <div>
+            <dt>已收录</dt>
+            <dd>{item.published.toLocaleString()}</dd>
+          </div>
+          <div>
+            <dt>需处理</dt>
+            <dd>{(item.failed + item.blocked + item.uncertain).toLocaleString()}</dd>
+          </div>
+        </dl>
       </div>
-      <progress
-        className="distribution-progress"
-        max={Math.max(1, item.total)}
-        value={item.delivered}
-        aria-label={`${item.platform.name}分发提交进度`}
-      />
-      <dl className="distribution-counts">
-        <div>
-          <dt>待分发</dt>
-          <dd>{item.pending}</dd>
-        </div>
-        <div>
-          <dt>等待收录</dt>
-          <dd>{item.submitted + item.processing + item.reviewing}</dd>
-        </div>
-        <div>
-          <dt>已收录</dt>
-          <dd>{item.published}</dd>
-        </div>
-        <div>
-          <dt>需处理</dt>
-          <dd>{item.failed + item.blocked + item.uncertain}</dd>
-        </div>
-      </dl>
       {needsAttention || waiting ? (
         <Notice danger={badge?.kind === "danger"} warning>
           <span role="status">{message}</span>
           {item.uncertain > 0 ? (
-            <Button size="compact" onClick={onReview}>
+            <Button quiet size="compact" onClick={onReview}>
               查看待核对记录
             </Button>
           ) : null}
         </Notice>
-      ) : (
+      ) : message ? (
         <div className="distribution-run-message" role="status">
           {message}
         </div>
-      )}
+      ) : null}
       {running || !unavailable ? <div className="row distribution-actions">
         {running ? (
           <>
             {waiting && !unavailable ? (
               <Button
                 primary
+                size="compact"
                 disabled={model.busy}
                 onClick={() => void model.open()}
               >
@@ -178,6 +180,7 @@ export function PlatformProgress({
               </Button>
             ) : null}
             <Button
+              size="compact"
               disabled={model.busy || item.run.state === "pausing"}
               onClick={() =>
                 void model.run(() =>
@@ -192,6 +195,7 @@ export function PlatformProgress({
         ) : (
           <>
             <Button
+              size="compact"
               primary={needsPreparation && !unverified}
               disabled={model.busy}
               onClick={() =>
@@ -210,6 +214,7 @@ export function PlatformProgress({
             {manual ? (
               <>
                 <Button
+                  size="compact"
                   primary={!needsPreparation}
                   disabled={model.busy || item.pending === 0}
                   onClick={() => void model.run(
@@ -221,6 +226,7 @@ export function PlatformProgress({
                   准备本批
                 </Button>
                 <Button
+                  size="compact"
                   disabled={model.busy}
                   onClick={() => void model.run(
                     () => ipc("distribution.syncManualResults", { platformId: item.platform.id }),
@@ -238,6 +244,7 @@ export function PlatformProgress({
                 </Button>
               </>
             ) : <Button
+              size="compact"
               primary={!needsPreparation}
               disabled={model.busy || !canStart}
               onClick={() =>
@@ -261,6 +268,7 @@ export function PlatformProgress({
             </Button>}
             {!manual && !assisted && !unverified && item.pending > 0 ? (
               <Button
+                size="compact"
                 disabled={model.busy}
                 onClick={() =>
                   void model.run(() =>
@@ -274,6 +282,7 @@ export function PlatformProgress({
             {item.failed > 0 ? (
               <Button
                 quiet
+                size="compact"
                 disabled={model.busy}
                 onClick={() =>
                   void model.run(

@@ -30,6 +30,7 @@ export function PublishingSubmit({
   onPreview,
   onChanged,
   onShowRun,
+  onStartAnother,
 }: {
   records: PublishingRecord[];
   ready: boolean;
@@ -37,6 +38,7 @@ export function PublishingSubmit({
   onPreview(destination?: PublishingDestination): void;
   onChanged(): void;
   onShowRun(run: OperationRun): void;
+  onStartAnother(): void;
 }) {
   const { data } = useAppData(),
     { navigate } = useAppNavigation();
@@ -460,6 +462,25 @@ export function PublishingSubmit({
               </p>
               <PublishAudit run={currentRun} onChanged={run.reload} />
               <div className="publishing-review-actions">
+                {currentRun.status === "completed" &&
+                currentRun.done === currentRun.total &&
+                !mixedRuns &&
+                deferredCount === 0 ? (
+                  <Button
+                    primary
+                    onClick={() => {
+                      draft.update({
+                        taskName: "",
+                        taskNameEdited: false,
+                        batchKey: "",
+                        linkType: "drive",
+                      });
+                      onStartAnother();
+                    }}
+                  >
+                    再发一条
+                  </Button>
+                ) : null}
                 <Button onClick={() => onShowRun(currentRun)}>
                   查看发布记录与处理异常
                 </Button>

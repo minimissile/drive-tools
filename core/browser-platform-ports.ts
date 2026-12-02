@@ -27,6 +27,7 @@ import { zhihuInteractionBrowser } from "./zhihu-participation/interaction-brows
 import { isDocumentProvider } from "../shared/document-platforms";
 import { createZhidaoBrowserSession } from "./zhidao/browser-session";
 import { verifyBitTieba } from "./tieba/browser-session";
+import { openTiebaEditorPage } from "./tieba/browser-tabs";
 import { verifyBitBilibili } from "./bilibili/account-browser";
 import { jianshuBrowser, verifyBitJianshu } from "./jianshu/browser";
 import type { ContentImage } from "../shared/content-sources";
@@ -304,13 +305,20 @@ export function createBrowserPlatformPorts(
         await profile(
           webRef(a),
           async (context) => {
+            if (a.provider === "tieba") {
+              const page = await openTiebaEditorPage(
+                context,
+                `panxu:tieba:${a.id}`,
+                "https://tieba.baidu.com/",
+              );
+              await page.bringToFront();
+              return;
+            }
             const page = await pageFor(
               context,
               `panxu:${a.provider}:${a.id}`,
               a.provider === "jianshu"
                 ? "https://www.jianshu.com/sign_in"
-                : a.provider === "tieba"
-                  ? "https://tieba.baidu.com/"
                   : a.provider === "wechat"
                     ? "https://mp.weixin.qq.com/"
                     : a.provider === "zhihu"

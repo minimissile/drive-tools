@@ -6,19 +6,23 @@
   grid-template-columns: 208px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   gap: var(--space-4);
+  padding: 2px var(--space-1) 2px 2px;
 }
 .distribution-platforms {
   display: flex;
   flex-direction: column;
   min-height: 0;
   min-width: 0;
-  padding-right: var(--space-4);
-  border-right: 1px solid var(--line);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
 }
-.distribution-platforms h2 {
+.distribution-rail-heading {
   flex: none;
   font-size: 14px;
-  margin: 0 0 var(--space-3) var(--space-3);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--line);
 }
 .distribution-platforms nav {
   flex: 1;
@@ -27,43 +31,61 @@
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: 2px;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  scroll-padding-block: var(--space-1);
 }
 .distribution-platforms nav button {
   flex: none;
   text-align: left;
   border: 1px solid transparent;
   background: transparent;
-  padding: var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--control-radius);
   color: var(--text);
   display: grid;
-  gap: var(--space-2);
+  grid-template-rows: auto auto;
+  gap: var(--space-1);
   width: 100%;
+  line-height: 1.5;
+  cursor: pointer;
 }
 .distribution-platforms nav button:hover {
-  background: var(--surface);
+  background: var(--bg);
 }
 .distribution-platforms nav button[aria-current="page"] {
-  border-color: var(--line);
-  background: var(--surface);
+  background: var(--blue-bg);
+  border-color: var(--cover-bg);
 }
-.distribution-platform-name {
+.distribution-platforms nav button[aria-current="page"] .distribution-platform-name {
+  color: var(--blue);
+}
+.distribution-platform-heading {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: var(--space-2);
-  font-weight: 600;
 }
-.distribution-platform-name > span:first-child {
+.distribution-platform-name {
   min-width: 0;
   overflow-wrap: anywhere;
+  font-weight: 600;
+  font-size: 13px;
 }
-.distribution-platform-name .status {
+.distribution-platform-heading .status {
   flex: none;
   font-size: 11px;
   font-weight: 400;
+}
+.distribution-platform-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(12ch, max-content);
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 12px;
+}
+.distribution-platform-progress .distribution-platform-counts {
+  text-align: right;
 }
 .distribution-platform-counts,
 .distribution-library-summary {
@@ -75,25 +97,31 @@
 }
 .distribution-library-summary {
   display: grid;
-  gap: var(--space-1);
+  gap: 2px;
   flex: none;
-  margin-top: var(--space-3);
-  padding: var(--space-3);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
   border-top: 1px solid var(--line);
 }
-.distribution-library-summary:empty {
-  display: none;
+.distribution-library-summary > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+.distribution-library-summary dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
 }
 .distribution-main {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
   min-width: 0;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 2px var(--space-1)
-    calc(var(--space-4) + var(--floating-control-clearance, 0px)) 2px;
+  padding: 0 2px
+    calc(var(--space-3) + var(--floating-control-clearance, 0px));
 }
 .distribution-main > * {
   flex: none;
@@ -101,10 +129,11 @@
 .distribution-progress-panel,
 .distribution-main .panel {
   padding: var(--space-4);
+  margin-bottom: 0;
 }
 .distribution-progress-panel {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-2);
 }
 .distribution-progress-heading {
   display: flex;
@@ -117,15 +146,27 @@
   gap: var(--space-2);
   flex-wrap: wrap;
 }
-.distribution-progress-heading h1,
-.distribution-rules h2 {
+.distribution-progress-heading h1 {
   margin: 0;
-  font-size: 16px;
+  font-size: 18px;
 }
-.distribution-progress-panel > p,
 .distribution-rules > p {
   margin: 0;
   font-size: 12px;
+}
+.distribution-overview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-5);
+  padding-block: var(--space-2);
+  border-block: 1px solid var(--line);
+}
+.distribution-progress-summary {
+  display: grid;
+  flex: 1 1 200px;
+  min-width: 0;
+  gap: var(--space-1);
 }
 .distribution-progress-caption {
   display: flex;
@@ -146,7 +187,7 @@
 .distribution-platforms progress {
   appearance: none;
   width: 100%;
-  height: 6px;
+  height: 5px;
   border: 0;
   border-radius: var(--control-radius);
   overflow: hidden;
@@ -161,11 +202,12 @@
   background: var(--blue);
 }
 .distribution-platforms progress {
-  height: 4px;
+  height: 3px;
 }
 .distribution-counts {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  flex: 1.35 1 270px;
   gap: var(--space-3);
   margin: 0;
 }
@@ -174,7 +216,7 @@
   font-size: 12px;
 }
 .distribution-counts dd {
-  margin: var(--space-1) 0 0;
+  margin: 0;
   font-size: 14px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -186,23 +228,43 @@
 }
 .distribution-progress-panel .notice {
   margin: 0;
+  padding: var(--space-1) var(--space-2);
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
+.distribution-progress-panel .notice .button {
+  margin-left: 0;
+}
 .distribution-actions {
   flex-wrap: wrap;
   gap: var(--space-2);
 }
 .distribution-detail-tabs > .tabs {
-  padding-bottom: 0;
-  margin-bottom: var(--space-3);
+  gap: var(--space-1);
+  padding: 2px 2px var(--space-2);
+}
+.distribution-detail-tabs > .tabs button {
+  min-height: var(--control-compact-height);
+  padding: 0 var(--space-3);
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+.distribution-detail-tabs > .tabs button:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+.distribution-detail-tabs > .tabs button[aria-selected="true"] {
+  background: var(--blue-bg);
+  color: var(--blue);
+  font-weight: 600;
 }
 .distribution-rules {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-2);
 }
 .distribution-rules ul {
   padding-left: var(--space-5);
@@ -210,7 +272,7 @@
   font-size: 13px;
 }
 .distribution-rules li + li {
-  margin-top: var(--space-2);
+  margin-top: var(--space-1);
 }
 .distribution-session {
   border-top: 1px solid var(--line);
@@ -237,7 +299,17 @@
 }
 .distribution-run-settings {
   display: grid;
-  gap: var(--space-4);
+  gap: var(--space-3);
+}
+.distribution-setting-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  align-items: start;
+  gap: var(--space-3) var(--space-5);
+}
+.distribution-batch-options {
+  display: grid;
+  gap: var(--space-3);
 }
 .distribution-setting-switch {
   display: flex;
@@ -269,94 +341,78 @@
   margin-top: var(--space-2);
 }
 .distribution-settings-actions {
+  flex-wrap: wrap;
   gap: var(--space-3);
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-3);
 }
 .distribution-filter {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 150px;
-  gap: var(--space-3);
-  margin-bottom: var(--space-3);
+  grid-template-columns: minmax(0, 1fr) minmax(110px, 150px) auto;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
 }
 .distribution-record,
 .distribution-batches article {
-  padding: var(--space-3) 0;
+  padding: var(--space-2) 0;
   border-bottom: 1px solid var(--line);
 }
 .distribution-record:last-child,
 .distribution-batches article:last-child {
   border-bottom: 0;
 }
-.distribution-record-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: start;
+.distribution-record {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   gap: var(--space-4);
+  min-height: 40px;
 }
-.distribution-record-top > div {
+.distribution-record-title,
+.distribution-record-actions,
+.distribution-record-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+.distribution-record-info {
   min-width: 0;
 }
-.distribution-record-top h3 {
+.distribution-record-title h3 {
   font-size: 13px;
   font-weight: 600;
   margin: 0;
   overflow-wrap: anywhere;
 }
-.distribution-record-top p {
+.distribution-record-title span,
+.distribution-record time,
+.distribution-batches time {
   font-size: 12px;
   color: var(--muted);
-  margin: var(--space-1) 0;
+  white-space: nowrap;
 }
-.distribution-record-top .status {
-  flex-shrink: 0;
+.distribution-record-actions,
+.distribution-record-buttons {
+  justify-content: flex-end;
 }
 .distribution-record-message {
   font-size: 12px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  margin: var(--space-2) 0;
-}
-.distribution-history {
-  font-size: 12px;
   color: var(--muted);
-  min-width: 0;
-  flex: 1;
-}
-.distribution-history summary {
-  cursor: pointer;
-  width: fit-content;
-}
-.distribution-history p,
-.distribution-share-url {
   overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  margin: var(--space-1) 0 0;
 }
-.distribution-history ol {
-  padding-left: var(--space-4);
-}
-.distribution-history li {
-  margin-top: var(--space-3);
-}
-.distribution-history li time {
-  margin-left: var(--space-3);
-}
-.distribution-history li p {
-  margin: var(--space-1) 0;
-}
-.distribution-resolve > p {
-  margin: 0;
+.distribution-resolve-context {
   overflow-wrap: anywhere;
+}
+.distribution-resolve-context p {
+  margin: var(--space-1) 0 0;
+  color: var(--muted);
+  user-select: text;
 }
 .distribution-resolve > .button {
   justify-self: start;
-}
-.distribution-batches small {
-  color: var(--muted);
-  font-size: 12px;
-}
-.distribution-batches p {
-  margin: var(--space-2) 0;
-  font-size: 12px;
-  overflow-wrap: anywhere;
 }
 @media (max-width: 1220px) {
   .distribution-workspace.workspace-frame {

@@ -1145,7 +1145,7 @@ export class WechatArticles {
       url: share.url,
       provider: share.provider,
       code: share.code,
-      sourceText: share.url + (share.code ? ` 提取码：${share.code}` : ""),
+      sourceText: shareUrlWithCode(share.url, share.code),
       copyId: null,
       resourceId: null,
       ownUrl: null,

@@ -1,3 +1,4 @@
+import { aiPurposeConfigured } from "../../shared/ai-providers";
 import { AiIcon } from "../ui/AiIcon";
 import { providerIds, providerSpecs } from "../../shared/providers";
 import { Select } from "../ui/Select";
@@ -215,8 +216,7 @@ export function ExportRequest({ model }: { model: ExportModel }) {
           </details>
         </fieldset>
         <p className="export-disclosure">
-          提交后使用当前 OpenRouter
-          模型和美元预算。图片及所选范围的资源文字、个人笔记片段会发送给模型；图片请先遮盖敏感信息。知识库仅含盘序关联的资源笔记。
+          提交后使用对应用途的模型及服务商预算。图片及所选范围的资源文字、个人笔记片段会发送给模型；图片请先遮盖敏感信息。知识库仅含盘序关联的资源笔记。
         </p>
         {missingImages > 0 && !images.length ? (
           <Notice warning>
@@ -245,9 +245,9 @@ export function ExportRequest({ model }: { model: ExportModel }) {
             按任务自动选择分析或截图理解模型
           </small>
         )}
-        {!data!.settings.openrouterConfigured ? (
+        {!aiPurposeConfigured(data!.settings, images.length ? "vision" : "analysis") ? (
           <Notice warning>
-            尚未配置OpenRouter密钥。输入会暂存在本机，接入后可继续。
+            尚未配置当前用途服务商的密钥。输入会暂存在本机，接入后可继续。
             <Button quiet onClick={() => navigate("settings")}>
               连接AI服务
             </Button>
@@ -257,7 +257,7 @@ export function ExportRequest({ model }: { model: ExportModel }) {
           primary
           disabled={
             locked ||
-            !data!.settings.openrouterConfigured ||
+            !aiPurposeConfigured(data!.settings, images.length ? "vision" : "analysis") ||
             (!request.trim() && !images.length) ||
             !data!.settings.aiModels[images.length ? "vision" : "analysis"]
           }

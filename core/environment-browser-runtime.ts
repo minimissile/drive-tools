@@ -39,12 +39,20 @@ export async function withEnvironmentBrowser<T>(
   // A forum job may share a profile with a drive account without becoming a
   // drive background request. Keep the held lease and reuse the current profile.
   if (isTieba && !visible)
-    return bit.withProfile(env.profileId, action, env.connectorKey);
+    return bit.withProfile(env.profileId, action, env.connectorKey, {
+      replacePages: false,
+    });
   if ((sharesDrive || isZhihu) && !visible)
     return bit.withDriveProfile(env.profileId, false, action, env.connectorKey);
-  if ((sharesDrive || isZhihu) && visible)
+  if ((sharesDrive || isZhihu) && visible && await bit.preferredWindowMode(env.profileId, env.connectorKey) === null)
     return bit
       .stopDriveHeadless(env.profileId, env.connectorKey)
-      .then(() => bit.withProfile(env.profileId, action, env.connectorKey));
-  return bit.withProfile(env.profileId, action, env.connectorKey);
+      .then(() =>
+        bit.withProfile(env.profileId, action, env.connectorKey, {
+          replacePages: visible,
+        }),
+      );
+  return bit.withProfile(env.profileId, action, env.connectorKey, {
+    replacePages: visible || undefined,
+  });
 }

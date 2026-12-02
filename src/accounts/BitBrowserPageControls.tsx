@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { BitProfileCommand } from "../../shared/bitbrowser";
 import { ipc } from "../api/client";
 import { useIpcQuery } from "../api/useIpcQuery";
@@ -21,11 +21,13 @@ export function BitBrowserPageControls({
     revision,
   });
   const { notify } = useAppActions();
-  const [pending, setPending] = useState(false);
+  const lock = useRef(false);
+  const [pending, setPending] = useState<"clean" | "policy" | null>(null);
   const [failure, setFailure] = useState("");
   const perform = async (minutes?: number) => {
-    if (pending) return;
-    setPending(true);
+    if (lock.current) return;
+    lock.current = true;
+    setPending(minutes === undefined ? "clean" : "policy");
     setFailure("");
     try {
       if (minutes !== undefined) {
@@ -33,13 +35,19 @@ export function BitBrowserPageControls({
           ...command,
           idleMinutes: minutes as 0 | 10 | 30 | 60,
         });
+        notify(
+          minutes
+            ? `已设置空闲 ${minutes} 分钟后自动关闭。`
+            : "已关闭自动关闭空闲窗口。",
+          "success",
+        );
       } else {
         const result = await ipc("bit.cleanPages", command);
         notify(
           result.closed
             ? `已清理 ${result.closed} 个临时页面。`
             : "没有可安全关闭的临时页面，已保留其他页面。",
-          "info",
+          result.closed ? "success" : "info",
         );
       }
       query.reload();
@@ -48,27 +56,38 @@ export function BitBrowserPageControls({
         cause instanceof Error ? cause.message : "操作未完成，请重试。",
       );
     } finally {
-      setPending(false);
+      lock.current = false;
+      setPending(null);
     }
   };
   return (
-    <section className="bit-page-controls" aria-label="页面保留与清理">
+    <section
+      className="bit-page-controls"
+      aria-label="页面保留与清理"
+      aria-busy={!!pending}
+    >
       <div className="row spread">
         <h3>页面保留与清理</h3>
         <Button
           quiet
           size="compact"
-          disabled={pending || query.loading}
-          onClick={query.reload}
+          disabled={!!pending || query.loading}
+          onClick={() => {
+            setFailure("");
+            query.reload();
+          }}
         >
           刷新页面状态
         </Button>
       </div>
       <QueryError
-        error={query.error}
+        error={failure ? "" : query.error}
         loading={query.loading}
-        onRetry={query.reload}
-        title="页面状态暂不可读；若后端有更新，请先应用更新"
+        onRetry={() => {
+          setFailure("");
+          query.reload();
+        }}
+        title="暂时无法读取页面状态"
       />
       {!query.data && !query.error ? (
         <LoadingState compact label="正在读取页面状态…" />
@@ -76,45 +95,50 @@ export function BitBrowserPageControls({
       {query.data ? (
         <>
           <p className="muted">
-            重复打开会优先复用已有页面。编辑页、填写过内容的页面，以及手动打开的窗口均保留。
+            打开任务或平台页面时，仅保留本次需要的页面和未提交草稿；其他旧标签会关闭，包括手动打开的阅读页。
           </p>
           <div className="bit-page-control-actions">
-            <p>
+            <p className="bit-page-count" role="status">
               {query.data.connected
-                ? `${query.data.temporary} 个空闲临时页 · ${query.data.protected} 个保留页`
+                ? `${query.data.temporary} 个空闲临时页 · ${query.data.protected} 个其他页面`
                 : query.data.busy
                   ? "窗口任务进行中，稍后刷新页面状态"
-                  : "尚无本次运行可管理的页面，历史页面均保留"}
+                  : "尚无临时页检查记录；打开平台时会清理旧标签并保护草稿"}
             </p>
             <Button
               size="compact"
               disabled={
                 disabled ||
-                pending ||
+                !!pending ||
                 query.loading ||
+                !!query.error ||
                 !query.data.connected ||
                 !query.data.temporary ||
                 query.data.busy
               }
               onClick={() => void perform()}
             >
-              {pending ? "处理中…" : "清理临时页面"}
+              {pending === "clean" ? "正在清理…" : "清理临时页面"}
             </Button>
-            <Field label="自动关闭空闲窗口">
-              <Select
-                aria-label="自动关闭空闲窗口"
-                value={String(query.data.idleMinutes)}
-                disabled={disabled || pending || query.loading}
-                onValueChange={(value) => void perform(Number(value))}
-                items={[
-                  { value: "0", label: "不自动关闭" },
-                  { value: "10", label: "空闲 10 分钟" },
-                  { value: "30", label: "空闲 30 分钟" },
-                  { value: "60", label: "空闲 60 分钟" },
-                ]}
-              />
-            </Field>
           </div>
+          <Field
+            label={
+              pending === "policy" ? "正在保存空闲设置…" : "自动关闭空闲窗口"
+            }
+          >
+            <Select
+              aria-label="自动关闭空闲窗口"
+              value={String(query.data.idleMinutes)}
+              disabled={disabled || !!pending || query.loading || !!query.error}
+              onValueChange={(value) => void perform(Number(value))}
+              items={[
+                { value: "0", label: "不自动关闭" },
+                { value: "10", label: "空闲 10 分钟" },
+                { value: "30", label: "空闲 30 分钟" },
+                { value: "60", label: "空闲 60 分钟" },
+              ]}
+            />
+          </Field>
           <p className="muted">
             {query.data.owner === "panxu"
               ? "仅关闭盘序自动启动、没有任务和保留页面的窗口。"

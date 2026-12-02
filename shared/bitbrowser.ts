@@ -66,8 +66,26 @@ export interface BitPageStatus {
   lastUsed: number | null;
   idleMinutes: number;
 }
+export type BitWindowMode = "headful" | "headless";
+export const bitWindowModeSchema = bitProfileCommandSchema.extend({
+  mode: z.enum(["headful", "headless"]),
+});
+export interface BitWindowModeStatus {
+  mode: BitWindowMode;
+  actual: BitWindowMode | null;
+  running: boolean;
+  explicit: boolean;
+}
+export interface BitWindowModeResult extends BitWindowModeStatus {
+  restarted: boolean;
+}
 type Contract<A, V> = { args: A; value: V };
 export interface BitBrowserContract {
+  "bit.windowMode": Contract<BitProfileCommand, BitWindowModeStatus>;
+  "bit.setWindowMode": Contract<
+    z.infer<typeof bitWindowModeSchema>,
+    BitWindowModeResult
+  >;
   "bit.pages": Contract<BitProfileCommand, BitPageStatus>;
   "bit.cleanPages": Contract<BitProfileCommand, BitPageStatus>;
   "bit.idlePolicy": Contract<z.infer<typeof bitIdlePolicySchema>, boolean>;

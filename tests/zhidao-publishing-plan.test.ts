@@ -10,6 +10,7 @@ import {
 } from "../core/zhidao/publishing-generation";
 import type { PublishingRecord } from "../shared/zhidao-workflow";
 import type { AiService } from "../core/ai";
+import { zhidaoMethodAnswerIssue } from "../shared/zhidao-content";
 
 function record(source: (typeof cases)[number]): PublishingRecord {
   return {
@@ -33,13 +34,31 @@ function record(source: (typeof cases)[number]): PublishingRecord {
     updatedAt: new Date().toISOString(),
   };
 }
+
+test("教程检查区分行内快捷键与菜单步骤、仅引导查看资料", () => {
+  const question = "桌面时钟看不到怎么办？";
+  assert.equal(
+    zhidaoMethodAnswerIssue(
+      question,
+      "这份资料介绍了桌面时钟。先按 Win+D 回到桌面，然后右键“小工具”检查对应项。",
+    ),
+    "",
+  );
+  assert.match(
+    zhidaoMethodAnswerIssue(
+      question,
+      "这份资料介绍了桌面时钟。点击“下载”获取资料，再点击“播放”查看视频。",
+    ),
+    /可独立操作/,
+  );
+});
 const response = (value: unknown): Pick<AiService, "resourceExport"> => ({
   resourceExport: (async (_name, schema) =>
     schema.parse(value)) as AiService["resourceExport"],
 });
 
 for (const source of cases) {
-  test(`最新实录回放：${source.keywords.length}个词的旧分组不能无说明丢词`, async () => {
+  test(`实录回放：${source.keywords.length}个词的旧分组保留未归并的词`, async () => {
     const groups = source.oldTopics.map((topic) => ({
       index: source.keywords.indexOf(topic.keyword),
       related: topic.relatedKeywords.map((keyword) =>
@@ -47,14 +66,18 @@ for (const source of cases) {
       ),
       intent: topic.keyword,
     }));
-    await assert.rejects(
-      () =>
-        planPublishingTopics(
-          response({ groups, excluded: [] }),
-          record(source),
-          () => {},
-        ),
-      /未说明去向/,
+    const plan = await planPublishingTopics(
+      response({ groups, excluded: [] }),
+      record(source),
+      () => {},
+    );
+    const accounted = plan.topics
+      .flatMap(({ keyword, relatedKeywords }) => [keyword, ...relatedKeywords])
+      .concat(plan.excludedKeywords.map(({ keyword }) => keyword));
+    assert.equal(accounted.length, source.keywords.length);
+    assert.deepEqual(new Set(accounted), new Set(source.keywords));
+    assert.ok(
+      plan.excludedKeywords.some(({ reason }) => reason.includes("保留供核对")),
     );
   });
 }

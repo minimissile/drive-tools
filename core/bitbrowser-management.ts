@@ -10,6 +10,8 @@ import type {
   BitBrowserDiagnostic,
   BitBrowserWindows,
   BitProfileCommand,
+  BitWindowMode,
+  BitWindowModeStatus,
 } from "../shared/bitbrowser";
 import { AppError, safeMessage } from "./errors";
 import { now } from "./database";
@@ -26,6 +28,15 @@ export class BitBrowserManagement {
       connector(): string;
       accountState(ref: EnvironmentAccountRef): BitBrowserAccountState;
       pendingOperations(refs: EnvironmentAccountRef[]): string[];
+      readWindowMode(
+        connector: string,
+        profileId: string,
+      ): BitWindowMode | null;
+      saveWindowMode(
+        connector: string,
+        profileId: string,
+        mode: BitWindowMode,
+      ): void;
       readIdlePolicy(key: string): number;
       saveIdlePolicy(key: string, minutes: number): void;
       openAccount(ref: EnvironmentAccountRef): Promise<unknown>;
@@ -147,6 +158,75 @@ export class BitBrowserManagement {
     }
   }
 
+  async windowMode(input: BitProfileCommand): Promise<BitWindowModeStatus> {
+    this.assertConnector(input.connectorKey);
+    this.assertEnvironmentConnector(this.environment(input.profileId));
+    const status = await this.deps.bit.windowModeStatus(
+      input.profileId,
+      input.connectorKey,
+    );
+    this.assertConnector(input.connectorKey);
+    const preference = this.deps.readWindowMode(
+      input.connectorKey,
+      input.profileId,
+    );
+    return {
+      ...status,
+      mode: preference ?? status.actual ?? "headful",
+      explicit: preference !== null,
+    };
+  }
+  setWindowMode(input: BitProfileCommand & { mode: BitWindowMode }) {
+    return this.control(input, async () => {
+      const env = this.environment(input.profileId);
+      if (env?.busy)
+        throw new AppError(
+          "ENVIRONMENT_BUSY",
+          "环境有执行中或排队的任务，请完成后再切换模式。",
+        );
+      for (const ref of env?.accounts ?? [])
+        this.deps.environments.assertAccountIdle(ref);
+      if (this.deps.pendingOperations(env?.accounts ?? []).length)
+        throw new AppError(
+          "BIT_PENDING_OPERATION",
+          "此环境有待核对的业务结果，请先处理后再切换模式。",
+        );
+      const options = { invalidate: false };
+      const change = async () => {
+        const result = await this.deps.bit.changeWindowMode(
+          input.profileId,
+          input.connectorKey,
+          input.mode,
+          () => {
+            options.invalidate = true;
+          },
+        );
+        this.assertConnector(input.connectorKey);
+        this.deps.saveWindowMode(
+          input.connectorKey,
+          input.profileId,
+          input.mode,
+        );
+        this.deps.bit.lifecycle.touch(this.pageKey(input));
+        return {
+          mode: input.mode,
+          actual: result.running ? input.mode : null,
+          running: result.running,
+          restarted: result.restarted,
+          explicit: true,
+        };
+      };
+      return env
+        ? this.deps.environments.controlWindow(
+            env.id,
+            change,
+            env.revision,
+            options,
+          )
+        : change();
+    });
+  }
+
   private pageKey(input: BitProfileCommand) {
     return this.deps.bit.lifecycle.key(input.connectorKey, input.profileId);
   }
@@ -256,8 +336,11 @@ export class BitBrowserManagement {
       await this.deps.bit.keepWindow(input.profileId, input.connectorKey);
       const env = this.environment(input.profileId);
       const drive = env?.accounts.find((a) => a.kind === "drive");
-      if (drive) {
-        await this.deps.openAccount(drive);
+      const target = drive ?? env?.accounts.find(
+        (a) => a.kind === "website" && a.platform === "tieba",
+      );
+      if (target) {
+        await this.deps.openAccount(target);
         return true;
       }
       const action = () =>

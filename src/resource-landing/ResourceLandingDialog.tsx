@@ -136,6 +136,8 @@ function LandingEditor({
     [error, setError] = useState("");
   const lock = useRef(false);
   const busy = !!action || context.generating;
+  const fromRecord = context.source.basis === "resource_record";
+  const canGenerate = fromRecord || !!context.source.documents?.length;
   const dirty = JSON.stringify(article) !== JSON.stringify(context.draft);
   const conflict = version !== context.draftVersion && dirty;
   const notesChanged = notes.trim() !== context.notes.trim();
@@ -245,7 +247,9 @@ function LandingEditor({
           : saved;
       },
       publish
-        ? "落地页已发布，资源目录与站点地图已更新。"
+        ? fromRecord
+          ? "资源介绍已发布到原落地页。"
+          : "落地页已发布，资源目录与站点地图已更新。"
         : "落地页草稿已保存。",
       true,
     );
@@ -288,7 +292,9 @@ function LandingEditor({
       <div className="landing-editor-top">
         <div>
           <strong>{context.source.resourceTitle}</strong>
-          <p>依据实际正文介绍资源，通过内容审核后发布。</p>
+          <p>{fromRecord
+            ? "按资源说明和文件清单生成介绍，可保存并发布到原链接。"
+            : "依据实际正文介绍资源，通过内容审核后发布。"}</p>
         </div>
         <Status
           kind={
@@ -333,7 +339,7 @@ function LandingEditor({
                   busy ||
                   context.pending ||
                   conflict ||
-                  !context.source.documents?.length
+                  !canGenerate
                 }
                 onClick={optimize}
               >
@@ -362,8 +368,9 @@ function LandingEditor({
           <section>
             <h3>生成依据</h3>
             <p className="landing-editor-help">
-              先读取一份核心文件，再生成介绍。支持20MB以内的 PDF、DOCX、TXT 和
-              Markdown。
+              {fromRecord
+                ? "可以直接生成。若要补充原文依据，可读取 20MB 以内的 PDF、DOCX、TXT 或 Markdown。"
+                : "可读取 20MB 以内的 PDF、DOCX、TXT 或 Markdown 作为介绍依据。"}
             </p>
             <details open={context.source.files.length <= 3}>
               <summary>
@@ -444,7 +451,7 @@ function LandingEditor({
                     : `${d.sampled ? "部分" : "全文"}文字，引用按文本片段定位。`}
                 </p>
               ))
-            ) : (
+            ) : fromRecord ? null : (
               <p className="landing-editor-help">
                 {context.source.files.some(
                   (f) =>
@@ -468,7 +475,7 @@ function LandingEditor({
             <Button
               primary={!article}
               disabled={
-                busy || context.pending || !context.source.documents?.length
+                busy || context.pending || !canGenerate
               }
               onClick={() =>
                 void run(
@@ -479,7 +486,7 @@ function LandingEditor({
                       requestId: crypto.randomUUID(),
                       notes,
                     }),
-                  "草稿已生成并完成内容检查。",
+                  fromRecord ? "资源介绍已生成并保存到资源库。" : "草稿已生成并完成内容检查。",
                   true,
                 )
               }
@@ -487,12 +494,16 @@ function LandingEditor({
               <AiIcon size={14} />
               {action === "generate" || context.generating
                 ? "正在撰写并检查…"
-                : article
+                : fromRecord
+                  ? article ? "重新生成介绍" : "AI 生成资源介绍"
+                  : article
                   ? "重新生成草稿"
                   : "生成落地页草稿"}
             </Button>
             <p className="landing-editor-help">
-              只按材料的信息量撰写，不强凑字数或问答。独立审核未通过时修订一次，生成不自动发布。
+              {fromRecord
+                ? "生成后自动保存草稿。补充原文依据并重新审核后可纳入站点地图。"
+                : "独立审核未通过时修订一次。通过后可在预览中核对再发布。"}
             </p>
           </section>
           <section>
@@ -601,7 +612,9 @@ function LandingEditor({
                   ? "正在读取资源正文"
                   : action === "generate"
                     ? "正在生成可公开的资源说明"
-                    : context.source.documents?.length
+                    : fromRecord
+                      ? "可直接生成资源介绍"
+                      : context.source.documents?.length
                       ? "正文已就绪，可以生成草稿"
                       : "先读取一份资源正文"
               }
@@ -610,7 +623,9 @@ function LandingEditor({
                 ? "正在提取文件中的文字，完成后即可生成介绍。"
                 : action === "generate"
                   ? "正在撰写并独立检查事实依据，通常需要一到三分钟，修订可能更久。完成后可以编辑和预览。"
-                  : context.source.documents?.length
+                  : fromRecord
+                    ? "用左侧按钮生成一份口语化的介绍，随后可编辑、预览或发布。"
+                    : context.source.documents?.length
                     ? "点击左侧“生成落地页草稿”，完成后可编辑、审核并发布。"
                     : "在左侧读取网盘文档，或导入同名原文件，再按需补充已核实的信息。"}
             </Empty>

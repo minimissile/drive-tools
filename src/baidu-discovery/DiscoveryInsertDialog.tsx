@@ -1,3 +1,4 @@
+import { formatShareCopyText } from "../../shared/share-link-text";
 import { AiIcon } from "../ui/AiIcon";
 import { useEffect, useRef, useState } from "react";
 import { ExternalLink, FolderTree, X } from "lucide-react";
@@ -120,7 +121,7 @@ export function DiscoveryInsertDialog({
           links: resources
             .map(
               (resource) =>
-                `${resource.link}${resource.code ? ` 提取码：${resource.code}` : ""}`,
+                formatShareCopyText(resource.link, resource.code),
             )
             .join("\n"),
           signal: controller.signal,

@@ -1,3 +1,4 @@
+import { aiProviderForModel } from "../../shared/ai-providers";
 import { runPublish } from "./workers/publish";
 import type { BrowserEnvironments } from "../browser-environments";
 import { createHash } from "node:crypto";
@@ -161,7 +162,7 @@ export class ZhidaoOperations {
         "SELECT count(*) n FROM jobs WHERE stage NOT IN ('completed','cancelled')",
       )!.n,
       aiConfigured:
-        this.secrets.has("openrouter") && !!this.ai.modelFor("copy"),
+        this.secrets.has(aiProviderForModel(this.ai.modelFor("copy"))) && !!this.ai.modelFor("copy"),
       pansouConfigured: this.pansou.configured || !!this.settings().pansouUrl,
     };
   }

@@ -27,6 +27,12 @@ import { Database, now, parseJson } from "./database";
 import { AppError } from "./errors";
 import packageInfo from "../package.json" with { type: "json" };
 import { resolveAiModels } from "../shared/ai-models";
+import {
+  aiConfiguredProvider,
+  aiModelsByProvider,
+  type AiProvider,
+  type AiProviderModels,
+} from "../shared/ai-providers";
 import { accountMembershipSchema } from "../shared/drive-membership";
 import { accountCapacitySchema } from "../shared/drive-capacity";
 import { resourceTags } from "./resource-tags";
@@ -211,6 +217,7 @@ export class Repository {
     match?: "literal" | "fuzzy";
     category: string;
     provider?: Provider | "all";
+    sourceProviders?: readonly Provider[];
     accountId: string;
     page: number;
     pageSize: number;
@@ -233,6 +240,12 @@ export class Repository {
     if (input.provider && input.provider !== "all") {
       where.push("(r.provider=? OR EXISTS(SELECT 1 FROM resource_drive_links l WHERE l.resource_id=r.id AND l.provider=?))");
       values.push(input.provider, input.provider);
+    }
+    if (input.sourceProviders?.length) {
+      where.push(
+        `r.provider IN (${input.sourceProviders.map(() => "?").join(", ")})`,
+      );
+      values.push(...input.sourceProviders);
     }
     if (input.accountId !== "all") {
       const provider = input.provider === "all" ? undefined : input.provider;
@@ -543,7 +556,7 @@ export class Repository {
         createdAt: r.created_at,
       }));
   }
-  usage(currency: "CNY" | "USD"): ApiUsage {
+  usage(currency: "CNY" | "USD", provider?: "openrouter" | "siliconflow"): ApiUsage {
     const row = this.db.get<Row>(
       `SELECT
         COALESCE(SUM(request_count),0) request_count,
@@ -555,8 +568,8 @@ export class Repository {
         COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN COALESCE(reserved_micros,estimated_micros,0) ELSE 0 END),0) pending_micros,
         COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') AND reserved_micros IS NULL AND estimated_micros IS NULL THEN 1 ELSE 0 END),0) pending_unknown,
         COALESCE(SUM(CASE WHEN status IN ('reserved','uncertain') THEN 1 ELSE 0 END),0) pending_count
-      FROM api_calls WHERE (endpoint='openrouter')=? AND endpoint<>'tikhub:music'`,
-      currency === "USD" ? 1 : 0,
+      FROM api_calls WHERE ${provider ? "endpoint=?" : currency === "USD" ? "endpoint='openrouter'" : "endpoint NOT IN ('openrouter','siliconflow','tikhub:music')"}`,
+      ...(provider ? [provider] : []),
     )!;
     return {
       currency,
@@ -605,15 +618,29 @@ export class Repository {
     dataPath: string,
     resourceId?: string,
   ): AppSnapshot {
+    const legacyModel = this.db.setting("model", "");
+    const storedModels = this.db.setting("aiModels", null);
+    const configuration = {
+      aiProvider: this.db.setting<AiProvider | undefined>("aiProvider", undefined),
+      aiProviderModels: this.db.setting<AiProviderModels>("aiProviderModels", {}),
+      aiModels: storedModels == null && !legacyModel
+        ? undefined
+        : resolveAiModels(storedModels, legacyModel),
+      model: legacyModel,
+    };
+    const aiProvider = aiConfiguredProvider(configuration);
+    const aiProviderModels = aiModelsByProvider(configuration);
     const settings: AppSettings = {
       vaultPath: this.db.setting("vaultPath", null),
       exportCodes: this.db.setting("exportCodes", false),
-      model: this.db.setting("model", ""),
-      aiModels: resolveAiModels(
-        this.db.setting("aiModels", null),
-        this.db.setting("model", ""),
-      ),
+      model: aiProviderModels[aiProvider].copy,
+      aiProvider,
+      aiProviderModels,
+      aiModels: aiProviderModels[aiProvider],
       openrouterConfigured: hasSecret("openrouter"),
+      siliconflowConfigured: hasSecret("siliconflow"),
+      dailySiliconflowBudgetMicros: this.db.setting("dailySiliconflowBudgetMicros", null),
+      siliconflowModelPrices: this.db.setting("siliconflowModelPrices", {}),
       bitUrl: this.db.setting("bitUrl", ""),
       bitConfigured: hasSecret("bit"),
       dailyAiBudgetMicros: this.db.setting("dailyAiBudgetMicros", null),
@@ -662,7 +689,7 @@ export class Repository {
       publications,
       plans: this.plans(hasSecret),
       apiCalls: this.calls(),
-      apiUsage: { cny: this.usage("CNY"), usd: this.usage("USD") },
+      apiUsage: { cny: this.usage("CNY"), usd: this.usage("USD"), siliconflow: this.usage("CNY", "siliconflow") },
       suggestionQueries: this.suggestions(),
       asyncQueries: this.db
         .all<Row>(

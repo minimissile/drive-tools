@@ -1,5 +1,6 @@
 import {
   tiebaRepostCommentLimit,
+  tiebaResourcePostLengthIssue,
   type TiebaPublishingDraft,
 } from "../../shared/tieba-publishing";
 import { AppError } from "../errors";
@@ -15,19 +16,20 @@ const urls = (text: string) =>
 export function checkResourcePost(
   draft: Pick<
     TiebaPublishingDraft,
-    "title" | "body" | "resources" | "linkPlacement" | "commentBody"
+    | "title"
+    | "body"
+    | "resources"
+    | "linkPlacement"
+    | "commentBody"
+    | "sourceThreadId"
   >,
 ) {
-  if (
-    draft.title.trim().length < 3 ||
-    draft.title.length > 30 ||
-    draft.body.trim().length < 80 ||
-    draft.body.length > 10000
-  )
-    throw new AppError(
-      "TIEBA_PUBLISHING_LENGTH",
-      "标题应为3至30字，正文应为80至10000字。",
-    );
+  const lengthIssue = tiebaResourcePostLengthIssue(
+    draft.title,
+    draft.body,
+    !!draft.sourceThreadId,
+  );
+  if (lengthIssue) throw new AppError("TIEBA_PUBLISHING_LENGTH", lengthIssue);
   if (!draft.resources.length || draft.resources.length > 10)
     throw new AppError(
       "TIEBA_PUBLISHING_RESOURCES",

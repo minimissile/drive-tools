@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, ExternalLink } from "lucide-react";
 import { Button, Status } from "../ui/primitives";
 import {
@@ -29,6 +29,7 @@ export function BitBrowserWindowRow({
   onImport,
   onToggle,
   onClose,
+  environmentActions,
 }: {
   profile: BitBrowserWindow;
   environment?: BrowserEnvironmentView;
@@ -47,18 +48,32 @@ export function BitBrowserWindowRow({
   ): void;
   onToggle(): void;
   onClose(): void;
+  environmentActions?: ReactNode;
 }) {
   const connectorMatches =
     !environment?.connectorKey || environment.connectorKey === connector;
   const disabled = !!pending || !localReady || !connectorMatches || listError;
+  const unavailable = pending
+    ? "窗口操作进行中，请稍候。"
+    : !localReady
+      ? "本地环境信息尚未读到，请先重试读取。"
+      : !connectorMatches
+        ? "比特连接已变更，请先核对环境配置。"
+        : listError
+          ? "窗口列表读取失败，请先刷新窗口。"
+          : environment?.busy
+            ? "环境任务正在执行或排队，结束后可操作。"
+            : "";
   return (
     <Fragment>
-      <tr>
+      <tr className="bit-window-row" data-expanded={expanded || undefined}>
         <td>
-          <span className="bit-window-sequence">
-            {profile.seq === null ? "—" : `#${profile.seq}`}
-          </span>
-          <strong>{profile.name}</strong>
+          <div className="bit-window-name">
+            <span className="bit-window-sequence">
+              {profile.seq === null ? "—" : `#${profile.seq}`}
+            </span>
+            <strong title={profile.name}>{profile.name}</strong>
+          </div>
           <small className="bit-profile-id" title={profile.id}>
             {profile.id}
           </small>
@@ -98,10 +113,18 @@ export function BitBrowserWindowRow({
           ) : environment ? (
             <>
               <strong>{environment.name}</strong>
-              <small>
-                {connectorMatches ? "已接入盘序" : "原比特连接不一致"}
-              </small>
-              <small>
+              {!connectorMatches ? (
+                <small className="warning-text">原比特连接不一致</small>
+              ) : null}
+              <small
+                className="bit-window-account-summary"
+                title={environment.accounts
+                  .map(
+                    (account) =>
+                      `${environmentPlatformName(account.platform)} · ${account.alias}`,
+                  )
+                  .join("；")}
+              >
                 {environment.accounts.length
                   ? environment.accounts
                       .map(
@@ -119,9 +142,9 @@ export function BitBrowserWindowRow({
         <td>
           <div className="bit-window-actions">
             <Button
-              quiet
               size="compact"
               disabled={disabled || environment?.busy}
+              title={unavailable || undefined}
               onClick={() => onOpen()}
             >
               <ExternalLink size={13} />
@@ -166,11 +189,18 @@ export function BitBrowserWindowRow({
               disabled={
                 disabled || profile.running === false || environment?.busy
               }
+              title={
+                unavailable ||
+                (profile.running === false ? "窗口当前未运行。" : undefined)
+              }
               onClick={onClose}
             >
               关闭窗口
             </Button>
           </div>
+          {unavailable ? (
+            <small className="bit-window-unavailable">{unavailable}</small>
+          ) : null}
           {failure ? (
             <p role="alert" className="danger-text bit-window-failure">
               {failure}
@@ -189,6 +219,7 @@ export function BitBrowserWindowRow({
               pending={disabled}
               onOpenAccount={onOpen}
               onAccounts={() => environment && onAccounts(environment.id)}
+              environmentActions={environmentActions}
             />
           </td>
         </tr>

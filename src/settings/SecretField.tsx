@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { KeyRound } from "lucide-react";
 import type { SettingsSecretKind } from "../../shared/settings";
 import { useAppActivity, useAppData } from "../state";
@@ -11,12 +11,19 @@ type Props = {
   configured: boolean;
   label?: string;
   onSaved?: () => void;
+  extraActions?: ReactNode;
 };
 export function SecretField(props: Props) {
   const { data } = useAppData();
   return <SecretEditor key={`${data!.dataPath}:${props.kind}`} {...props} />;
 }
-function SecretEditor({ kind, configured, label = "API Key", onSaved }: Props) {
+function SecretEditor({
+  kind,
+  configured,
+  label = "API Key",
+  onSaved,
+  extraActions,
+}: Props) {
   const { busy } = useAppActivity();
   const editor = useSecretEditor(kind, configured);
   const { value } = editor;
@@ -111,6 +118,7 @@ function SecretEditor({ kind, configured, label = "API Key", onSaved }: Props) {
               移除
             </Button>
           ) : null}
+          {extraActions}
         </div>
       </div>
       <QueryError

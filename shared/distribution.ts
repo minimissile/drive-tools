@@ -49,6 +49,17 @@ export const distributionStatus = z.enum([
   "superseded",
 ]);
 export type DistributionStatus = z.infer<typeof distributionStatus>;
+export const distributionIssueStatuses: readonly DistributionStatus[] = [
+  "uncertain",
+  "blocked",
+  "waiting_login",
+  "waiting_rules",
+  "rejected",
+  "failed",
+  "skipped",
+  "skipped_access",
+];
+export const distributionNoteLimit = 240;
 export const distributionSubmittedStatuses: readonly DistributionStatus[] = [
   "submitted",
   "processing",
@@ -394,14 +405,10 @@ export interface DistributionTask {
   updatedAt: string;
   submittedAt: string | null;
 }
-export interface DistributionEvent {
-  id: number;
-  at: string;
-  status: DistributionStatus;
-  note: string;
-  receipt: string;
-  url: string;
-}
+export type DistributionRecord = Pick<
+  DistributionTask,
+  "id" | "title" | "provider" | "status" | "shareUrl" | "updatedAt" | "message"
+> & { reference: string };
 export interface DistributionPlatformSummary {
   platform: DistributionPlatform;
   alias: string;
@@ -442,8 +449,6 @@ export interface DistributionBatch {
   message: string;
   receipt: string;
   createdAt: string;
-  submittedAt: string | null;
-  completedAt: string | null;
 }
 export interface DistributionSubmitResult {
   status:
@@ -511,7 +516,7 @@ export const distributionResolveInput = z.object({
     "failed",
     "skipped",
   ]),
-  note: z.string().trim().min(1, "请填写官网结果或处理说明。").max(2000),
+  note: z.string().trim().max(distributionNoteLimit).default(""),
   receipt: z.string().trim().max(500).default(""),
   url: z.string().trim().max(2000).default(""),
 });
@@ -519,7 +524,7 @@ export interface DistributionContract {
   "distribution.overview": { args: undefined; value: DistributionOverview };
   "distribution.list": {
     args: z.input<typeof distributionListInput>;
-    value: DistributionPage<DistributionTask> & {
+    value: DistributionPage<DistributionRecord> & {
       platformId: DistributionPlatformId;
     };
   };
@@ -546,10 +551,6 @@ export interface DistributionContract {
   "distribution.resolve": {
     args: z.input<typeof distributionResolveInput>;
     value: boolean;
-  };
-  "distribution.history": {
-    args: { taskId: string; page?: number };
-    value: DistributionPage<DistributionEvent>;
   };
   "distribution.batches": {
     args: { platformId: DistributionPlatformId; page?: number };

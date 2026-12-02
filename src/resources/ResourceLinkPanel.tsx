@@ -1,3 +1,4 @@
+import { formatShareCopyText } from "../../shared/share-link-text";
 import { useEffect, useRef, useState } from "react";
 import {
   Copy,
@@ -250,8 +251,7 @@ export function ResourceLinkPanel({
                     : "分享准备好后可绑定，入口地址保持不变。"}
                 {link.targetUrl ? (
                   <span>
-                    {link.targetUrl}
-                    {link.code ? ` · 提取码：${link.code}` : ""}
+                    {formatShareCopyText(link.targetUrl, link.code ?? "")}
                   </span>
                 ) : null}
               </p>

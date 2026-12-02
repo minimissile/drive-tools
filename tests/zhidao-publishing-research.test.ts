@@ -65,7 +65,7 @@ test("补充资料只采用实际返回带摘录的来源，拒绝模型自造�
   assert.ok(result.gaps.some((gap) => gap.includes("未返回")));
 });
 
-test("无介绍且无检索事实时不能让模型凭关键词规划剧情题；有具体介绍仍需回答要点", async () => {
+test("缺少事实或回答要点的剧情题记录取舍，其他词仍可生成问答", async () => {
   for (const [summary, answerPoints] of [
     ["", ["剧情分析"]],
     ["测试提供剧情梗概", []],
@@ -81,19 +81,28 @@ test("无介绍且无检索事实时不能让模型凭关键词规划剧情题�
               kind: "knowledge",
               answerPoints,
             },
+            {
+              index: 1,
+              related: [],
+              intent: "网盘资源获取",
+              kind: "resource",
+            },
           ],
           excluded: [],
         }),
     } as Pick<AiService, "resourceExport">;
-    await assert.rejects(
-      () =>
-        planPublishingTopics(
-          ai,
-          { ...record, resource: { ...record.resource, summary } },
-          () => {},
-        ),
-      /缺少具体回答要点或事实资料/,
+    const result = await planPublishingTopics(
+      ai,
+      {
+        ...record,
+        resource: { ...record.resource, summary, keywords: ["示例剧剧情解析", "示例剧网盘"] },
+      },
+      () => {},
     );
+    assert.deepEqual(result.topics.map(({ keyword }) => keyword), ["示例剧网盘"]);
+    assert.deepEqual(result.excludedKeywords, [
+      { keyword: "示例剧剧情解析", reason: "现有资料不足以回答这个知识需求。" },
+    ]);
   }
 });
 
