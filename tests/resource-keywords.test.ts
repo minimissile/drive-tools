@@ -323,6 +323,12 @@ test("只检索或检查所选渠道，未选渠道不发请求", async () => {
   assert.equal(check.sources["5118"].status, "ready");
   assert.equal(check.sources.baidu.status, "skipped");
   assert.equal(check.sources["baidu-marketing"].status, "skipped");
+  const expired = await lookupResourceKeywords(["示例"], {
+    read5118PublicKeywords: async () => {
+      throw new AppError("WEBSITE_LOGIN_REQUIRED", "请在账号管理登录 5118");
+    },
+  }, undefined, ["5118"]);
+  assert.equal(expired.issues[0]?.code, "login_required");
 });
 
 test("selected keywords persist independently of tags and legacy saves do not clear them", async () => {

@@ -1,6 +1,7 @@
-import { BrowserWindow, session } from "electron";
-import { createHash } from "node:crypto";
+import type { BrowserWindow, Session } from "electron";
 import type { AppPorts } from "../core/ports";
+import type { WebsiteAccounts } from "../core/website-accounts";
+import type { WebsiteAccount } from "../shared/website-accounts";
 import { createBackgroundBrowserWindow } from "./background-browser-window";
 import { isAbortedNavigation } from "./website-session-policy";
 import { setTimeout as delay } from "node:timers/promises";
@@ -53,8 +54,13 @@ function submitPublicSearch(keyword: string) {
 
 /** Only read visible text from the official public first-page keyword table. */
 export function read5118KeywordTable(keyword: string) {
+  // 5118 can remove book title marks from the query displayed above its results.
   const normalize = (s: string) =>
-    s.normalize("NFKC").replace(/\s+/g, " ").trim();
+    s
+      .normalize("NFKC")
+      .replace(/《([^《》]+)》/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
   const query = document.querySelector<HTMLInputElement>("#txt_content");
   if (!query || normalize(query.value) !== normalize(keyword)) return null;
   const table = Array.from(
@@ -89,20 +95,32 @@ type Context = {
   loginRequired: boolean;
 };
 
-/** Each workspace keeps its own reusable search page and official login session. */
-export function createResourceKeywordWeb(workspace: () => string) {
-  const contexts = new Map<string, Context>();
-  const context = () => {
-    const key = createHash("sha256")
-      .update(workspace())
-      .digest("hex")
-      .slice(0, 24);
-    const previous = contexts.get(key);
+/** Search within the managed account's Chromium session. */
+export function createResourceKeywordWeb(
+  accounts: () => Pick<WebsiteAccounts, "list" | "use" | "login">,
+  profileFor: (account: WebsiteAccount) => Session,
+) {
+  const chooseAccount = async () => {
+    const available = await accounts().list("5118");
+    const account =
+      available.find((item) => item.status === "connected" && !item.unverified) ??
+      available.find((item) => item.status === "connected") ??
+      available[0];
+    if (!account)
+      throw new AppError(
+        "KEYWORD_5118_LOGIN_REQUIRED",
+        "请在账号管理添加 5118 账号并登录。",
+      );
+    return account;
+  };
+  const useAccount = async <T>(
+    action: (account: WebsiteAccount) => Promise<T>,
+  ) => accounts().use((await chooseAccount()).id, "5118", action);
+  const contexts = new Map<Session, Context>();
+  const context = (account: WebsiteAccount) => {
+    const profile = profileFor(account);
+    const previous = contexts.get(profile);
     if (previous && !previous.window.isDestroyed()) return previous;
-    const profile = session.fromPartition(`persist:panxu-5118-${key}`);
-    profile.setPermissionRequestHandler((_contents, _permission, callback) =>
-      callback(false),
-    );
     const window = createBackgroundBrowserWindow({
       width: 1200,
       height: 820,
@@ -144,9 +162,12 @@ export function createResourceKeywordWeb(workspace: () => string) {
       event.preventDefault(),
     );
     window.on("closed", () => {
-      if (contexts.get(key) === value) contexts.delete(key);
+      if (contexts.get(profile) === value) contexts.delete(profile);
     });
-    contexts.set(key, value);
+    window.on("hide", () => {
+      if (!value.busy && !window.isDestroyed()) window.destroy();
+    });
+    contexts.set(profile, value);
     return value;
   };
   const run = <T>(
@@ -161,15 +182,16 @@ export function createResourceKeywordWeb(workspace: () => string) {
     if (ctx.loginRequired || isLoginPage(ctx.window.webContents.getURL()))
       throw new AppError(
         "KEYWORD_5118_LOGIN_REQUIRED",
-        "5118 要求登录后查询。请打开5118内置浏览器完成登录，再重新检索。",
+        "5118 要求登录后查询。请在账号管理核对 5118 登录，再重新检索。",
       );
   };
   const withPage = async <T>(
+    account: WebsiteAccount,
     signal: AbortSignal,
     action: (ctx: Context, deadline: AbortSignal) => Promise<T>,
   ) => {
     signal.throwIfAborted();
-    const ctx = context();
+    const ctx = context(account);
     if (ctx.busy)
       throw new AppError(
         "KEYWORD_BROWSER_BUSY",
@@ -196,10 +218,11 @@ export function createResourceKeywordWeb(workspace: () => string) {
     } finally {
       deadline.removeEventListener("abort", stop);
       ctx.busy = false;
+      if (!ctx.window.isDestroyed() && !ctx.window.isVisible())
+        ctx.window.destroy();
     }
   };
   const homePage = async (ctx: Context, signal: AbortSignal) => {
-    requireLogin(ctx);
     if (
       ctx.window.webContents.getURL() !== home ||
       !(await run(ctx.window, hasPublicSearch))
@@ -227,47 +250,63 @@ export function createResourceKeywordWeb(workspace: () => string) {
           "KEYWORD_TOO_LONG",
           "5118网页最多接受80字，请缩短这个搜索词。",
         );
-      return withPage(signal, async (ctx, deadline) => {
-        await homePage(ctx, deadline);
-        if (!(await run(ctx.window, submitPublicSearch, keyword)))
-          throw new AppError(
-            "KEYWORD_5118_UNAVAILABLE",
-            "5118查询入口暂不可用，请打开内置浏览器检查。",
-          );
-        for (;;) {
-          deadline.throwIfAborted();
-          requireLogin(ctx);
-          if (ctx.blocked)
+      return useAccount((account) =>
+        withPage(account, signal, async (ctx, deadline) => {
+          await homePage(ctx, deadline);
+          if (!(await run(ctx.window, submitPublicSearch, keyword)))
             throw new AppError(
               "KEYWORD_5118_UNAVAILABLE",
-              "5118返回了异常页面，请打开内置浏览器检查。",
+              "5118查询入口暂不可用，请打开内置浏览器检查。",
             );
-          if (
-            /^https:\/\/www\.5118\.com\/seo\/newwords\//.test(
-              ctx.window.webContents.getURL(),
-            )
-          ) {
-            const words = await run(ctx.window, read5118KeywordTable, keyword);
+          for (;;) {
             deadline.throwIfAborted();
-            if (words?.length) return words;
+            requireLogin(ctx);
+            if (ctx.blocked)
+              throw new AppError(
+                "KEYWORD_5118_UNAVAILABLE",
+                "5118返回了异常页面，请打开内置浏览器检查。",
+              );
+            if (
+              /^https:\/\/www\.5118\.com\/seo\/newwords\//.test(
+                ctx.window.webContents.getURL(),
+              )
+            ) {
+              const words = await run(ctx.window, read5118KeywordTable, keyword);
+              deadline.throwIfAborted();
+              if (words?.length) return words;
+            }
+            await delay(350, undefined, { signal: deadline });
           }
-          await delay(350, undefined, { signal: deadline });
-        }
-      });
+        }),
+      );
     },
     check: (signal: AbortSignal) =>
-      withPage(signal, (ctx, deadline) => homePage(ctx, deadline)),
+      useAccount((account) =>
+        withPage(account, signal, (ctx, deadline) => homePage(ctx, deadline)),
+      ),
     async open() {
-      const ctx = context();
-      if (ctx.window.isMinimized()) ctx.window.restore();
-      ctx.window.show();
-      ctx.window.focus();
-      if (!ctx.window.webContents.getURL()) {
-        try {
-          await ctx.window.loadURL(home);
-        } catch (cause) {
-          if (!isAbortedNavigation(cause)) throw cause;
-        }
+      const account = await chooseAccount();
+      try {
+        await accounts().use(account.id, "5118", async (current) => {
+          const ctx = context(current);
+          if (ctx.window.isMinimized()) ctx.window.restore();
+          ctx.window.show();
+          ctx.window.focus();
+          const url = ctx.window.webContents.getURL();
+          if (!url || isLoginPage(url)) {
+            try {
+              await ctx.window.loadURL(home);
+            } catch (cause) {
+              if (!isAbortedNavigation(cause)) throw cause;
+            }
+          }
+        });
+      } catch (error) {
+        if (
+          !(error instanceof AppError) || error.code !== "WEBSITE_LOGIN_REQUIRED"
+        )
+          throw error;
+        await accounts().login(account.id);
       }
     },
     isOpen: () =>

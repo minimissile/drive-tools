@@ -581,7 +581,10 @@ function changed(scope?: DataChangeScope) {
 }
 const environmentSessions = createEnvironmentSessions((ref) => service.environments.forAccount(ref));
 const websiteSessions = createWebsiteSessions(() => service.dataPath, (account) => environmentSessions.profile({ kind: "website", id: account.id }));
-const keywordWebBrowser = createResourceKeywordWeb(() => service.dataPath);
+const keywordWebBrowser = createResourceKeywordWeb(
+  () => service.websiteAccounts,
+  (account) => environmentSessions.profile({ kind: "website", id: account.id }),
+);
 const ports: AppPorts = {
   aiFetch(url, init) {
     const target = aiProviderTarget(url, init.method);

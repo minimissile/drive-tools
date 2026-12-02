@@ -241,7 +241,12 @@ export async function lookupResourceKeywords(
           const loginRequired =
             !signal.aborted &&
             error instanceof AppError &&
-            error.code === "KEYWORD_5118_LOGIN_REQUIRED";
+            name === "5118" &&
+            [
+              "KEYWORD_5118_LOGIN_REQUIRED",
+              "WEBSITE_LOGIN_REQUIRED",
+              "WEBSITE_ACCOUNT_NOT_FOUND",
+            ].includes(error.code);
           issues.push({
             channel: name,
             seed,
