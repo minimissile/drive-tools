@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { generationResource } from "./zhidao-generation";
-import { zhidaoAnswerIssue } from "./zhidao-content";
+import { zhidaoAnswerIssue, zhidaoQuestionIssue } from "./zhidao-content";
 import { zhidaoContentIssue } from "./zhidao-publishing";
 import { zhidaoTaskNameLimit } from "./zhidao-publishing";
 import type { PublishedResourceUrls } from "./resource-links";
@@ -106,9 +106,6 @@ export interface PublishingCheckIssue {
   reason: string;
   kind?: "intent" | "unsupported" | "duplicate";
 }
-export function publishingIsSuggestion(issue: PublishingCheckIssue) {
-  return issue.kind === "intent" || issue.kind === "duplicate";
-}
 export interface PublishingGeneration {
   id: string;
   status: "running" | "paused" | "failed" | "completed";
@@ -118,6 +115,7 @@ export interface PublishingGeneration {
   rejectedDrafts?: PublishingGenerationDraft[];
   message?: string;
   upgradeLegacy?: true;
+  answerFormat?: "resource-access";
   topics?: {
     id: string;
     keyword: string;
@@ -134,7 +132,7 @@ export interface PublishingGeneration {
   validation?: {
     status: "passed" | "failed";
     issues: PublishingCheckIssue[];
-    suggestions?: { rowId: string; reason: string }[];
+    suggestions?: { rowId: string; reason: string; kind?: "unsupported" }[];
   };
 }
 export function publishingCanKeepDrafts(generation: PublishingGeneration) {
@@ -145,11 +143,27 @@ export function publishingCanKeepDrafts(generation: PublishingGeneration) {
     !!generation.topics?.length &&
     validation?.status === "failed" &&
     validation.issues.length > 0 &&
-    validation.issues.every(publishingIsSuggestion) &&
+    !generation.rejectedDrafts?.length &&
     generation.targets.every((index) =>
       generation.drafts.some((row) => row.index === index),
     )
   );
+}
+export function publishingSuggestedCorrections(record: PublishingRecord) {
+  const generation = record.generation;
+  if (
+    generation?.status !== "completed" ||
+    generation.topics?.length !== record.rows.length ||
+    !generation.topics.every(({ id }, index) => id === record.rows[index].id)
+  )
+    return [];
+  const corrections: PublishingCheckIssue[] = [];
+  for (const { rowId, reason, kind } of generation.validation?.suggestions ?? []) {
+    if (kind !== "unsupported") continue;
+    const index = record.rows.findIndex((row) => row.id === rowId && !row.reviewed);
+    if (index >= 0) corrections.push({ index, reason, kind });
+  }
+  return corrections;
 }
 export function publishingQuestionIssue(
   row: Pick<PublishingQuestion, "question" | "answer">,
@@ -163,6 +177,74 @@ export function publishingQuestionIssue(
     "",
   );
   return zhidaoAnswerIssue(introduction) ? "请填写具体的资源简介。" : "";
+}
+export const publishingIntroductionTarget = 200;
+export function publishingIntroductionCount(text: string) {
+  return [...text.replace(/\s/gu, "")].length;
+}
+
+// Prefer the work name when the title contains surrounding catalog metadata.
+export function publishingAccessName(title: string) {
+  const quoted = title.match(/《([^》]{1,30})》/u)?.[1].trim();
+  if (quoted) return quoted;
+  const label = title
+    .replace(/^(?:分享(?:一个|个|一下)?|推荐一款)\s*/u, "")
+    .replace(/(?:百度云网盘|百度网盘|网盘链接|网盘分享|下载链接).*$/u, "")
+    .trim();
+  return label.length <= 30 && /^[\p{L}\p{N}\s.·+\-]+$/u.test(label) ? label : "";
+}
+
+export function publishingTextKey(text: string) {
+  return text.normalize("NFKC").toLowerCase().replace(/[\p{P}\p{S}\s]/gu, "");
+}
+
+export function publishingAccessTitleIssue(title: string, resourceTitle: string) {
+  const titleIssue = zhidaoQuestionIssue(title);
+  if (titleIssue) return titleIssue;
+  const question = title.trim().normalize("NFKC");
+  const asksForAccess = /[?]$|^(?:求|想找|想要|谁有|求问)|(?:链接|地址)(?:获取|下载)$/u.test(question);
+  if (
+    question.length < 5 ||
+    !asksForAccess ||
+    !/(?:网盘|百度云)/u.test(question) ||
+    !/(?:链接|入口|地址|获取|下载|分享|转存|哪[里儿]|在哪|有吗)/u.test(question)
+  )
+    return "标题需为5～49字，写成咨询网盘链接或获取方式的问题。";
+  const name = publishingTextKey(publishingAccessName(resourceTitle));
+  const subject = publishingTextKey(question);
+  const nameCandidates = (text: string) =>
+    publishingTextKey(text.replace(/(?:百度云网盘|百度网盘|百度云|网盘|链接|获取|下载|分享)/gu, " "));
+  const fullTitle = nameCandidates(resourceTitle);
+  const containsName = name
+    ? subject.includes(name)
+    : [...nameCandidates(question)].some((_, index, chars) =>
+        index + 4 <= chars.length && fullTitle.includes(chars.slice(index, index + 4).join("")),
+      );
+  return containsName ? "" : "请在标题中写出可辨认的资源名称。";
+}
+
+export function publishingAccessIssue(
+  row: Pick<PublishingQuestion, "question" | "answer">,
+  resourceTitle: string,
+) {
+  const titleIssue = publishingAccessTitleIssue(row.question, resourceTitle);
+  if (titleIssue) return titleIssue;
+  if (/https?:\/\/|www\.|<\/?[a-z][^>]*>/i.test(row.question + row.answer))
+    return "请使用纯文字简介，完整链接将在下一步插入。";
+  if (/内容丰富|干货满满|值得收藏/u.test(row.answer))
+    return "请用具体内容替换通用套话。";
+  if (!/\p{Script=Han}/u.test(row.answer))
+    return "请填写中文素材简介。";
+  return zhidaoAnswerIssue(row.answer);
+}
+export interface PublishingTitlePreview {
+  model: string;
+  rows: {
+    keyword: string;
+    originalTitle: string;
+    title: string;
+    issue?: string;
+  }[];
 }
 export interface PublishingRecord {
   id: string;
@@ -211,6 +293,23 @@ export interface PublishingShare {
   code: string;
   expiresAt?: string;
 }
+export function publishingRecordQuestionIssue(
+  record: PublishingRecord,
+  row: Pick<PublishingQuestion, "question" | "answer">,
+) {
+  return record.generation?.answerFormat === "resource-access"
+    ? publishingAccessIssue(row, record.resource.title)
+    : publishingQuestionIssue(row, record.contentFirst || record.linkedAnswerFormat);
+}
+export function publishingCanAdoptAccessFormat(record: PublishingRecord) {
+  return (
+    !!record.contentFirst &&
+    !record.rows.some(({ reviewed }) => reviewed) &&
+    !record.links.length &&
+    !Object.keys(record.rowShares ?? {}).length &&
+    !record.publicationRunId
+  );
+}
 export function publishingSelectionRevision(records: PublishingRecord[]) {
   return JSON.stringify(
     records
@@ -242,12 +341,31 @@ export function publishingRowsWithLinks(
   record: PublishingRecord,
   rows = record.rows,
   destination?: PublishingDestination,
+  showPendingLink = false,
 ) {
   if (!record.contentFirst) return rows;
+  const image = generationResource.shape.image.safeParse(record.resource.image);
+  const cover = image.success && image.data
+    ? `\n<p><img src="${escapePublishingHtml(image.data)}" alt="${escapePublishingHtml(record.resource.title)}" /></p>`
+    : "";
   return rows.map((row, index) => {
     const share = publishingRowShare(record, row, index);
+    const href = share
+      ? escapePublishingHtml(destination?.url ?? formatShareAccessUrl(share.url, share.code))
+      : "";
+    if (record.generation?.answerFormat === "resource-access") {
+      if (!href && !showPendingLink) return row;
+      const heading = destination?.type === "landing"
+        ? "点击查看资源介绍与获取入口："
+        : "点击链接获取完整素材：";
+      const link = href ? `<a href="${href}">${href}</a>` : "独立链接待准备";
+      const intro = escapePublishingHtml(row.answer.replace(/\s+/gu, " ").trim());
+      return {
+        ...row,
+        answer: `<p><strong>${heading}</strong><br/></p>\n<p>${link}<br/></p>\n<p>${intro}</p>${cover}`,
+      };
+    }
     if (!share) return row;
-    const href = escapePublishingHtml(destination?.url ?? formatShareAccessUrl(share.url, share.code));
     const link = `<p><strong>${destination?.type === "landing" ? "点击查看资源介绍与获取入口：" : destination?.type === "redirect" ? "点击直达网盘资源：" : "点击链接获取网盘资源："}</strong><br/></p><p><a href="${href}">${href}</a><br/></p>`;
     const knowledge =
       record.generation?.topics?.find((topic) => topic.id === row.id)?.kind ===
@@ -267,7 +385,7 @@ export function publishingContentReviewed(
     record.rows.length <= publishingQuestionLimit &&
     record.generation?.status === "completed" &&
     record.rows.every(
-      (row) => row.reviewed && !!row.id && !publishingQuestionIssue(row, true),
+      (row) => row.reviewed && !!row.id && !publishingRecordQuestionIssue(record, row),
     )
   );
 }
@@ -339,6 +457,14 @@ export interface ZhidaoWorkflowContract {
   "zhidao.workflow.generateMany": {
     args: { ids: string[] };
     value: PublishingRecord[];
+  };
+  "zhidao.workflow.recheck": {
+    args: { id: string; updatedAt: string };
+    value: PublishingRecord;
+  };
+  "zhidao.workflow.previewTitles": {
+    args: { id: string; updatedAt: string; authorized: true };
+    value: PublishingTitlePreview;
   };
   "zhidao.workflow.saveRows": {
     args: z.infer<typeof savePublishingRowsSchema>;

@@ -2,6 +2,7 @@ import { QueryError } from "../ui/QueryError";
 import { ipc } from "../api/client";
 import { useEffect, useState, useRef } from "react";
 import { Button, Header, LoadingState, Notice, Panel } from "../ui/primitives";
+import { Select } from "../ui/Select";
 import { ResourcePicker, ResourceRequired } from "../resources/components";
 import {
   useAppActions,
@@ -14,6 +15,12 @@ import { Copy, Database, Download, Link2, RefreshCw } from "lucide-react";
 import { updateSelection } from "../lib/selection";
 import SplitTree from "./SplitTree";
 import type { SplitItem, SplitRun } from "../../shared/types";
+
+const splitDepthOptions = [1, 2, 3].map((value) => ({
+  value,
+  label: `${value} 级`,
+}));
+
 export default function Split() {
   const { data } = useAppData(),
     { resource, copy, select } = useAppSelection(),
@@ -21,6 +28,7 @@ export default function Split() {
     { command, notify } = useAppActions(),
     { busy } = useAppActivity();
   const initialized = useRef("");
+  const [depth, setDepth] = useState(3);
   const [readError, setReadError] = useState("");
   const [readRevision, setReadRevision] = useState(0);
   const [runId, setRunId] = useState(""),
@@ -77,6 +85,7 @@ export default function Split() {
     };
   }, [runId, data?.jobs, readRevision]);
   const current = run?.copyId === copy?.id ? run : null,
+    reading = current?.status === "pending" || current?.status === "inspecting",
     selected = current?.items.filter((i) => selectedIds.has(i.id)) ?? [],
     selectedRunning = selected.some((item) =>
       ["queued", "preflight", "verifying", "sharing", "archiving"].includes(
@@ -90,7 +99,7 @@ export default function Split() {
     <>
       <Header
         title="展开目录，勾选你想单独分享的资源。"
-        description="直接查看前三层文件与文件夹，支持独立建链，也可将选中项批量入库。"
+        description="勾选文件或文件夹后，可以独立建链或批量入库。"
       />
       <QueryError
         error={readError}
@@ -100,37 +109,39 @@ export default function Split() {
         <Panel className="split-source">
           <div className="split-source-controls">
             <ResourcePicker />
-            <Button
-              primary
-              disabled={
-                copy?.status !== "ready" ||
-                busy > 0 ||
-                (!!current &&
-                  ["pending", "inspecting"].includes(current.status))
-              }
-              onClick={async () => {
-                const r = await command(
-                  "split.preview",
-                  { copyId: copy!.id, depth: 3, mode: "all" },
-                  {
-                    text: "正在读取三级目录，此步骤不创建分享。",
-                    tone: "info",
-                  },
-                );
-                if (r) {
-                  setRunId(r.id);
-                  setRun(r);
-                  setSelectedIds(new Set());
-                  initialized.current = "";
-                }
-              }}
-            >
-              <RefreshCw size={15} />
-              {current ? "重新读取三级目录" : "读取三级目录"}
-            </Button>
+            <div className="split-read-controls">
+              <span id="split-depth-label">读取层级</span>
+              <Select
+                aria-labelledby="split-depth-label"
+                items={splitDepthOptions}
+                value={depth}
+                onValueChange={(value) => setDepth(Number(value))}
+                disabled={reading}
+              />
+              <Button
+                primary
+                disabled={copy?.status !== "ready" || busy > 0 || reading}
+                onClick={async () => {
+                  const r = await command(
+                    "split.preview",
+                    { copyId: copy!.id, depth, mode: "all" },
+                    { text: `正在读取前 ${depth} 级目录。`, tone: "info" },
+                  );
+                  if (r) {
+                    setRunId(r.id);
+                    setRun(r);
+                    setSelectedIds(new Set());
+                    initialized.current = "";
+                  }
+                }}
+              >
+                <RefreshCw size={15} />
+                {current ? "重新读取目录" : "读取目录"}
+              </Button>
+            </div>
           </div>
           <small>
-            最多展示三级、2000项资源。每个勾选项独立建链，每批最多100个。
+            根目录下的文件与文件夹算第 1 级。目录较大时可减少读取层级，每次最多读取 2000 项。
           </small>
         </Panel>
         {copy?.status !== "ready" ? (
@@ -144,7 +155,7 @@ export default function Split() {
             className="split-workspace-panel"
             extra={
               <small>
-                已就绪{" "}
+                预览范围 前 {current.depth} 级 · 已就绪{" "}
                 {current.items.filter((i) => i.status === "ready").length} 项
               </small>
             }
@@ -159,19 +170,18 @@ export default function Split() {
                     void command("job.retry", { id: current.jobId })
                   }
                 >
-                  重新读取目录
+                  重试前 {current.depth} 级
                 </Button>
               </Notice>
             ) : null}
-            {["pending", "inspecting"].includes(current.status) ? (
+            {reading ? (
               <LoadingState label="正在读取本人目录…" compact>
                 预览成功后显示预计链接数，确认后才会创建分享。
               </LoadingState>
             ) : null}
-            {current.status === "ready" &&
-            (current.depth < 3 || current.mode !== "all") ? (
+            {current.status === "ready" && current.mode !== "all" ? (
               <Notice>
-                这是历史层级预览，父目录仅作路径展示。点击“重新读取三级目录”可勾选所有层级的资源。
+                这是历史预览，部分父目录仅作路径展示。重新读取后，可勾选所选层级内的文件和文件夹。
               </Notice>
             ) : null}
             {current.items.length ? (

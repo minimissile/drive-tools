@@ -159,6 +159,13 @@ export interface AppPorts {
       url: string,
     ): Promise<import("../shared/weibo-statistics").WeiboStatisticsReading>;
   };
+  weiboCollection?: {
+    read(
+      account: import("../shared/website-accounts").WebsiteAccount,
+      request: import("../shared/weibo-collection").WeiboCollectionRequest,
+      signal: AbortSignal,
+    ): Promise<unknown>;
+  };
   baiduKeywords?: {
     run?(
       account: import("../shared/website-accounts").WebsiteAccount,
@@ -206,6 +213,10 @@ export interface AppPorts {
     openPost?(
       account: import("../shared/website-accounts").WebsiteAccount,
       url: string,
+    ): Promise<void>;
+    openWeiboAuthor?(
+      account: import("../shared/website-accounts").WebsiteAccount,
+      uid: string,
     ): Promise<void>;
     openDocument?(
       account: import("../shared/website-accounts").WebsiteAccount,

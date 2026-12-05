@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { Page } from "playwright-core";
 import {
+  loadZhihuParticipationPage,
   normalizeZhihuVisibleUrl,
   normalizeZhihuVisibleHits,
   parseZhihuSearchSnapshot,
@@ -29,6 +31,21 @@ const snapshot = (
   ...patch,
 });
 const search = { query: "PPT", kind: "question" as const, limit: 10 };
+
+test("正文导航保留实际 HTTP 状态，403 不冒充登录失效", async () => {
+  const page = {
+    goto: async () => ({ ok: () => false, status: () => 403 }),
+    url: () => question,
+  } as unknown as Page;
+  await assert.rejects(
+    loadZhihuParticipationPage(page, question, "question", "document"),
+    {
+      code: "ZHIHU_PARTICIPATION_BROWSER",
+      status: 403,
+      message: /知乎拒绝访问此页面/,
+    },
+  );
+});
 
 test("body expansion accepts only plain read-more controls staying on the same document", () => {
   for (const label of ["显示全部", "展开", "展开全文", "阅读全文\u200b"])

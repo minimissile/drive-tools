@@ -7,8 +7,9 @@ import type { DriveProvider, OwnShare } from "../core/providers/provider";
 import { QuarkProvider } from "../core/providers/quark";
 import { ShareBackfill } from "../core/share-backfill";
 import type { ShareBackfillRun } from "../shared/share-backfill";
+import { providerIds, providerSpecs } from "../shared/providers";
 import { ownedFileSource } from "../shared/owned-file-source";
-import type { RemoteFile } from "../shared/types";
+import type { Account, RemoteFile } from "../shared/types";
 import { file, fixture } from "./helpers";
 
 const folder: RemoteFile = {
@@ -38,16 +39,20 @@ const existing: RemoteFile = {
   path: "/已录入.pdf",
 };
 
-function recorded(f: Awaited<ReturnType<typeof fixture>>, files: RemoteFile[]) {
-  const account = f.app.repo.getAccount(f.account.id);
+function recorded(
+  f: Awaited<ReturnType<typeof fixture>>,
+  files: RemoteFile[],
+  account = f.app.repo.getAccount(f.account.id),
+) {
   for (const item of files) {
     const timestamp = now();
     f.app.db.run(
-      "INSERT INTO resources(id,title,source_url,source_key,provider,category,tags,summary,source_kind,created_at,updated_at) VALUES(?,?,?,?,'quark','资料','[]','','owned',?,?)",
+      "INSERT INTO resources(id,title,source_url,source_key,provider,category,tags,summary,source_kind,created_at,updated_at) VALUES(?,?,?,?,?,'资料','[]','','owned',?,?)",
       item.id,
       item.name,
-      ownedFileSource("quark", account.id, account.uid!, item.id),
+      ownedFileSource(account.provider, account.id, account.uid!, item.id),
       item.id,
+      account.provider,
       timestamp,
       timestamp,
     );
@@ -65,6 +70,122 @@ function recorded(f: Awaited<ReturnType<typeof fixture>>, files: RemoteFile[]) {
   }
   return account;
 }
+
+test("其他网盘可补录同一资源的本人副本，已返回的分享ID可只读恢复", async () => {
+  for (const provider of providerIds.filter((id) => id !== "quark")) {
+    const f = await fixture();
+    try {
+      const account = (await f.app.invoke("account.add", {
+        provider,
+        alias: provider,
+      })) as Account;
+      await f.app.invoke("account.check", { id: account.id });
+      const owner = f.app.repo.getAccount(account.id);
+      const resource = {
+        ...file,
+        id: "resource-" + provider,
+        name: "资料.pdf",
+        path: "/资料.pdf",
+      };
+      recorded(f, [resource], owner);
+      const original = f.app.repo.getAccount(f.account.id);
+      const timestamp = now();
+      const otherUrl = "https://pan.quark.cn/s/otherdisk";
+      f.app.db.run(
+        `INSERT INTO copies(id,resource_id,account_id,directory,files,status,owner_uid,verified_at,created_at,updated_at,
+        share_id,share_url,share_owner_uid,share_verified_at) VALUES(?,?,?,'/',?,'ready',?,?,?,?,?,?,?,?)`,
+        "quark-copy",
+        resource.id,
+        original.id,
+        JSON.stringify([resource]),
+        original.uid,
+        timestamp,
+        timestamp,
+        timestamp,
+        "quark-share",
+        otherUrl,
+        original.uid,
+        timestamp,
+      );
+      const privateCode = provider === "baidu" || provider === "uc";
+      const share: OwnShare = {
+        id: "own-results",
+        url:
+          provider === "cmcc"
+            ? "https://yun.139.com/shareweb/#/w/i/own-results"
+            : `https://${providerSpecs[provider].shareHost}/s/own-results`,
+        code: "",
+        ownerUid: owner.uid!,
+      };
+      let creates = 0;
+      let reads = 0;
+      const create: NonNullable<
+        DriveProvider["createShareWithOptions"]
+      > = async (_account, _files, _title, options, onCreated) => {
+        assert.equal(options.expiresInDays, 0);
+        if (privateCode) assert.match(options.extractionCode!, /^[a-f0-9]{4}$/);
+        else assert.equal(options.extractionCode, undefined);
+        creates++;
+        share.code =
+          options.extractionCode ?? (provider === "cmcc" ? "a123" : "");
+        await onCreated?.(share);
+        if (provider === "baidu" || provider === "cmcc")
+          throw new Error("读取建链结果时断开");
+        return share;
+      };
+      Object.assign(f.provider, {
+        list: async () => [resource],
+        findOwnShare: async (
+          _account: Account,
+          _files: RemoteFile[],
+          options: { complete?: boolean },
+        ) => {
+          assert.equal(options.complete, true);
+          return null;
+        },
+        createShareWithOptions: create,
+        readCreatedShare: async (_account: Account, id: string) => {
+          assert.equal(id, share.id);
+          reads++;
+          return share;
+        },
+        verifyShareWithOptions: async (
+          _account: Account,
+          id: string,
+          files: RemoteFile[],
+        ) => id === share.id && files[0]?.id === resource.id,
+      });
+      assert.deepEqual(f.app.shareBackfill.preview({ accountId: owner.id }), {
+        existing: 0,
+        pending: 1,
+        unavailable: 0,
+        skipped: 0,
+      });
+      const run = (await f.app.invoke("shareBackfill.start", {
+        accountId: owner.id,
+        confirmed: true,
+      })) as ShareBackfillRun;
+      await eventually(() => !f.app.shareBackfill.isBusy);
+      if (provider === "baidu" || provider === "cmcc") {
+        assert.equal(f.app.shareBackfill.current(owner.id)?.status, "blocked");
+        assert.equal((await f.app.shareBackfill.recheck(run.id)).created, 1);
+        assert.equal(reads, 1);
+      }
+      assert.equal(creates, 1);
+      assert.equal(
+        f.app.repo.getCopy("copy-" + resource.id).shareUrl,
+        share.url,
+      );
+      assert.equal(f.app.repo.getCopy("quark-copy").shareUrl, otherUrl);
+      assert.equal(
+        f.app.shareBackfill.preview({ accountId: owner.id }).existing,
+        1,
+      );
+    } finally {
+      await f.cleanup();
+    }
+  }
+});
 
 async function eventually(check: () => boolean) {
   for (let tries = 0; tries < 500; tries++) {
@@ -189,10 +310,12 @@ test("恢复补录时，按实际文件名跳过图片和无中文文件，且�
     };
     Object.assign(f.provider, {
       list: async () => [eligible, image, numericVideo],
-      ownShareLookup: async () => async ([item]: RemoteFile[]) => {
-        lookedUp.push(item.id);
-        return null;
-      },
+      ownShareLookup:
+        async () =>
+        async ([item]: RemoteFile[]) => {
+          lookedUp.push(item.id);
+          return null;
+        },
       createShareWithOptions: create,
     });
 
@@ -216,7 +339,9 @@ test("恢复补录时，按实际文件名跳过图片和无中文文件，且�
     assert.equal(f.app.repo.getCopy("copy-image").shareUrl, null);
     assert.equal(f.app.repo.getCopy("copy-video").shareUrl, null);
     assert.ok(
-      result.logs.some((log) => /预览图\.JPG.*图片文件，已跳过/.test(log.message)),
+      result.logs.some((log) =>
+        /预览图\.JPG.*图片文件，已跳过/.test(log.message),
+      ),
     );
     assert.ok(
       result.logs.some((log) =>

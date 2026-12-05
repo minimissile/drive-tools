@@ -92,6 +92,17 @@ export function createZhidaoWorkflowHandlers({
     },
     "zhidao.workflow.generateMany": (raw) =>
       zhidaoWorkflow.generateMany(ids.parse(raw).ids),
+    "zhidao.workflow.recheck": (raw) => {
+      const { id, updatedAt } = publishingIdSchema
+        .extend({ updatedAt: z.string().datetime() }).parse(raw);
+      return zhidaoWorkflow.recheck(id, updatedAt);
+    },
+    "zhidao.workflow.previewTitles": (raw) => {
+      const { id, updatedAt } = publishingIdSchema
+        .extend({ updatedAt: z.string().datetime(), authorized: z.literal(true) })
+        .parse(raw);
+      return zhidaoWorkflow.previewTitles(id, updatedAt);
+    },
     "zhidao.workflow.saveRows": (raw) => {
       const v = savePublishingRowsSchema.parse(raw);
       return zhidaoWorkflow.saveRows(v.id, v.rows, v.generationId ?? "");

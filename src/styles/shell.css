@@ -4,9 +4,6 @@
   height: 100dvh;
   overflow: hidden;
 }
-.app-shell.app-shell--analysis {
-  grid-template-columns: minmax(0, 1fr);
-}
 .sidebar {
   background: var(--sidebar);
   border-right: 1px solid var(--line);
@@ -14,9 +11,6 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-}
-.sidebar[hidden] {
-  display: none;
 }
 .brand {
   display: flex;

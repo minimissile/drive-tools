@@ -51,8 +51,8 @@ export function createTiebaResourceDiscoveryHandlers({
       return tiebaResourceDiscovery.oldTraffic(page, view, resource);
     },
     "tieba.discovery.trafficPosts": (input) => {
-      const { page, view, resource, sort, direction } = tiebaTrafficPostsPageSchema.parse(input);
-      return tiebaResourceDiscovery.trafficPosts(page, view, resource, sort, direction);
+      const { page, view, resource, sort, direction, query, publishedBefore } = tiebaTrafficPostsPageSchema.parse(input);
+      return tiebaResourceDiscovery.trafficPosts(page, view, resource, sort, direction, query, publishedBefore);
     },
     "tieba.discovery.setResourceRecorded": (input) => {
       const { id, recorded } = tiebaTrafficResourceMarkSchema.parse(input);

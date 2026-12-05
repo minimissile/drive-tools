@@ -93,6 +93,10 @@
   margin-bottom: 8px;
 }
 
+.tieba-traffic-search {
+  width: 180px;
+}
+
 .tieba-discovery-rule-group {
   min-width: 0;
   margin: 8px 0 0;
@@ -216,7 +220,7 @@
 }
 
 .tieba-traffic-table .tieba-traffic-action {
-  width: 112px;
+  width: 124px;
 }
 
 .tieba-traffic-row-actions {
@@ -224,6 +228,20 @@
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
+}
+
+.button.tieba-traffic-delete-button {
+  white-space: nowrap;
+}
+
+.button.tieba-traffic-delete-button:not(:disabled) {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+
+.button.tieba-traffic-delete-button:hover:not(:disabled) {
+  background: var(--amber-bg);
+  border-color: var(--amber);
 }
 
 .tieba-traffic-table .tieba-traffic-mark {

@@ -25,6 +25,7 @@ export const tiebaTopicImageButtonSelector =
   "#tb_rich_poster_container .edui-btn-image";
 export const tiebaTopicLocalUploadSelector =
   "#tb_rich_poster_container .edui-dialog-container .edui-dropdown-menu.edui-popup .layer_btn_list .from_upload .pic_upload_container";
+const receiptLinkHosts = Object.keys(shareLinkHosts);
 export const tiebaTopicPageScript = String.raw`(() => {
   const base = ${tiebaParticipationPageScript};
   const visible = el => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
@@ -32,13 +33,17 @@ export const tiebaTopicPageScript = String.raw`(() => {
   const root = document.getElementById('tb_rich_poster_container');
   const files = root ? [...root.querySelectorAll('input[type="file"]')] : [];
   const editor = root?.querySelector('#ueditor_replace, textarea[name="content"]');
+  const imageSource = img => {
+    const source = img.getAttribute('src')?.trim() || '';
+    return source.startsWith('//') ? img.src : source;
+  };
   return {...base,
     topicTitleCount: titles.length, topicTitle: titles[0]?.value || '',
     topicTitleDisabled: !!titles[0] && (titles[0].disabled || titles[0].getAttribute('aria-disabled') === 'true'),
     topicFileCount: files.length, topicFileMultiple: !!files[0]?.multiple,
     topicImageButtonCount: [...document.querySelectorAll('${tiebaTopicImageButtonSelector}')].filter(visible).length,
-    topicEditorImages: editor ? [...editor.querySelectorAll('img')].map(i=>i.getAttribute('src') || '') : [],
-    topicUploading: !!root?.querySelector('.uploading, .upload_loading, [aria-busy="true"]'),
+    topicEditorImages: editor ? [...editor.querySelectorAll('img')].map(imageSource) : [],
+    topicUploading: root ? [...root.querySelectorAll('.uploading, .upload_loading, [aria-busy="true"]')].some(visible) : false,
     topicUnsupported: !!editor?.querySelector('video, audio, iframe') || !!root?.querySelector('input[type="checkbox"]:checked, [data-paid="true"]'),
     topicReview: /(?:帖子|主题|发布内容).{0,20}(?:审核中|等待审核|审核通过后)|(?:发布成功|发表成功).{0,20}(?:审核)/.test(base.statusText),
     topicPosts: [...new Set(document.querySelectorAll('#j_p_postlist .l_post[data-field], #pb_content .l_post[data-field]'))].map(el=>{
@@ -64,14 +69,16 @@ export const tiebaTopicPageScript = String.raw`(() => {
         if(node.tagName==='BR')return '\n';
         if(node.tagName==='A'){
           const label=(node.innerText||node.textContent||'').trim(),href=(node.getAttribute('href')||'').trim();
-          if((label==='网页链接'||label==='网盘链接')&&directShare(href)){replacedLinkHrefs.push(href);return href;}
+          const target=(label==='网页链接'||label==='网盘链接')
+            ? (${readTiebaReceiptLinkTarget.toString()})(href, ${JSON.stringify(receiptLinkHosts)}) : null;
+          if(target&&directShare(target)){replacedLinkHrefs.push(target);return target;}
         }
         const value=[...node.childNodes].map(linkedText).join('');
         return /^(block|flex|grid|list-item|table.*)$/.test(style.display)?'\n'+value+'\n':value;
       };
       const linkText=body?linkedText(body).trim():'';
       const date=String(data?.content?.date || [...el.querySelectorAll('.post-tail-wrap .tail-info')].map(n=>n.textContent||'').find(v=>/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?$/.test(v.trim())) || '');
-      return {data,createdAt:date,text:(body?.innerText || body?.textContent || '').trim(),links,linkText,replacedLinkHrefs,images:body?[...body.querySelectorAll('img')].filter(i=>!/face|emotion/.test(i.getAttribute('src')||'')).map(i=>i.getAttribute('src')||''):[],truncated:!body||!!el.querySelector('.j_content_fold,[data-truncated="true"],.j_content_hide')||!!body?.querySelector('video,audio,iframe')};
+      return {data,createdAt:date,text:(body?.innerText || body?.textContent || '').trim(),links,linkText,replacedLinkHrefs,images:body?[...body.querySelectorAll('img')].map(imageSource).filter(url=>!/face|emotion/.test(url)):[],truncated:!body||!!el.querySelector('.j_content_fold,[data-truncated="true"],.j_content_hide')||!!body?.querySelector('video,audio,iframe')};
     })};
 })()`;
 export interface TiebaTopicPageSnapshot extends TiebaParticipationPageSnapshot {
@@ -124,12 +131,16 @@ export function topicOwnCandidates(
   }
   return [...ids];
 }
-export function topicCreationTime(s: TiebaTopicPageSnapshot) {
+export function topicMatchesSubmissionTime(
+  s: TiebaTopicPageSnapshot,
+  submittedAt: string,
+) {
   const originals = s.topicPosts.filter(
     (p) => Number(record(record(p.data).content).post_no) === 1,
   );
-  if (originals.length !== 1) return null;
+  if (originals.length !== 1) return false;
   const value = originals[0].createdAt.trim();
+  const minuteOnly = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/u.test(value);
   let time: number;
   if (/^\d{10}$/u.test(value)) time = Number(value) * 1000;
   else if (/^\d{13}$/u.test(value)) time = Number(value);
@@ -137,8 +148,10 @@ export function topicCreationTime(s: TiebaTopicPageSnapshot) {
     time = Date.parse(value.replace(" ", "T") + "+08:00");
   else if (/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(value))
     time = Date.parse(value);
-  else return null;
-  return Number.isFinite(time) ? time : null;
+  else return false;
+  // The legacy first floor may only report the minute of publication.
+  return time <= Date.now() + 5000 &&
+    time + (minuteOnly ? 59999 : 0) >= Date.parse(submittedAt) - 5000;
 }
 export const topicText = (v: string) =>
   v.normalize("NFKC").replace(/\s+/gu, " ").trim();
@@ -199,7 +212,7 @@ export function assertTopicEditor(
   uid: string,
   p: TiebaTopicPayload,
   filled = false,
-  uploaded: { sha256: string; url: string }[] = [],
+  uploaded: TiebaTopicReceipt["images"] | number = [],
 ) {
   assertTopicForum(s, uid, p);
   if (
@@ -232,16 +245,17 @@ export function assertTopicEditor(
       "发布按钮包含未识别目标，已停止。",
     );
   if (filled) {
+    const imageCount = typeof uploaded === "number" ? uploaded : uploaded.length;
     if (
       topicText(s.topicTitle) !== topicText(p.title) ||
       topicText(s.editorText) !== topicText(p.body) ||
-      s.topicEditorImages.length !== uploaded.length ||
-      s.topicEditorImages.some(
+      s.topicEditorImages.length !== imageCount ||
+      (typeof uploaded !== "number" && s.topicEditorImages.some(
         (v) =>
           !uploaded.some(
             (i) => officialTiebaImage(i.url) === officialTiebaImage(v),
           ),
-      )
+      ))
     )
       throw new AppError(
         "TIEBA_TOPIC_EDITOR_CHANGED",
@@ -292,6 +306,10 @@ export function tiebaReceiptLinkLabel(label: string) {
 
 /** Read the official wrapper's destination without opening it. */
 export function tiebaReceiptLinkTarget(href: string) {
+  return readTiebaReceiptLinkTarget(href, receiptLinkHosts);
+}
+
+function readTiebaReceiptLinkTarget(href: string, hosts: readonly string[]) {
   const url = URL.parse(href);
   if (
     !url ||
@@ -320,7 +338,7 @@ export function tiebaReceiptLinkTarget(href: string) {
     !share.username &&
     !share.password &&
     !share.port &&
-    Object.hasOwn(shareLinkHosts, share.hostname)
+    hosts.includes(share.hostname)
     ? target
     : null;
 }
@@ -380,12 +398,13 @@ export function topicReceipt(
     !pid ||
     post.truncated ||
     tiebaObjectId(author.user_id ?? author.id) !== uid ||
-    receiptBody === null ||
-    post.images.length !== p.images.length ||
-    images.length !== p.images.length
+    receiptBody === null
   )
     return null;
-  if (
+  const verifyImages = p.imagePolicy !== "inserted";
+  if (verifyImages && (
+    post.images.length !== p.images.length ||
+    images.length !== p.images.length ||
     new Set(images.map((i) => i.sha256)).size !== p.images.length ||
     p.images.some((i) => !images.some((v) => v.sha256 === i.sha256)) ||
     images.some(
@@ -396,7 +415,7 @@ export function topicReceipt(
         ),
     ) ||
     post.images.some((v) => !officialTiebaImage(v))
-  )
+  ))
     return null;
   return {
     status: "verified",
@@ -407,8 +426,10 @@ export function topicReceipt(
     authorUid: uid,
     title: s.title,
     body: receiptBody,
-    images,
+    images: verifyImages ? images : [],
     checkedAt: new Date().toISOString(),
-    message: "官网首帖已核实原账号、主题ID、首帖ID及图文。",
+    message: verifyImages
+      ? "官网首帖已核实原账号、主题ID、首帖ID及图文。"
+      : "官网首帖已核实原账号、主题ID、首帖ID及正文。",
   };
 }

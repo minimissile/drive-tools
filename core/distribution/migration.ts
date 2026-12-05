@@ -5,6 +5,53 @@ import {
   distributionNoteLimit,
 } from "../../shared/distribution";
 
+export function legacyDistributionShareIndexes(db: DatabaseSync) {
+  const indexedColumns = db.prepare("SELECT name FROM pragma_index_info(?)");
+  return db.prepare(`
+    SELECT name FROM pragma_index_list('distribution_tasks') WHERE "unique"=1
+  `).all().map(({ name }) => String(name)).filter((name) => {
+    const columns = indexedColumns.all(name).map((column) => column.name);
+    return columns.length === 2 && columns.includes("platform_id") && columns.includes("share_record_id");
+  });
+}
+
+/** Only active sources must be unique. Each older link keeps its own task and receipt. */
+export function repairDistributionShareHistory(db: DatabaseSync, legacyIndexes: readonly string[]) {
+  const schemaObjects = db.prepare(`
+    SELECT name,sql FROM sqlite_schema WHERE tbl_name='distribution_tasks'
+      AND type IN ('index','trigger') AND sql IS NOT NULL
+    ORDER BY type,name
+  `).all();
+  db.exec(`
+    CREATE TABLE distribution_tasks_rebuilt(
+      id TEXT PRIMARY KEY,platform_id TEXT NOT NULL,share_record_id TEXT NOT NULL,
+      resource_id TEXT NOT NULL,copy_id TEXT NOT NULL,split_item_id TEXT,
+      title TEXT NOT NULL,provider TEXT NOT NULL,share_key TEXT NOT NULL,share_url TEXT NOT NULL,
+      share_version INTEGER NOT NULL,status TEXT NOT NULL,message TEXT NOT NULL DEFAULT '',
+      batch_id TEXT,submitted_at TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+      accepted_at TEXT,result_reference TEXT NOT NULL DEFAULT '',yiso_has_code INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(platform_id,share_key)
+    );
+    INSERT INTO distribution_tasks_rebuilt(rowid,id,platform_id,share_record_id,resource_id,copy_id,split_item_id,
+      title,provider,share_key,share_url,share_version,status,message,batch_id,submitted_at,
+      created_at,updated_at,accepted_at,result_reference,yiso_has_code)
+    SELECT rowid,id,platform_id,share_record_id,resource_id,copy_id,split_item_id,
+      title,provider,share_key,share_url,share_version,status,message,batch_id,submitted_at,
+      created_at,updated_at,accepted_at,result_reference,yiso_has_code FROM distribution_tasks;
+    DROP TABLE distribution_tasks;
+    ALTER TABLE distribution_tasks_rebuilt RENAME TO distribution_tasks;
+  `);
+  for (const { name, sql } of schemaObjects) {
+    if (!legacyIndexes.includes(String(name))) db.exec(String(sql));
+  }
+  if (
+    db.prepare("PRAGMA foreign_key_check(distribution_task_sources)").get() ||
+    db.prepare("PRAGMA foreign_key_check(distribution_attempts)").get()
+  ) {
+    throw new Error("分发记录索引升级失败，关联记录未通过校验。");
+  }
+}
+
 export function compactDistributionRecords(db: DatabaseSync) {
   db.exec(`
     ALTER TABLE distribution_tasks ADD COLUMN result_reference TEXT NOT NULL DEFAULT '';

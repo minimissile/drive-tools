@@ -8,7 +8,6 @@ import type { BilibiliContract } from "./bilibili";
 import type { ResourceCatalogContract } from "./resource-catalog";
 import type { BaiduDiscoveryContract } from "./baidu-discovery";
 import type { DevSessionContract } from "./dev-sessions";
-import type { WorkbenchWindowContract } from "./workbench-windows";
 import type { DevUpdateContract } from "./dev-updates";
 import type { ResourceAnswerContract } from "./resource-answers";
 import type { ResourceDeletionContract } from "./resource-deletion";
@@ -57,6 +56,7 @@ import type { WeiboMarketingContract } from "./weibo-marketing";
 import type { WeiboPostsContract } from "./weibo-posts";
 import type { WeiboStatisticsContract } from "./weibo-statistics";
 import type { WeiboWorkspaceContract } from "./weibo-workspace";
+import type { WeiboCollectionContract } from "./weibo-collection";
 import type {
   AppSnapshot,
   BrowserBinding,
@@ -128,7 +128,6 @@ export interface IpcContract
     BilibiliContract,
     BaiduDiscoveryContract,
     DevSessionContract,
-    WorkbenchWindowContract,
     DevUpdateContract,
     ResourceCatalogContract,
     SmzdmContract,
@@ -150,6 +149,7 @@ export interface IpcContract
     TiebaPostStatsContract,
     TiebaAnalysisContract,
     TiebaResourceDiscoveryContract,
+    WeiboCollectionContract,
     ZhihuParticipationContract,
     IntelligentOperationsContract,
     PipixContract,
@@ -352,6 +352,10 @@ export const queryMethods = [
   "tieba.postStats.today",
   "tieba.postStats.snapshot",
   "tieba.discovery.snapshot",
+  "weibo.collection.overview",
+  "weibo.collection.automatic",
+  "weibo.collection.list",
+  "weibo.collection.get",
   "tieba.discovery.tasks",
   "tieba.analysis.forumCache",
   "tieba.discovery.potential",

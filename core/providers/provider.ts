@@ -170,7 +170,11 @@ export interface DriveProvider {
     options: ShareCreationOptions,
     code?: string,
   ): Promise<OwnShare | null>;
-  findOwnShare(account: Account, files: RemoteFile[]): Promise<OwnShare | null>;
+  findOwnShare(
+    account: Account,
+    files: RemoteFile[],
+    options?: { complete?: boolean },
+  ): Promise<OwnShare | null>;
   ownShareLookup?(
     account: Account,
     signal?: AbortSignal,

@@ -39,46 +39,28 @@
   gap: 8px 16px;
   flex-shrink: 0;
 }
-.autocare-config > summary {
-  display: flex;
-  align-items: baseline;
-  gap: 16px;
-  cursor: pointer;
-  list-style: none;
+.autocare-setup h2 {
+  font-size: 15px;
+  margin: 0 0 16px;
 }
-.autocare-config > summary::-webkit-details-marker {
-  display: none;
+.autocare-setup h3 small,
+.autocare-setup-options summary small {
+  margin-left: 12px;
+  font-weight: 400;
 }
-.autocare-config > summary::after {
-  content: "展开设置";
-  margin-left: auto;
-  color: var(--blue);
-  white-space: nowrap;
-  font-size: 12px;
+.autocare-setup-options {
+  display: grid;
+  gap: 12px;
 }
-.autocare-config[open] > summary::after {
-  content: "收起设置";
-}
-.autocare-config > summary strong {
-  font-size: 14px;
-}
-.autocare-config > summary span {
-  color: var(--muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-.autocare-config-content {
-  border-top: 1px solid var(--line);
-  margin-top: 12px;
-  padding-top: 12px;
-}
-.autocare-config-toolbar {
+.autocare-setup-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 16px;
-  font-size: 12px;
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 12px;
+  font-size: 13px;
 }
 .autocare-operation-group {
   display: grid;
@@ -279,10 +261,6 @@
 .autocare-records > summary {
   margin: 0 0 12px 4px;
 }
-.autocare-source-settings {
-  margin-top: 16px;
-}
-
 .autocare-log-options > summary {
   cursor: pointer;
   color: var(--muted);

@@ -60,6 +60,20 @@ export const publishingDraftSchema = z
       draft.flowVersion === 2 ? draft.step : draft.step >= 2 ? 2 : draft.step,
   }));
 export type PublishingDraft = z.infer<typeof publishingDraftSchema>;
+export const publishingDraftKey = (workspace: string) =>
+  `panxu-zhidao-publishing-workflow:${workspace}`;
+export const emptyPublishingDraft: PublishingDraft = {
+  flowVersion: 2,
+  step: 0,
+  accountId: "",
+  rows: [],
+  activeKey: "",
+  pendingReviews: [],
+  reviewVersions: {},
+  keywordBatchId: "",
+  keywordBatchApplied: [],
+  uploadResourceIds: [],
+};
 export const publishingReviewDraftSchema = z.object({
   rows: z.array(publishingQuestionSchema).max(100),
 });
@@ -93,6 +107,9 @@ export function publishingInput(row: PublishingDraftRow) {
     keywords: parseResourceKeywordText(row.keywords.text),
   });
 }
+export const publishingSharePath = (link: string) =>
+  URL.parse(link)?.pathname.replace(/\/$/, "");
+
 export function resourceEntryIssue(rows: PublishingDraftRow[]) {
   if (!rows.length) return "请至少录入一份资源。";
   const seen = new Set<string>();
@@ -102,7 +119,7 @@ export function resourceEntryIssue(rows: PublishingDraftRow[]) {
       .safeParse(row);
     if (!result.success)
       return `第${index + 1}行：${result.error.issues[0].message}`;
-    const link = new URL(row.link).pathname.replace(/\/$/, "");
+    const link = publishingSharePath(row.link)!;
     if (seen.has(link))
       return `第${index + 1}行与已有资源链接重复，请保留一份。`;
     seen.add(link);

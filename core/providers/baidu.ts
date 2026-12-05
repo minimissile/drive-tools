@@ -613,8 +613,10 @@ export class BaiduProvider implements DriveProvider {
   private async ownRows(
     account: Account,
     found?: (row: JsonObject) => boolean,
+    complete = false,
   ) {
     const rows: JsonObject[] = [];
+    const seen = new Set<string>();
     for (let page = 1; page <= 30; page++) {
       const result = await this.request(account, "/share/record", {
         page,
@@ -629,7 +631,20 @@ export class BaiduProvider implements DriveProvider {
         );
       rows.push(...result.list);
       if (found && result.list.some(found)) break;
-      if (result.list.length < 100) break;
+      if (!complete) {
+        if (result.list.length < 100) break;
+        continue;
+      }
+      const total = numericCount(result.total ?? result.total_count);
+      for (const row of result.list) {
+        const key = String(row.shareId ?? row.shareid ?? "");
+        if (!key || seen.has(key))
+          throw new AppError("INCOMPLETE_SHARE_HISTORY", "百度本人分享记录分页异常。");
+        seen.add(key);
+      }
+      if (total == null ? result.list.length < 100 : rows.length >= total) break;
+      if (!result.list.length || page === 30)
+        throw new AppError("INCOMPLETE_SHARE_HISTORY", "百度本人分享记录未读完。");
     }
     return rows;
   }
@@ -897,12 +912,16 @@ export class BaiduProvider implements DriveProvider {
       ...(expiresAt !== undefined ? { expiresAt } : {}),
     };
   }
-  async findOwnShare(account: Account, files: RemoteFile[]) {
+  async findOwnShare(
+    account: Account,
+    files: RemoteFile[],
+    options?: { complete?: boolean },
+  ) {
     const matches = (row: JsonObject) =>
       this.matches(row, files) &&
       Number(row.status ?? 0) === 0 &&
       !limitedBaiduShare(row);
-    const row = (await this.ownRows(account, matches)).find(matches);
+    const row = (await this.ownRows(account, matches, options?.complete)).find(matches);
     if (!row) return null;
     const link = row.shortlink ?? row.link;
     if (!link)

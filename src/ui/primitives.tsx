@@ -192,6 +192,7 @@ export function SearchField({
   label = placeholder,
   className = "",
   loading = false,
+  maxLength,
 }: {
   value: string;
   onChange(value: string): void;
@@ -199,6 +200,7 @@ export function SearchField({
   label?: string;
   className?: string;
   loading?: boolean;
+  maxLength?: number;
 }) {
   const input = useRef<HTMLInputElement>(null);
   return (
@@ -213,6 +215,7 @@ export function SearchField({
         aria-label={label}
         aria-busy={loading}
         type="search"
+        maxLength={maxLength}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}

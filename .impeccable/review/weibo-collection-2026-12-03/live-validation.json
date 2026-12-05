@@ -1,0 +1,232 @@
+{
+  "windowId": "ed159b6c-bfa5-4a51-9b0e-214c5ab3fa7a",
+  "verifiedAt": "2026-12-03T06:11:43.549Z",
+  "runningRevision": 115,
+  "environmentAccountId": "web_e1dfa9f2-f222-4d79-bca2-73e9a1c16b75",
+  "results": [
+    {
+      "kind": "links",
+      "jobId": "wc_e9859a82-7e1d-4dba-a5c7-6f11f236a1ec",
+      "status": "completed",
+      "total": 1,
+      "posts": [
+        {
+          "id": "5371978517055667",
+          "authorId": "7700761013",
+          "textLength": 49,
+          "metrics": {
+            "reads": {
+              "value": null,
+              "display": null
+            },
+            "likes": {
+              "value": 103,
+              "display": "103"
+            },
+            "comments": {
+              "value": 26,
+              "display": "26"
+            },
+            "reposts": {
+              "value": 0,
+              "display": "0"
+            }
+          },
+          "uniqueDriveLinks": 2,
+          "providers": [
+            "baidu",
+            "xunlei"
+          ],
+          "commentScope": "partial"
+        }
+      ]
+    },
+    {
+      "kind": "author",
+      "jobId": "wc_ee78cdb9-7439-4157-a766-ac92e8c72c6d",
+      "status": "completed",
+      "total": 3,
+      "posts": [
+        {
+          "id": "5372011783130382",
+          "authorId": "7700761013",
+          "textLength": 160,
+          "metrics": {
+            "reads": {
+              "value": null,
+              "display": null
+            },
+            "likes": {
+              "value": 60,
+              "display": "60"
+            },
+            "comments": {
+              "value": 23,
+              "display": "23"
+            },
+            "reposts": {
+              "value": 0,
+              "display": "0"
+            }
+          },
+          "uniqueDriveLinks": 2,
+          "providers": [
+            "baidu",
+            "xunlei"
+          ],
+          "commentScope": "partial"
+        },
+        {
+          "id": "5371978517055667",
+          "authorId": "7700761013",
+          "textLength": 49,
+          "metrics": {
+            "reads": {
+              "value": null,
+              "display": null
+            },
+            "likes": {
+              "value": 103,
+              "display": "103"
+            },
+            "comments": {
+              "value": 26,
+              "display": "26"
+            },
+            "reposts": {
+              "value": 0,
+              "display": "0"
+            }
+          },
+          "uniqueDriveLinks": 2,
+          "providers": [
+            "baidu",
+            "xunlei"
+          ],
+          "commentScope": "partial"
+        },
+        {
+          "id": "5204942916944045",
+          "authorId": "7700761013",
+          "textLength": 72,
+          "metrics": {
+            "reads": {
+              "value": null,
+              "display": null
+            },
+            "likes": {
+              "value": 502,
+              "display": "502"
+            },
+            "comments": {
+              "value": 203,
+              "display": "203"
+            },
+            "reposts": {
+              "value": 0,
+              "display": "0"
+            }
+          },
+          "uniqueDriveLinks": 0,
+          "providers": [],
+          "commentScope": "partial"
+        }
+      ]
+    },
+    {
+      "kind": "search",
+      "jobId": "wc_42950511-006d-4690-b332-207af28ebf42",
+      "status": "completed",
+      "total": 3,
+      "posts": [
+        {
+          "id": "5369936463793018",
+          "authorId": "7599259501",
+          "textLength": 101,
+          "metrics": {
+            "reads": {
+              "value": null,
+              "display": null
+            },
+            "likes": {
+              "value": 60,
+              "display": "60"
+            },
+            "comments": {
+              "value": 2,
+              "display": "2"
+            },
+            "reposts": {
+              "value": 1,
+              "display": "1"
+            }
+          },
+          "uniqueDriveLinks": 1,
+          "providers": [
+            "xunlei"
+          ],
+          "commentScope": "exhausted"
+        },
+        {
+          "id": "5368481327352662",
+          "authorId": "4091355738",
+          "textLength": 71,
+          "metrics": {
+            "reads": {
+              "value": null,
+              "display": null
+            },
+            "likes": {
+              "value": 27,
+              "display": "27"
+            },
+            "comments": {
+              "value": 5,
+              "display": "5"
+            },
+            "reposts": {
+              "value": 0,
+              "display": "0"
+            }
+          },
+          "uniqueDriveLinks": 3,
+          "providers": [
+            "baidu",
+            "quark"
+          ],
+          "commentScope": "exhausted"
+        },
+        {
+          "id": "5360757282966894",
+          "authorId": "5951637406",
+          "textLength": 42,
+          "metrics": {
+            "reads": {
+              "value": null,
+              "display": null
+            },
+            "likes": {
+              "value": 597,
+              "display": "597"
+            },
+            "comments": {
+              "value": 54,
+              "display": "54"
+            },
+            "reposts": {
+              "value": 4,
+              "display": "4"
+            }
+          },
+          "uniqueDriveLinks": 1,
+          "providers": [
+            "baidu"
+          ],
+          "commentScope": "partial"
+        }
+      ]
+    }
+  ],
+  "publishingInvoked": false,
+  "paidCallsInvoked": false
+}

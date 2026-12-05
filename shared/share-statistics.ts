@@ -54,7 +54,7 @@ export interface ShareStatsFilter {
   accountId?: string;
   query: string;
   scope: "all" | "managed";
-  state: "all" | ShareState | "missing";
+  state: "all" | ShareState | "firstSync" | "missing";
   sort: MetricName | "createdAt";
   page: number;
   pageSize: number;

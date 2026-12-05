@@ -116,7 +116,12 @@ export function parseBaiduKeywordResponse(
   input: BaiduKeywordInput,
   response: { status: number; body: string; userId: string },
 ): BaiduKeywordResult {
-  if ([401, 403].includes(response.status))
+  if (response.status === 403)
+    throw new AppError(
+      "BAIDU_VERIFICATION_REQUIRED",
+      "百度营销暂时拒绝请求，可能需要安全验证或功能权限；已保留登录 token，请在官方窗口处理后重试。",
+    );
+  if (response.status === 401)
     throw new AppError(
       "BAIDU_LOGIN_REQUIRED",
       "百度营销会话已失效，请打开登录窗口完成验证。",

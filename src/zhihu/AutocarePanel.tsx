@@ -42,7 +42,7 @@ export default function AutocarePanel({
     <div className="autocare">
       <Header
         title="知乎自动养号"
-        description="启动后2小时内自动安排任务，在这里查看截止时间、下一步与运行结果。"
+        description="每轮选择参与账号和操作，启动后查看排期与执行日志。"
         action={
           <Button size="compact" onClick={() => openAdvanced()}>
             历史与高级功能
@@ -92,35 +92,25 @@ function AutocareControl({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const lock = useRef(false);
-  const cfg = draft.value.config,
-    stale = draft.value.revision !== s.revision;
-  const savedConfig = autocareConfigSchema.parse(s.config);
-  const run = getAutocareRunView(s);
-  const changed = Object.entries(savedConfig).some(
-    ([key, value]) =>
-      JSON.stringify(cfg[key as keyof AutocareConfig] ?? value) !==
-      JSON.stringify(value),
+  const availableIds = new Set(
+    s.accounts
+      .filter((a) => a.uid && a.engine === "bitbrowser")
+      .map((a) => a.id),
   );
-  const requiresBackendUpdate =
-    !run.supported ||
-    (!s.todayPlan &&
-      JSON.stringify(cfg.accountTargets ?? {}) !==
-        JSON.stringify(s.config.accountTargets ?? {}));
-  const saveConfig = (revision: number) => {
-    if (requiresBackendUpdate)
-      return Promise.reject(
-        new Error(
-          "两小时方案尚未加载，请先点击顶部“应用更新并重启”，再保存草案。",
-        ),
-      );
-    return ipc("zhihu.autocare.save", { config: cfg, revision });
+  const cfg = {
+    ...draft.value.config,
+    accountIds: draft.value.config.accountIds.filter((id) =>
+      availableIds.has(id),
+    ),
   };
+  const stale = draft.value.revision !== s.revision;
+  const run = getAutocareRunView(s);
+  const active = s.enabled && !run.ended;
   const update = (patch: Partial<AutocareConfig>) =>
     draft.update({ config: { ...cfg, ...patch } });
   const action = async (
     fn: () => Promise<AutocareSnapshot>,
     message: string,
-    preserveDraft = false,
   ) => {
     if (lock.current) return;
     lock.current = true;
@@ -128,12 +118,8 @@ function AutocareControl({
     setError("");
     try {
       const result = await fn();
+      draft.reset({ config: result.config, revision: result.revision });
       receiveSnapshot(result);
-      if (!preserveDraft) draft.clear();
-      draft.update({
-        config: preserveDraft ? cfg : result.config,
-        revision: result.revision,
-      });
       notify(message, "success");
       reload();
     } catch (e) {
@@ -143,26 +129,20 @@ function AutocareControl({
       setBusy(false);
     }
   };
-  const toggle = (enabled: boolean) =>
+  const start = () =>
     void action(
-      async () => {
-        if (enabled && !run.supported)
-          throw new Error("请先应用后端更新，再开启启动后2小时的养号方案。");
-        let revision = s.revision;
-        if (enabled && changed) {
-          const saved = await saveConfig(revision);
-          revision = saved.revision;
-        }
-        return ipc("zhihu.autocare.toggle", {
-          enabled,
-          revision,
+      () => ipc("zhihu.autocare.start", { config: cfg, revision: s.revision }),
+      "本轮养号已启动",
+    );
+  const stop = () =>
+    void action(
+      () =>
+        ipc("zhihu.autocare.toggle", {
+          enabled: false,
+          revision: s.revision,
           confirmed: true,
-        });
-      },
-      enabled
-        ? "本轮已启动，任务将在启动后2小时内按排期执行"
-        : "已停止新任务；已提交的任务继续核对结果",
-      !enabled,
+        }),
+      "已停止新任务，已提交的任务继续核对结果",
     );
   const blockedAccountIds = new Set(
     s.blockers
@@ -204,162 +184,136 @@ function AutocareControl({
     (s.config.accountIds.length > 0 &&
       blockedCount === s.config.accountIds.length);
   const statusMessage = !run.supported
-    ? "当前为旧版安排，两小时方案待应用后端更新"
-    : run.ended && !s.busy
-      ? "本轮已结束，未完成项目不会延长到全天执行"
-      : s.busy
-        ? s.message
-        : !s.enabled
-          ? s.message
-          : needsAttention
-            ? "账号任务暂停，处理下方原因后重新检查安排"
-            : next
-              ? `下一项安排 ${formatTime(next)}`
-              : "暂无可执行安排，请检查下方原因";
-  const settings = (
-    <AutocareSettings
-      snapshot={s}
-      config={cfg}
-      update={update}
-      disabled={busy || s.busy || stale}
-      changed={changed}
-      onSave={() =>
-        void action(
-          () => saveConfig(s.revision),
-          s.enabled
-            ? "设置已应用于本轮未执行安排，截止时间不延长"
-            : "设置已保存，开启后按2小时窗口安排",
-        )
-      }
-      onReset={() => draft.update({ config: s.config, revision: s.revision })}
-      onManageAccounts={() => navigate("website-accounts")}
-      openSettings={openSettings}
-    />
-  );
+    ? "两小时方案待应用后端更新"
+    : s.busy
+      ? s.message
+      : active
+        ? needsAttention
+          ? "账号任务暂停，处理下方原因后重新检查安排"
+          : next
+            ? `下一项安排 ${formatTime(next)}`
+            : "暂无可执行安排，请检查下方原因"
+        : run.ended
+          ? "可以选择下一轮参与账号"
+          : s.message;
   const published = s.jobs.filter((j) => j.status === "published" && j.url);
   const names = new Map(s.accounts.map((a) => [a.id, a.nickname || a.alias]));
   return (
     <>
-      <Panel className="autocare-master">
-        <div>
-          <Status
-            kind={
-              !run.supported
-                ? "warning"
-                : s.enabled
-                  ? needsAttention
-                    ? "warning"
-                    : blockedCount
+      {active || s.busy || run.ended ? (
+        <Panel className="autocare-master">
+          <div>
+            <Status
+              kind={
+                !run.supported
+                  ? "warning"
+                  : active
+                    ? blockedCount || needsAttention
                       ? "warning"
                       : "good"
-                  : s.message.includes("待核") || s.message.includes("变化")
-                    ? "warning"
                     : "normal"
-            }
-          >
-            {!run.supported
-              ? "待应用更新"
-              : run.ended && !s.busy
-                ? "本轮已结束"
-                : s.enabled
-                  ? needsAttention
-                    ? "需要处理"
-                    : s.busy
-                      ? "正在处理"
-                      : blockedCount
-                        ? "部分需处理"
-                        : "等待执行"
-                  : s.busy
-                    ? "正在收尾"
-                    : "已关闭"}
-          </Status>
-          <strong>{statusMessage}</strong>
-          {run.startedAt && run.deadlineAt ? (
-            <small>
-              开始 {formatTime(run.startedAt)} · 截止{" "}
-              {formatTime(run.deadlineAt)}
-            </small>
-          ) : null}
-          {s.lastHeartbeatAt ? (
-            <small>最近检查 {formatTime(s.lastHeartbeatAt)}</small>
-          ) : null}
-        </div>
-        <div className="autocare-master-controls">
-          {s.enabled ? (
-            <Button
-              size="compact"
-              disabled={
-                busy ||
-                s.busy ||
-                stale ||
-                changed ||
-                !s.todayPlan ||
-                !run.supported ||
-                run.ended
-              }
-              title={
-                !s.todayPlan
-                  ? "应用后端更新后可用"
-                  : "检查本地状态并补齐未执行安排"
-              }
-              onClick={() =>
-                void action(
-                  () => ipc("zhihu.autocare.recheck", { revision: s.revision }),
-                  "已重新检查本地状态与未执行安排",
-                )
               }
             >
-              重新检查安排
-            </Button>
+              {!run.supported
+                ? "待应用更新"
+                : run.ended && !s.busy
+                  ? "本轮已结束"
+                  : active
+                    ? needsAttention
+                      ? "需要处理"
+                      : s.busy
+                        ? "正在处理"
+                        : blockedCount
+                          ? "部分需处理"
+                          : "等待执行"
+                    : s.busy
+                      ? "正在收尾"
+                      : "已关闭"}
+            </Status>
+            <strong>{statusMessage}</strong>
+            {run.startedAt && run.deadlineAt ? (
+              <small>
+                开始 {formatTime(run.startedAt)} · 截止{" "}
+                {formatTime(run.deadlineAt)}
+              </small>
+            ) : null}
+            {active ? (
+              <small>
+                本轮参与{" "}
+                {s.config.accountIds
+                  .map((id) => names.get(id) || id)
+                  .join("、")}
+              </small>
+            ) : null}
+            {s.lastHeartbeatAt ? (
+              <small>最近检查 {formatTime(s.lastHeartbeatAt)}</small>
+            ) : null}
+          </div>
+          {active ? (
+            <div className="autocare-master-controls">
+              {run.supported ? (
+                <Button
+                  size="compact"
+                  disabled={busy || s.busy || !s.todayPlan}
+                  title={
+                    !s.todayPlan
+                      ? "应用后端更新后可用"
+                      : "检查本地状态并补齐未执行安排"
+                  }
+                  onClick={() =>
+                    void action(
+                      () =>
+                        ipc("zhihu.autocare.recheck", { revision: s.revision }),
+                      "已重新检查本地状态与未执行安排",
+                    )
+                  }
+                >
+                  重新检查安排
+                </Button>
+              ) : null}
+              <label className="autocare-power">
+                <span>自动养号</span>
+                <Switch
+                  aria-label="自动养号总开关"
+                  checked
+                  disabled={busy}
+                  onCheckedChange={stop}
+                />
+              </label>
+            </div>
           ) : null}
-          <label className="autocare-power">
-            <span>自动养号</span>
-            <Switch
-              aria-label="自动养号总开关"
-              checked={s.enabled}
-              disabled={
-                busy ||
-                (!s.enabled &&
-                  (s.busy ||
-                    !run.supported ||
-                    stale ||
-                    !cfg.accountIds.length ||
-                    !(
-                      cfg.publish ||
-                      cfg.answerRecommended ||
-                      cfg.readRecommended ||
-                      cfg.likeCandidates ||
-                      cfg.randomLikes ||
-                      cfg.randomComments ||
-                      cfg.followCandidates
-                    )))
-              }
-              onCheckedChange={toggle}
-            />
-          </label>
-        </div>
-      </Panel>
+        </Panel>
+      ) : null}
       {error ? <Notice danger>{error}</Notice> : null}
       {draft.error ? <Notice warning>{draft.error}</Notice> : null}
-      {requiresBackendUpdate ? (
-        <Notice warning>
-          应用顶部更新后，数量自动调整为发布3、回答2、读取4、互动4，并采用启动后2小时方案；已消耗额度保留。
-        </Notice>
+      {!s.supportsRunSetup ? (
+        <Notice warning>点击顶部“应用更新并重启”加载每轮选账号功能。</Notice>
       ) : null}
-      {stale ? (
+      {!active && stale ? (
         <Notice warning>
           设置已在其他窗口更新。
           <Button
             size="compact"
             onClick={() =>
-              draft.update({ config: s.config, revision: s.revision })
+              draft.reset({ config: s.config, revision: s.revision })
             }
           >
             载入最新设置
           </Button>
         </Notice>
       ) : null}
-      {!s.enabled ? settings : null}
+      {!active ? (
+        <AutocareSettings
+          snapshot={s}
+          config={cfg}
+          update={update}
+          disabled={busy || s.busy || stale}
+          starting={busy}
+          onStart={start}
+          onManageAccounts={() => navigate("website-accounts")}
+          openSettings={openSettings}
+        />
+      ) : null}
       <AutocareAgenda
         snapshot={s}
         onOpenTasks={() => openAdvanced("tasks")}
@@ -367,7 +321,6 @@ function AutocareControl({
         onManageAccount={() => navigate("website-accounts")}
       />
       <AutocareLogs names={names} />
-      {s.enabled ? settings : null}
       <details className="panel autocare-history">
         <summary>
           账号创作分与发布历史{" "}

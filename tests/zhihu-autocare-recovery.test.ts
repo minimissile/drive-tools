@@ -1,18 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ServiceHttpError } from "../core/errors";
 import { ZhihuAutocare } from "../core/zhihu-autocare/service";
-import { autocareStateKey } from "../core/zhihu-autocare/state";
+import {
+  autocareStateKey,
+  readAutocareState,
+} from "../core/zhihu-autocare/state";
 import type { AutocareState } from "../shared/zhihu-autocare";
+import {
+  zhihuRecommendedQuestionsUrl,
+  type ZhihuParticipationCandidate,
+} from "../shared/zhihu-participation";
 import { zhihuFixture } from "./zhihu-fixture";
 
 type Fixture = Awaited<ReturnType<typeof zhihuFixture>>;
 
-function autocare(f: Fixture) {
+type ParticipationFixture = Pick<
+  ConstructorParameters<typeof ZhihuAutocare>[0]["participation"],
+  "snapshot" | "discover" | "inspect"
+>;
+
+function autocare(
+  f: Fixture,
+  participation: Partial<ParticipationFixture> = {},
+) {
   return new ZhihuAutocare({
     db: f.db,
     dataPath: f.dir,
     zhihu: f.service,
-    participation: { snapshot: () => ({ candidates: [], activities: [] }) },
+    participation: {
+      snapshot: () => ({ candidates: [], activities: [] }),
+      ...participation,
+    },
     operations: { snapshot: () => ({ plans: [] }), isBusy: false },
     pipix: {
       requestPolicy: () => ({
@@ -29,6 +48,170 @@ function autocare(f: Fixture) {
     changed: () => {},
   } as unknown as ConstructorParameters<typeof ZhihuAutocare>[0]);
 }
+
+test("读取推荐时刷新过期候选，403 保留为访问受限并暂停本轮", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = await zhihuFixture();
+  let automation: ZhihuAutocare | undefined;
+  try {
+    const account = await f.addAccount();
+    const saved = readAutocareState(f.db);
+    saved.recommendationUids[account.id] = account.uid!;
+    f.db.setSetting(autocareStateKey, saved);
+    const old: ZhihuParticipationCandidate = {
+      id: "old-question",
+      accountId: account.id,
+      kind: "question",
+      url: "https://www.zhihu.com/question/123",
+      title: "推荐问题",
+      excerpt: "",
+      version: 1,
+      document: null,
+      checkedAt: new Date().toISOString(),
+      recommendation: {
+        sourceUrl: zhihuRecommendedQuestionsUrl,
+        observedAt: new Date(Date.now() - 30 * 86400000).toISOString(),
+        views: 20000,
+        viewText: "2 万浏览",
+      },
+    };
+    const candidates = [old];
+    const inspected: unknown[] = [];
+    let discoveries = 0;
+    automation = autocare(f, {
+      snapshot: () => ({
+        candidates,
+        activities: [],
+        busy: false,
+        logFolder: "",
+      }),
+      discover: async () => {
+        discoveries++;
+        const fresh = {
+          ...old,
+          id: "fresh-question",
+          url: "https://www.zhihu.com/question/456",
+          recommendation: {
+            ...old.recommendation!,
+            observedAt: new Date().toISOString(),
+          },
+        };
+        candidates.push(fresh);
+        return [fresh];
+      },
+      inspect: async (input) => {
+        inspected.push(input);
+        throw new ServiceHttpError(
+          403,
+          "知乎拒绝访问此页面（HTTP 403），请在原账号窗口核对登录或访问限制。",
+        );
+      },
+    });
+    const initial = automation.snapshot();
+    const started = automation.start(
+      {
+        ...initial.config,
+        accountIds: [account.id],
+        publish: false,
+        readRecommended: true,
+      },
+      initial.revision,
+    );
+    t.mock.timers.setTime(Date.parse(started.cycles[account.id].at) + 1000);
+    await automation.tick();
+    const current = automation.snapshot();
+    assert.equal(discoveries, 1);
+    assert.deepEqual(inspected, [
+      { accountId: account.id, candidateId: "fresh-question", version: 1 },
+    ]);
+    assert.equal(current.research.at(-1)?.status, "failed");
+    assert.equal(
+      current.accounts.find((a) => a.id === account.id)?.status,
+      "connected",
+    );
+    assert.equal(current.researchStopDetails[account.id]?.kind, "other");
+    assert.ok(
+      current.blockers.some(
+        (b) => b.accountId === account.id && b.kind === "restriction",
+      ),
+    );
+    assert.ok(
+      automation.logs
+        .read({ search: "cycle.started" })
+        .items.every(
+          ({ message, details }) =>
+            !message.includes("无头") && !details.browserMode,
+        ),
+    );
+    f.db.run(
+      "UPDATE website_accounts SET checked_at=? WHERE id=?",
+      new Date(Date.now() + 1000).toISOString(),
+      account.id,
+    );
+    const rechecked = automation.recheck(current.revision);
+    assert.match(rechecked.researchStops[account.id], /HTTP 403/);
+    assert.equal(f.submissions, 0);
+  } finally {
+    automation?.close();
+    await f.close();
+  }
+});
+
+test("每轮按启动时提交的账号单独排期，结束后可直接选择下一轮", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = await zhihuFixture();
+  const automation = autocare(f);
+  try {
+    const a = await f.addAccount("上轮账号");
+    const b = await f.addAccount("本轮账号");
+    const initial = automation.snapshot();
+    const saved = automation.save(
+      {
+        ...initial.config,
+        accountIds: [a.id],
+        publish: false,
+        readRecommended: true,
+      },
+      initial.revision,
+    );
+    const config = { ...saved.config, accountIds: [b.id] };
+    assert.throws(
+      () => automation.start({ ...config, accountIds: [] }, saved.revision),
+      /请选择账号/,
+    );
+    assert.deepEqual(automation.snapshot().config.accountIds, [a.id]);
+    assert.equal(automation.snapshot().revision, saved.revision);
+
+    const first = automation.start(config, saved.revision);
+    assert.ok(first.run);
+    assert.deepEqual(first.config.accountIds, [b.id]);
+    assert.deepEqual(Object.keys(first.cycles), [b.id]);
+    assert.deepEqual(Object.keys(first.identities), [b.id]);
+    assert.equal(automation.owns(a.id), false);
+    assert.equal(automation.owns(b.id), true);
+    assert.throws(
+      () => automation.start(saved.config, first.revision),
+      /当前轮次正在运行/,
+    );
+
+    t.mock.timers.setTime(Date.parse(first.run.deadlineAt) + 1000);
+    await automation.tick();
+    const ended = automation.snapshot();
+    assert.equal(ended.enabled, true);
+    assert.equal(ended.run?.status, "expired");
+    assert.equal(automation.owns(b.id), false);
+    const second = automation.start(saved.config, ended.revision);
+    assert.notEqual(second.run?.id, first.run.id);
+    assert.deepEqual(Object.keys(second.cycles), [a.id]);
+    assert.deepEqual(Object.keys(second.identities), [a.id]);
+    assert.deepEqual(second.config.accountIds, [a.id]);
+    assert.equal(automation.owns(b.id), false);
+    assert.equal(f.submissions, 0);
+  } finally {
+    automation.close();
+    await f.close();
+  }
+});
 
 test("知乎创作计划重启接续原批次和未来排期，过期后不重新启动", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });

@@ -251,7 +251,8 @@ const aiDeclarationUnavailable = (): never => {
 };
 
 async function declareAi(page: Page): Promise<() => Promise<boolean>> {
-  const label = /^包含\s*(?:AI\s*辅助|人工智能辅助)\s*创作$/i;
+  const label =
+    /^包含\s*(?:AI\s*辅助|人工智能辅助)\s*创作(?:\s*作者对内容负责)?$/i;
   const timeout = 8000;
   const checkbox = page
     .getByRole("checkbox", {
@@ -294,7 +295,8 @@ async function declareAi(page: Page): Promise<() => Promise<boolean>> {
       return checkboxConfirmed;
     }
     if ((await unselected.count()) === 1) {
-      await unselected.click({ timeout });
+      if ((await unselected.getAttribute("aria-expanded")) !== "true")
+        await unselected.click({ timeout });
       const option = page
         .getByRole("option", { name: label })
         .filter({ visible: true });

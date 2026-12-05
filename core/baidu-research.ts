@@ -43,7 +43,7 @@ export function buildBaiduResearchRequest(raw: BaiduResearchInput) {
       break;
     case "rankDate":
       path = "aigc-boost/GET/KeywordsRankService/getReadyDate";
-      params = {};
+      params = { tab: v.tab };
       break;
     case "rank":
       path = "aigc-boost/GET/KeywordsRankService/getKeywordList";
@@ -173,7 +173,12 @@ export function buildBaiduResearchRequest(raw: BaiduResearchInput) {
   };
 }
 export function parseBaiduData(response: BaiduWireResponse): unknown {
-  if ([401, 403].includes(response.status))
+  if (response.status === 403)
+    throw new AppError(
+      "BAIDU_VERIFICATION_REQUIRED",
+      "百度营销暂时拒绝请求，可能需要安全验证或功能权限；已保留登录 token，请在官方窗口处理后重试。",
+    );
+  if (response.status === 401)
     throw new AppError(
       "BAIDU_LOGIN_REQUIRED",
       "百度会话已失效，请在账号管理打开官方窗口完成验证。",
@@ -277,6 +282,8 @@ export function validateBaiduResearchData(
   const rowSchema = rowSchemas[operation];
   let valid =
     !rowSchema || z.array(rowSchema).max(100000).safeParse(list).success;
+  if (operation === "rankDate")
+    valid = z.object({ readyDate: z.string().trim().min(1).max(100) }).safeParse(data).success;
   if (operation === "templates")
     valid = z
       .array(

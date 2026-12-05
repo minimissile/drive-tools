@@ -18,6 +18,10 @@ export const currentSchemaVersion = databaseSchemaVersion;
 // Legacy fixtures start from today's schema before reconstructing their old
 // version. Remove later tables too, so a fixture cannot retain future schema.
 export const removeV34 = `
+  DROP TABLE IF EXISTS weibo_collection_samples;
+  DROP TABLE IF EXISTS weibo_collection_members;
+  DROP TABLE IF EXISTS weibo_collected_posts;
+  DROP TABLE IF EXISTS weibo_collection_jobs;
   DROP TRIGGER IF EXISTS drive_links_insert;
   DROP TRIGGER IF EXISTS drive_links_update;
   DROP TABLE IF EXISTS drive_resource_entries;

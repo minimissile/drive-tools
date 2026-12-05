@@ -2,7 +2,7 @@ import { pageLedger, pageTarget } from "../core/browser-page-lifecycle";
 import { before, after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type APIResponse, type Browser, type Page } from "playwright-core";
 import { tiebaTopicPublisher } from "../core/tieba/topic-browser";
 import { openTiebaTemporaryPage } from "../core/tieba/browser-tabs";
 import { hasBrowserPageDraft, withBrowserPageOperation } from "../core/browser-page-operation";
@@ -167,8 +167,8 @@ test("自动转帖提交官网弹窗底栏，遇到验证码等待原提交", as
       verification: () => assert.fail("只给主帖模拟验证码"),
     });
     assert.equal(opened.length, 1, "首评发布复用标签");
-    assert.equal(await hasBrowserPageDraft(page), false, `${f.comments} ${page.url()} ${await page.locator("body").innerText()}`);
-    assert.equal((await f.adapter.reconcileRepostComment!(account, "111", comment))?.postId, "10002", `${f.comments} ${await opened[0].locator("body").innerText()}`);
+    assert.equal(await hasBrowserPageDraft(page), false, "评论提交后编辑器已清空");
+    assert.equal((await f.adapter.reconcileRepostComment!(account, "111", comment))?.postId, "10002");
     assert.equal(f.comments, 1);
     assert.equal(opened.length, 1, "首评核对复用标签");
     assert.deepEqual(f.context.pages(), [f.old, page]);
@@ -177,9 +177,9 @@ test("自动转帖提交官网弹窗底栏，遇到验证码等待原提交", as
   }
 });
 
-test("自动转帖通过官网入口切换旧版，同一标签发布并核实主帖与首评", async () => {
+test("自动转帖首次进入目标贴吧即为旧版，同一标签核实主帖与首评", async () => {
   const f = await fixture("success", {
-    modernComposer: true, legacyRepost: "switch", commentEditor: true,
+    modernComposer: true, legacyRepost: "switch", commentEditor: true, editorIdentity: "alias",
   });
   try {
     const opened: Page[] = [];
@@ -188,17 +188,22 @@ test("自动转帖通过官网入口切换旧版，同一标签发布并核实�
     const noVerification = () => assert.fail("无验证码");
     await f.adapter.prepareRepost!(account, "111", f.p, async () => {
       assert.equal(f.switches, 1);
+      assert.equal(f.forumVersions[0], "legacy");
       assert.equal(f.counts.submissions, 0);
       at = new Date().toISOString();
     }, noVerification);
+    assert.equal(opened.length, 1, "旧版发帖复用标签");
     const topic = { ...f.p, images: [] };
     const receipt = await f.adapter.reconcileRepost!(account, "111", topic, at);
     assert.equal(receipt.status, "verified");
+    assert.equal(opened.length, 1, "旧版主帖核对复用标签");
     const comment = { topic, threadId: receipt.threadId!, body: "https://pan.baidu.com/s/1Fixture?pwd=a1b2" };
     await f.adapter.prepareRepostComment!(account, "111", comment, {
       beforeClick: async () => assert.equal(f.comments, 0),
       verification: noVerification,
     });
+    assert.equal(opened.length, 1, "旧版首评发布复用标签");
+    assert.equal(await hasBrowserPageDraft(opened[0]), false, "旧版评论提交后编辑器已清空");
     assert.equal((await f.adapter.reconcileRepostComment!(account, "111", comment))?.postId, "10002");
     assert.equal(f.counts.submissions, 1);
     assert.equal(f.comments, 1);
@@ -209,8 +214,142 @@ test("自动转帖通过官网入口切换旧版，同一标签发布并核实�
   }
 });
 
-test("旧版入口缺失时停止填写，官网提示发布限额时停止且不重发", async () => {
-  for (const legacyRepost of ["missing-switch", "limit"] as const) {
+test("重试转帖时在原标签重新以旧版打开已有的新版贴吧", async () => {
+  const f = await fixture("success", { modernComposer: true, legacyRepost: "switch" });
+  try {
+    await f.adapter.openRepost!(account, "111", f.p);
+    const page = f.context.pages().find((p) => p !== f.old);
+    assert.ok(page);
+    await f.adapter.prepareRepost!(account, "111", f.p, async () => {
+      assert.deepEqual(f.forumVersions.slice(0, 2), ["modern", "legacy"]);
+      assert.deepEqual(f.context.pages(), [f.old, page]);
+    }, () => assert.fail("无验证码"));
+    assert.equal(f.switches, 1);
+    assert.equal(f.counts.submissions, 1);
+  } finally {
+    await f.context.close();
+  }
+});
+
+test("旧版转帖保留占用的草稿标签，在新标签插图发表并核对首评", async () => {
+  const f = await fixture("success", { images: true, insertImageDialog: "inline", legacyRepost: "switch", commentEditor: true });
+  try {
+    await f.adapter.openRepost!(account, "111", f.p);
+    const occupied = f.context.pages().find((page) => page !== f.old)!;
+    await occupied.locator('[name="title"]').fill("未提交的手工标题");
+    await occupied.locator("#ueditor_replace").fill("未提交的手工正文");
+    let submittedAt = "";
+    const noVerification = () => assert.fail("无验证码");
+    await f.adapter.prepareRepost!(account, "111", f.p, async (images, inserted) => {
+      assert.equal(f.context.pages().length, 3);
+      assert.equal(f.counts.submissions, 0);
+      assert.deepEqual(images, []);
+      assert.equal(inserted, 1);
+      const editor = f.context.pages().find((page) => page !== occupied && page !== f.old)!;
+      assert.match(await editor.locator("#ueditor_replace img").getAttribute("src") ?? "", /^data:image\/png/u);
+      submittedAt = new Date().toISOString();
+    }, noVerification);
+    const topic = { ...f.p, images: [], imagePolicy: "inserted" as const };
+    const receipt = await f.adapter.reconcileRepost!(account, "111", topic, submittedAt);
+    assert.equal(receipt.status, "verified");
+    assert.deepEqual(receipt.images, []);
+    const comment = { topic, threadId: receipt.threadId!, body: "https://pan.baidu.com/s/1Fixture?pwd=a1b2" };
+    await f.adapter.prepareRepostComment!(account, "111", comment, {
+      beforeClick: async () => assert.equal(f.comments, 0),
+      verification: noVerification,
+    });
+    assert.equal((await f.adapter.reconcileRepostComment!(account, "111", comment))?.postId, "10002");
+    assert.equal(await occupied.locator('[name="title"]').inputValue(), "未提交的手工标题");
+    assert.equal(await occupied.locator("#ueditor_replace").innerText(), "未提交的手工正文");
+    assert.equal(f.counts.submissions, 1);
+    assert.equal(f.comments, 1);
+  } finally {
+    await f.context.close();
+  }
+});
+
+test("旧版转帖遇到占用草稿且达到贴吧标签上限时保留原页", async () => {
+  const f = await fixture("occupied", { legacyRepost: "switch" });
+  try {
+    await f.adapter.openRepost!(account, "111", f.p);
+    const occupied = f.context.pages().find((page) => page !== f.old)!;
+    for (const name of ["资料甲", "资料乙", "资料丙"]) {
+      const other = await f.context.newPage();
+      await other.goto("https://tieba.baidu.com/f?kw=" + encodeURIComponent(name));
+    }
+    await assert.rejects(f.adapter.prepareRepost!(account, "111", f.p,
+      async () => assert.fail("标签满时不得提交"), () => assert.fail("无验证码")), {
+      code: "TIEBA_BROWSER_PAGE_LIMIT",
+    });
+    assert.equal(f.context.pages().length, 5);
+    assert.equal(await occupied.locator('[name="title"]').inputValue(), "官网旧草稿");
+    assert.equal(f.counts.submissions, 0);
+  } finally {
+    await f.context.close();
+  }
+});
+
+test("旧版贴吧标签满时清理只有搜索词的阅读页并保留草稿", async () => {
+  const f = await fixture("success", { legacyRepost: "switch", images: true, insertImageDialog: "inline" });
+  try {
+    await f.adapter.openRepost!(account, "111", f.p);
+    const occupied = f.context.pages().find((page) => page !== f.old)!;
+    await occupied.locator("#ueditor_replace").fill("保留原稿");
+    const idle = await f.context.newPage();
+    await idle.goto("https://tieba.baidu.com/f?kw=资料甲");
+    await idle.evaluate(() => {
+      const header = document.createElement("form");
+      header.id = "tb_header_search_form";
+      header.innerHTML = '<input id="wd1" name="kw1">';
+      document.body.prepend(header);
+      header.querySelector("input")!.value = "资料甲";
+    });
+    const otherDrafts = [];
+    for (const name of ["资料乙", "资料丙"]) {
+      const page = await f.context.newPage();
+      await page.goto("https://tieba.baidu.com/f?kw=" + encodeURIComponent(name));
+      await page.locator('[name="title"]').fill(name);
+      otherDrafts.push({ page, name });
+    }
+    const adapter = tiebaTopicPublisher((_account, action) =>
+      withBrowserPageOperation(f.context, () => action(f.context), () => true, true),
+      { preferLegacyRepost: true, pageTimeoutMs: 1000, resultTimeoutMs: 800 },
+    );
+    await adapter.prepareRepost!(account, "111", f.p, async (_, inserted) => {
+      assert.equal(inserted, 1);
+      assert.ok(idle.isClosed());
+      assert.equal(f.counts.submissions, 0);
+    }, () => assert.fail("无验证码"));
+    assert.equal(f.context.pages().length, 5);
+    assert.equal(await occupied.locator("#ueditor_replace").innerText(), "保留原稿");
+    for (const { page, name } of otherDrafts)
+      assert.equal(await page.locator('[name="title"]').inputValue(), name);
+    assert.equal(f.counts.submissions, 1);
+  } finally {
+    await f.context.close();
+  }
+});
+
+test("旧版新发布标签也恢复官网草稿时只尝试一次且不提交", async () => {
+  const f = await fixture("occupied", { legacyRepost: "switch" });
+  try {
+    await f.adapter.openRepost!(account, "111", f.p);
+    await assert.rejects(f.adapter.prepareRepost!(account, "111", f.p,
+      async () => assert.fail("官网草稿仍在时不得提交"), () => assert.fail("无验证码")), {
+      code: "TIEBA_TOPIC_EDITOR_OCCUPIED",
+    });
+    const pages = f.context.pages().filter((page) => page !== f.old);
+    assert.equal(pages.length, 2);
+    for (const page of pages)
+      assert.equal(await page.locator('[name="title"]').inputValue(), "官网旧草稿");
+    assert.equal(f.counts.submissions, 0);
+  } finally {
+    await f.context.close();
+  }
+});
+
+test("官网未确认或未加载旧版时保留稿件，提示发布限额时停止且不重发", async () => {
+  for (const legacyRepost of ["rejected", "ignored", "limit"] as const) {
     const f = await fixture("success", { modernComposer: true, legacyRepost });
     try {
       let checkpoints = 0;
@@ -218,7 +357,8 @@ test("旧版入口缺失时停止填写，官网提示发布限额时停止且�
         checkpoints++;
       }, () => assert.fail("无验证码")), {
         code: legacyRepost === "limit" ? "TIEBA_RATE_LIMITED" : "TIEBA_REPOST_LEGACY",
-      }, `${legacyRepost}`);
+      }, legacyRepost);
+      if (legacyRepost === "rejected") assert.deepEqual(f.forumVersions, []);
       assert.equal(f.counts.submissions, legacyRepost === "limit" ? 1 : 0);
       assert.equal(checkpoints, f.counts.submissions);
     } finally {
@@ -619,6 +759,59 @@ test("贴吧达到标签上限后复用原发帖页，暂停新增核验页", as
     await f.context.close();
   }
 });
+
+test("转帖核对复用四个标签中的现有贴吧，并核实旧版分钟时间和安全跳转", async (t) => {
+  const minute = Math.floor((Date.now() - 120000) / 60000) * 60000;
+  const submittedAt = new Date(minute + 25000).toISOString();
+  const createdAt = new Date(minute + 8 * 3600000).toISOString().slice(0, 16).replace("T", " ");
+  const wrapper = "jump2.bdimg.com/safecheck/index?url=opaqueTiebaLink+Token1234=";
+  const f = await fixture("success", {
+    own: true, createdAt, delayedForumRows: true,
+    linkHref: `http://${wrapper}`, literalLinkLabel: true,
+  });
+  try {
+    let destination = "https://pan.baidu.com/s/1Wrong";
+    const probe = t.mock.method(f.context.request, "get", async (url: string, options: { maxRedirects: number }) => {
+      assert.equal(url, `https://${wrapper}`);
+      assert.equal(options.maxRedirects, 0);
+      return {
+        ok: () => true, url: () => url, dispose: async () => {},
+        text: async () => `<div class="warning_wrap"><a class="btn-next" href="${destination}">继续访问</a></div>`,
+      } as APIResponse;
+    });
+    const forum = await f.context.newPage();
+    await forum.goto(`https://tieba.baidu.com/f?kw=${encodeURIComponent(f.p.forumName)}&ie=utf-8`);
+    for (let index = 0; index < 3; index++) {
+      const page = await f.context.newPage();
+      await page.goto(`https://tieba.baidu.com/f?test=${index}`);
+    }
+    const open = f.context.pages();
+    const reconcile = () => f.adapter.reconcileRepost!(account, "111", { ...f.p, images: [] }, submittedAt);
+    assert.equal((await reconcile()).status, "uncertain");
+    destination = "https://pan.baidu.com/s/1Fixture";
+    const result = await reconcile();
+    assert.equal(result.status, "verified");
+    assert.equal(result.threadId, "1000");
+    assert.equal(probe.mock.callCount(), 2);
+    assert.deepEqual(f.context.pages(), open);
+    assert.equal(f.counts.submissions, 0);
+  } finally {
+    await f.context.close();
+  }
+});
+
+test("旧版列表未加载时返回待核对结果，保留发布检查点", async () => {
+  const f = await fixture("success", { incompleteForumRows: true });
+  try {
+    const result = await f.adapter.reconcileRepost!(account, "111", { ...f.p, images: [] }, new Date().toISOString());
+    assert.equal(result.status, "uncertain");
+    assert.match(result.message, /官网主题列表暂未完整显示/u);
+    assert.equal(f.counts.submissions, 0);
+  } finally {
+    await f.context.close();
+  }
+});
+
 type Mode =
   | "success"
   | "textarea"
@@ -661,8 +854,11 @@ async function fixture(
     ai?: boolean;
     declaration?: boolean;
     toolbar?: boolean;
+    insertImageDialog?: "confirm" | "ambiguous" | "counter" | "inline";
     nestedListAuthor?: boolean;
     conflictingListAuthor?: boolean;
+    delayedForumRows?: boolean;
+    incompleteForumRows?: boolean;
     linkHref?: string;
     literalLinkLabel?: boolean;
     plainLink?: boolean;
@@ -673,7 +869,7 @@ async function fixture(
     replyLinkCard?: "exact" | "wrong-code";
     editorIdentity?: "alias" | "mismatch" | "changed";
     repostCaptcha?: boolean;
-    legacyRepost?: "switch" | "limit" | "missing-switch";
+    legacyRepost?: "switch" | "limit" | "rejected" | "ignored";
   } = {},
 ) {
   const context = await browser.newContext();
@@ -696,6 +892,7 @@ async function fixture(
   let replyLink = "";
   let switched = false;
   let switches = 0;
+  const forumVersions: string[] = [];
   p.aiGenerated = options.ai === true;
   const cloudLink = "https://pan.baidu.com/s/1Fixture";
   if (options.linkHref) p.body += `\n网盘链接：${cloudLink}\n提取码：a1b2`;
@@ -878,10 +1075,14 @@ async function fixture(
         comments++;
         replyLink = `https://tieba.baidu.com/mo/q/checkurl?url=${encodeURIComponent(route.request().postData() ?? "")}&urlrefer=tbpb`;
         await route.fulfill({ body: "ok" });
-      } else if (u.pathname === "/fixture-legacy") {
-        switched = true;
+      } else if (u.pathname === "/c/s/pc/updateSwitch") {
+        assert.equal(route.request().method(), "GET");
+        assert.deepEqual(Object.fromEntries(u.searchParams), {
+          status: "0", _client_type: "20", subapp_type: "pc",
+        });
+        switched = options.legacyRepost !== "rejected" && options.legacyRepost !== "ignored";
         switches++;
-        await route.fulfill({ body: "ok" });
+        await route.fulfill({ json: { error_code: options.legacyRepost === "rejected" ? 1 : 0 } });
       } else if (u.pathname === "/fixture-submit") {
         submissions++;
         submittedDeclaration = route.request().postData() ?? "";
@@ -895,10 +1096,66 @@ async function fixture(
           });
         else {
           let html = forum();
-          if (options.legacyRepost && !switched && options.legacyRepost !== "missing-switch")
-            html += `<a href="/fixture-legacy" title="回旧版" onclick="event.preventDefault();fetch(this.href).then(()=>location.reload())">⇆</a>`;
+          if (options.insertImageDialog && (!options.modernComposer || switched))
+            html += `<script>
+              bindInput = input => {
+                input.onchange = async () => {
+                  const response = await fetch('/fixture-upload', {method: 'POST'});
+                  const [url] = await response.json();
+                  const counter = ${options.insertImageDialog === "counter"};
+                  const inline = ${options.insertImageDialog === "inline"};
+                  const dialog = document.createElement('div');
+                  dialog.innerHTML = '<div style="cursor:pointer"><span>插入</span><span>图片</span></div><div class="preview"></div><div><a href="javascript:void(0)" aria-disabled="true"><span>插入图片</span></a> <button>取 消</button></div>';
+                  const confirm = dialog.querySelector('a');
+                  confirm.onclick = () => {
+                    const image = document.createElement('img');
+                    image.src = inline ? 'data:image/png;base64,${png.toString("base64")}' : counter ? url.replace('https:', '') : url;
+                    document.querySelector('#ueditor_replace').append(image);
+                    if (counter) {
+                      const settled = document.createElement('div');
+                      settled.className = 'upload_loading';
+                      settled.hidden = true;
+                      document.querySelector('#tb_rich_poster_container').append(settled);
+                    }
+                    dialog.remove();
+                  };
+                  if (counter) {
+                    dialog.querySelector('.preview').textContent = '还可以添加 49 张';
+                    confirm.removeAttribute('aria-disabled');
+                    document.body.append(dialog);
+                    return;
+                  }
+                  const preview = document.createElement('img');
+                  preview.width = 100;
+                  preview.height = 120;
+                  preview.onload = () => {
+                    confirm.removeAttribute('aria-disabled');
+                    if (${options.insertImageDialog === "ambiguous"}) confirm.after(confirm.cloneNode(true));
+                  };
+                  preview.src = 'data:image/png;base64,${png.toString("base64")}';
+                  dialog.querySelector('.preview').append(preview);
+                  document.body.append(dialog);
+                };
+              };
+              const fileInput = document.querySelector('#tb_rich_poster_container input[type=file]');
+              if (fileInput) bindInput(fileInput);
+            </script>`;
+          if (options.delayedForumRows || options.incompleteForumRows)
+            html = html.replace(/(<ul id="thread_list">)(.*?)<\/ul>/u,
+              (_all, start, rows) => start + "</ul>" + (options.delayedForumRows
+                ? `<script>setTimeout(()=>document.getElementById('thread_list').innerHTML=${JSON.stringify(rows)},100)</script>`
+                : ""));
+          forumVersions.push(options.modernComposer && !switched ? "modern" : "legacy");
+          if (switched)
+            html = html.replaceAll(
+              '<a class="poster_submit" href="javascript:;">发表</a>',
+              '<button class="btn_middle j_submit poster_submit btn_default" title="Ctrl+Enter快捷发表">发 表</button>',
+            );
+          if (switched && options.legacyRepost === "switch")
+            html += `<script>document.querySelector('.poster_submit').onclick=e=>{e.preventDefault();location.href='/p/1000?fixture_posted=1'};</script>`;
           if (switched && options.legacyRepost === "limit")
-            html = html.replace("location.href='/p/1000';", "const notice=document.createElement('div');notice.className='ui-dialog';notice.textContent='今日发帖次数已达上限';document.body.append(notice);");
+            html = html.replace("location.href='/p/1000';", "") +
+              `<script>document.querySelector('.poster_submit').addEventListener('click',()=>{const notice=document.createElement('div');notice.className='ui-dialog';notice.textContent='今日发帖次数已达上限';document.body.append(notice);});</script>`;
           if (options.nestedListAuthor || options.conflictingListAuthor) {
             if (options.nestedListAuthor)
               html = html.replace(',"author_id":111', "");
@@ -910,6 +1167,10 @@ async function fixture(
           await route.fulfill({ contentType: "text/html", body: html });
         }
       } else if (u.pathname === "/p/1000") {
+        if (switched && !hasPosted && u.searchParams.has("fixture_posted")) {
+          hasPosted = true;
+          submissions++;
+        }
         if (options.modernThread && !switched)
           return route.fulfill({
             contentType: "text/html",
@@ -933,21 +1194,24 @@ async function fixture(
                 });
                 document.querySelector('.publish-btn').onclick = async () => {
                   const body = editor.querySelector('.editor-blot-link')?.dataset.url ?? editor.innerText;
-                  await fetch('/fixture-comment', {method:'POST', body});
                   editor.innerText = '';
+                  await fetch('/fixture-comment', {method:'POST', body});
                 };
               };
             </script>`,
           });
         let html = thread().replace(escape(body), postBody());
         if (options.commentEditor) {
-          const submitReply = switched ? "<script>document.querySelector('.poster_submit').onclick=async()=>{const editor=document.querySelector('textarea');await fetch('/fixture-comment',{method:'POST',body:editor.value});editor.value='';};</script>" : "";
+          const submitReply = switched ? "<script>document.querySelector('.poster_submit').onclick=async()=>{const editor=document.querySelector('textarea'), body=editor.value;editor.value='';await fetch('/fixture-comment',{method:'POST',body});};</script>" : "";
+          const replyButton = switched
+            ? '<button class="btn_middle j_submit poster_submit btn_default">发&nbsp;表</button>'
+            : '<a class="poster_submit" href="javascript:;">回复</a>';
           const reply = replyLink
             ? `<div class="l_post" data-field='{"author":{"user_id":"111"},"content":{"post_id":"10002","post_no":2}}'><div class="d_post_content"><a href="${escape(replyLink)}">网页链接</a>${switched ? "" : "<br>提取码：a1b2"}</div></div>`
             : "";
           html = html.replace(
             /<\/div>$/,
-            `${reply}</div><div id="tb_rich_poster_container"><textarea name="content"></textarea><a class="poster_submit" href="javascript:;">回复</a></div>${submitReply}`,
+            `${reply}</div><div id="tb_rich_poster_container"><textarea name="content"></textarea>${replyButton}</div>${submitReply}`,
           );
         }
         await route.fulfill({
@@ -987,6 +1251,7 @@ async function fixture(
     p,
     old,
     identityRequests,
+    forumVersions,
     publish,
     urls,
     get uploadPathCounts() {
@@ -1137,6 +1402,57 @@ test("observed official toolbar opens local upload, selects free no-watermark, a
       r.images,
       f.p.images.map((i, n) => ({ sha256: i.sha256, url: f.urls[n] })),
     );
+  } finally {
+    await f.clean();
+  }
+});
+test("旧版转帖确认每张已上传配图后才发表", async () => {
+  const f = await fixture("success", {
+    modernComposer: true, legacyRepost: "switch", imageCount: 2,
+    toolbar: true, insertImageDialog: "confirm",
+  });
+  try {
+    await f.adapter.prepareRepost!(account, "111", f.p, async (images, inserted) => {
+      const tab = f.context.pages().find((page) => page !== f.old)!;
+      assert.equal(await tab.locator("#ueditor_replace img").count(), 2);
+      assert.equal(await tab.getByText("插入图片", { exact: true }).count(), 0);
+      assert.deepEqual(images, []);
+      assert.equal(inserted, 2);
+      assert.equal(f.counts.submissions, 0);
+    }, () => assert.fail("无验证码"));
+    assert.equal(f.counts.uploads, 2);
+    assert.equal(f.counts.submissions, 1);
+  } finally {
+    await f.clean();
+  }
+});
+test("旧版插图确认后识别协议相对图址和隐藏上传状态，继续发表", async () => {
+  const f = await fixture("success", { images: true, insertImageDialog: "counter" });
+  try {
+    await f.adapter.prepareRepost!(account, "111", f.p, async (images) => {
+      const tab = f.context.pages().find((page) => page !== f.old)!;
+      assert.equal(await tab.locator("#ueditor_replace img").getAttribute("src"), f.urls[0].replace("https:", ""));
+      assert.equal(await tab.locator(".upload_loading[hidden]").count(), 1);
+      assert.deepEqual(images, [{ sha256: f.p.images[0].sha256, url: f.urls[0] }]);
+      assert.equal(f.counts.submissions, 0);
+    }, () => assert.fail("无验证码"));
+    assert.equal(f.counts.submissions, 1);
+  } finally {
+    await f.clean();
+  }
+});
+test("旧版插图确认按钮不唯一时保留草稿且不发表", async () => {
+  const f = await fixture("success", { images: true, insertImageDialog: "ambiguous" });
+  try {
+    await assert.rejects(f.adapter.prepareRepost!(account, "111", f.p,
+      async () => assert.fail("未确认图片时不能提交"), () => assert.fail("无验证码")), {
+      code: "TIEBA_TOPIC_IMAGE_UNCERTAIN",
+    });
+    const tab = f.context.pages().find((page) => page !== f.old)!;
+    assert.equal(await tab.locator("#ueditor_replace img").count(), 0);
+    assert.equal(await tab.getByText("插入图片", { exact: true }).count(), 3);
+    assert.equal(f.counts.uploads, 1);
+    assert.equal(f.counts.submissions, 0);
   } finally {
     await f.clean();
   }

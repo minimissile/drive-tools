@@ -18,6 +18,18 @@ const response = (data: unknown, status = 0) => ({
   userId: "123456",
   body: JSON.stringify({ status, data }),
 });
+test("榜单日期按官网契约传入当前 tab 并验证 readyDate，空参数与异常日期不能冒充成功", () => {
+  for (const tab of ["search", "cost", "conversion"] as const) {
+    const v = input({operation:"rankDate", tab});
+    assert.equal(build(v).path, "aigc-boost/GET/KeywordsRankService/getReadyDate");
+    assert.deepEqual(build(v).params, {tab});
+    const result = parse(v, response({readyDate:"2026-12-01"}));
+    assert.deepEqual(result.data, {readyDate:"2026-12-01"});
+    assert.equal(result.input.tab, tab);
+    for (const invalid of [null, {}, {readyDate:""}, {readyDate:123}, {date:"2026-12-01"}])
+      assert.throws(() => parse(v,response(invalid)), {code:"BAIDU_SCHEMA_CHANGED"});
+  }
+});
 test("Baidu seed, prompt, URL, business and combinations retain source-specific parameters", () => {
   for (const [mode, extra, field, addFrom] of [
     ["seed", { seeds: ["网盘"] }, "wordQuerys", 181],

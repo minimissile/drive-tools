@@ -29,6 +29,7 @@ import type {
 } from "../../shared/tieba-publishing";
 import {
   tiebaPublishingSaveSchema,
+  tiebaPublishingSourceKey,
   tiebaRepostTargetAvailable,
   withTiebaRepostCommentHint,
 } from "../../shared/tieba-publishing";
@@ -100,6 +101,7 @@ const hash = (draft: TiebaPublishingRecord) =>
     draft.resources,
     draft.ruleNote,
     ...(draft.sourceThreadId ? [draft.sourceThreadId] : []),
+    ...(draft.sourceResourceId ? [{ sourceResourceId: draft.sourceResourceId }] : []),
     ...(draft.repostOrder === undefined
       ? []
       : [{ repostOrder: draft.repostOrder }]),
@@ -301,8 +303,10 @@ export class TiebaPublishing {
       repostCommentSupported: this.supportsRepostComment(),
       repostIntakeSupported: !!this.d.repostTransfer,
       repostBatchSupported: true,
+      resourceHandoffSupported: true,
       repostForumCopySupported: true,
       automaticRepostSupported: this.supportsAutomaticRepost(),
+      repostResumeSupported: this.supportsAutomaticRepost(),
       accounts,
       targets,
       followedForumSyncs: accounts.flatMap(({ id, uid }) => {
@@ -352,12 +356,14 @@ export class TiebaPublishing {
     });
   }
   async saveRepost(input: z.infer<typeof tiebaRepostSaveSchema>) {
-    const { threadId, copyIds, linkPlacement, imageUrls } = input;
+    const { threadId, sourceResourceId, copyIds, linkPlacement, imageUrls } = input;
+    const source = { sourceThreadId: threadId, sourceResourceId };
+    const sourceKey = tiebaPublishingSourceKey(source);
     return this.operation(async () => {
       const currentDrafts = () =>
         this.store
           .drafts()
-          .filter((draft) => draft.sourceThreadId === threadId);
+          .filter((draft) => tiebaPublishingSourceKey(draft) === sourceKey);
       const previous = currentDrafts();
       const targetIds =
         "draftVersions" in input ? input.targetIds : [input.targetId];
@@ -420,6 +426,14 @@ export class TiebaPublishing {
       const resources = [];
       for (const copyId of new Set(copyIds))
         resources.push(await this.resource(copyId));
+      if (
+        sourceResourceId &&
+        !resources.some(({ resourceId }) => resourceId === sourceResourceId)
+      )
+        throw new AppError(
+          "TIEBA_PUBLISHING_RESOURCE",
+          "已选分享与原资源不一致，请重新打开这份稿件。",
+        );
       const repostImageUrls = normalizeTiebaRepostImageUrls(
         imageUrls ?? previous[0]?.repostImageUrls ?? [],
       );
@@ -446,10 +460,10 @@ export class TiebaPublishing {
             },
             {
               draftId:
-                previous.length === 0 && order === 0
+                threadId && previous.length === 0 && order === 0
                   ? `tiebapublishing_repost_${threadId}`
                   : id("tiebapublishing"),
-              sourceThreadId: threadId,
+              ...source,
               repostOrder: targetIds.length > 1 ? order : undefined,
               resources,
               linkPlacement,
@@ -707,12 +721,13 @@ export class TiebaPublishing {
       resources?: TiebaPublishingResource[];
       requestHash?: string;
       sourceThreadId?: string;
+      sourceResourceId?: string;
       repostOrder?: number;
       linkPlacement?: TiebaPublishingDraft["linkPlacement"];
       repostImageUrls?: string[];
     },
   ) {
-    const repost = !!prepared?.sourceThreadId;
+    const repost = !!(prepared && tiebaPublishingSourceKey(prepared));
     const { target } = this.target(input.targetId, repost);
     const old = input.id ? this.draft(input.id, input.version) : null;
     if (
@@ -727,7 +742,7 @@ export class TiebaPublishing {
       );
     if (
       old &&
-      !prepared?.sourceThreadId &&
+      !repost &&
       (old.targetId !== target.id ||
         old.accountId !== target.accountId ||
         old.uid !== target.uid ||
@@ -762,6 +777,7 @@ export class TiebaPublishing {
     const draft: TiebaPublishingRecord = {
       id: old?.id ?? prepared?.draftId ?? id("tiebapublishing"),
       sourceThreadId: prepared?.sourceThreadId ?? old?.sourceThreadId,
+      sourceResourceId: prepared?.sourceResourceId ?? old?.sourceResourceId,
       repostOrder: prepared?.repostOrder,
       targetId: target.id,
       accountId: target.accountId,
@@ -799,7 +815,7 @@ export class TiebaPublishing {
     try {
       draft.checks = checkResourcePost(draft);
       draft.status = "ready";
-      draft.message = draft.sourceThreadId
+      draft.message = tiebaPublishingSourceKey(draft)
         ? this.supportsAutomaticRepost()
           ? "已保存，检查通过，可以开始发布。"
           : "已保存，检查通过，可打开官网填稿。"
@@ -813,7 +829,7 @@ export class TiebaPublishing {
   private contextTarget(draft: TiebaPublishingRecord) {
     const { target, account } = this.target(
       draft.targetId,
-      !!draft.sourceThreadId,
+      !!tiebaPublishingSourceKey(draft),
     );
     if (
       target.uid !== draft.uid ||
@@ -899,7 +915,7 @@ export class TiebaPublishing {
               draft.repostOrder !== undefined &&
               item.repostOrder !== undefined &&
               item.status === "verified" &&
-              item.sourceThreadId === draft.sourceThreadId &&
+              tiebaPublishingSourceKey(item) === tiebaPublishingSourceKey(draft) &&
               item.accountId === draft.accountId &&
               item.uid === draft.uid &&
               item.forumId !== draft.forumId
@@ -973,12 +989,20 @@ export class TiebaPublishing {
       this.d.changed();
     };
   }
+  private repostEvidence(draft: TiebaPublishingRecord) {
+    return {
+      ...this.payload(draft),
+      images: draft.repostImageUploads ?? [],
+      ...(draft.repostImagesInserted !== undefined && { imagePolicy: "inserted" as const }),
+    };
+  }
   private comment(draft: TiebaPublishingRecord, threadId: string) {
     return {
-      topic: { ...this.payload(draft), images: draft.repostImageUploads ?? [] },
+      topic: this.repostEvidence(draft),
       images: draft.repostImageUploads,
       threadId,
       body: draft.commentBody!,
+      submittedAt: draft.commentSubmittedAt,
     };
   }
   private async checkRepostComment(draft: TiebaPublishingRecord, threadId: string, stamp = draft.stamp) {
@@ -1038,7 +1062,13 @@ export class TiebaPublishing {
         verification: this.verification(draft, "comment"),
       },
     );
-    await this.checkRepostComment(draft, threadId);
+    draft.message = "正在核对官网链接评论。";
+    this.store.save(draft);
+    this.d.changed();
+    await this.pollRepostReceipt(async () => {
+      await this.checkRepostComment(draft, threadId);
+      return draft.status === "verified";
+    });
   }
   private verifiedTopic(draft: TiebaPublishingRecord) {
     return draft.receipt && this.exact(draft, draft.receipt)
@@ -1050,6 +1080,14 @@ export class TiebaPublishing {
       const url = new URL(receipt.url ?? "");
       const at = Date.parse(receipt.checkedAt);
       const uploaded = draft.repostImageUploads ?? [];
+      const expectedImages = draft.repostImageUrls?.length ?? 0;
+      const imagesChecked = draft.repostImagesInserted !== undefined
+        ? draft.repostImagesInserted === expectedImages && !receipt.images.length
+        : receipt.images.length === uploaded.length &&
+          uploaded.length === expectedImages &&
+          uploaded.every(({ sha256, url }) => receipt.images.some((image) =>
+            image.sha256 === sha256 && !!officialTiebaImage(url) && officialTiebaImage(url) === officialTiebaImage(image.url),
+          ));
       return (
         !!draft.submittedAt &&
         receipt.status === "verified" &&
@@ -1070,11 +1108,7 @@ export class TiebaPublishing {
         receipt.authorUid === draft.uid &&
         topicSurface(receipt.title ?? "") === topicSurface(draft.title) &&
         topicSurface(receipt.body ?? "") === topicSurface(draft.body) &&
-        receipt.images.length === uploaded.length &&
-        uploaded.length === (draft.repostImageUrls?.length ?? 0) &&
-        uploaded.every(({ sha256, url }) => receipt.images.some((image) =>
-          image.sha256 === sha256 && !!officialTiebaImage(url) && officialTiebaImage(url) === officialTiebaImage(image.url),
-        )) &&
+        imagesChecked &&
         Number.isFinite(at) &&
         at >= Date.parse(draft.submittedAt) &&
         at <= this.time() + 5000
@@ -1129,6 +1163,80 @@ export class TiebaPublishing {
       this.controllers.delete(controller);
     }
   }
+  private async waitForRepost(ms: number) {
+    if (ms <= 0) return;
+    const controller = new AbortController();
+    this.controllers.add(controller);
+    try {
+      await delay(ms, undefined, { signal: controller.signal });
+    } finally {
+      this.controllers.delete(controller);
+    }
+    this.alive();
+  }
+  private async pollRepostReceipt(read: () => Promise<boolean>) {
+    for (const pause of [0, 1000, 2500]) {
+      await this.waitForRepost(pause);
+      try {
+        if (await read()) return;
+      } catch (error) {
+        if (!(error instanceof AppError && error.code === "TIEBA_TOPIC_LIST") || pause === 2500)
+          throw error;
+      }
+    }
+  }
+  private async checkAutomaticRepostTopic(draft: TiebaPublishingRecord, stamp = draft.stamp, threadId?: string) {
+    const account = this.account(draft.accountId, draft.uid);
+    const browser = this.browser();
+    await this.pollRepostReceipt(async () => {
+      this.d.environments.assertStamp(ref(draft.accountId), stamp);
+      const receipt = await browser.reconcileRepost!(
+        account, draft.uid, this.repostEvidence(draft), draft.submittedAt!, draft.receipt, threadId,
+      );
+      this.alive();
+      this.d.environments.assertStamp(ref(draft.accountId), stamp);
+      this.receipt(draft, receipt);
+      return draft.status !== "uncertain";
+    });
+    if (draft.status === "verified" && draft.linkPlacement === "comment") {
+      draft.status = "uncertain";
+      draft.message = "主题帖已核实，链接评论待发布。";
+    }
+  }
+  private async resumeAutomaticRepost(draft: TiebaPublishingRecord, threadUrl?: string) {
+    const threadId = threadUrl ? tiebaThreadIdFromUrl(threadUrl) : undefined;
+    if (threadUrl && (!threadId || threadId === draft.sourceThreadId))
+      throw new AppError("TIEBA_REPOST_RECEIPT_URL", "请填写本次发布后的贴吧主题帖链接。");
+    const stamp = this.d.environments.stamp(ref(draft.accountId));
+    if (draft.linkPlacement === "comment" && this.verifiedTopic(draft) && !draft.commentSubmittedAt)
+      return this.submitDraft(draft);
+    try {
+      await this.queued(draft.accountId, `核对资源帖 · ${draft.title}`, async () => {
+        this.d.environments.assertStamp(ref(draft.accountId), stamp);
+        const topic = draft.linkPlacement === "comment" && this.verifiedTopic(draft);
+        if (topic) {
+          await this.pollRepostReceipt(async () => {
+            await this.checkRepostComment(draft, topic, stamp);
+            return draft.status === "verified";
+          });
+        } else {
+          await this.checkAutomaticRepostTopic(draft, stamp, threadId ?? undefined);
+        }
+      });
+    } catch (error) {
+      if (this.closed) throw error;
+      draft.message = safeMessage(error);
+    }
+    this.alive();
+    draft.version++;
+    draft.updatedAt = this.now();
+    this.store.save(draft);
+    this.event("resource-post.reconciled", draft);
+    this.d.changed();
+    if (draft.linkPlacement === "comment" && !draft.commentSubmittedAt && this.verifiedTopic(draft))
+      return this.submitDraft(draft);
+    return draft;
+  }
   private async verify(accountId: string, uid: string) {
     const result = await this.d.accounts.verify(accountId);
     this.alive();
@@ -1144,9 +1252,10 @@ export class TiebaPublishing {
       if (input.confirmed !== true)
         throw new AppError("TIEBA_PUBLISHING_CONFIRM", "请明确开始发布当前稿件。");
       const first = this.draft(input.id, input.version);
-      const remaining = first.sourceThreadId && first.repostOrder !== undefined && this.supportsAutomaticRepost()
+      const sourceKey = tiebaPublishingSourceKey(first);
+      const remaining = sourceKey && first.repostOrder !== undefined && this.supportsAutomaticRepost()
         ? this.store.drafts().filter((draft) =>
-            draft.sourceThreadId === first.sourceThreadId &&
+            tiebaPublishingSourceKey(draft) === sourceKey &&
             draft.accountId === first.accountId &&
             draft.uid === first.uid &&
             draft.repostOrder !== undefined &&
@@ -1155,29 +1264,27 @@ export class TiebaPublishing {
             ["draft", "ready"].includes(draft.status),
           ).sort((a, b) => a.repostOrder! - b.repostOrder!)
         : [];
-      let result = await this.submitDraft(first);
+      const resume = input.resumeRepost && sourceKey && first.automaticRepost && first.submittedAt &&
+        ["uncertain", "pending_review"].includes(first.status) && this.supportsAutomaticRepost();
+      let result = resume
+        ? await this.resumeAutomaticRepost(first, input.resumeRepost?.threadUrl)
+        : await this.submitDraft(first);
       for (const next of remaining) {
         if (result.status !== "verified") break;
         this.context(next);
-        const controller = new AbortController();
-        this.controllers.add(controller);
         next.message = "正在等待同一账号的下一次发帖间隔。";
         this.store.save(next);
         this.d.changed();
-        try {
-          const nextAt = Date.parse(result.lastMutationAt ?? result.submittedAt!) + 60000;
-          await delay(Math.max(0, nextAt - this.time()), undefined, { signal: controller.signal });
-        } finally {
-          this.controllers.delete(controller);
-        }
-        this.alive();
+        const nextAt = Date.parse(result.lastMutationAt ?? result.submittedAt!) + 60000;
+        await this.waitForRepost(Math.max(0, nextAt - this.time()));
         result = await this.submitDraft(this.draft(next.id, next.version));
       }
     });
     return this.snapshot();
   }
   private async submitDraft(draft: TiebaPublishingRecord) {
-    const automatic = !!draft.sourceThreadId && this.supportsAutomaticRepost();
+    const sourceKey = tiebaPublishingSourceKey(draft);
+    const automatic = !!sourceKey && this.supportsAutomaticRepost();
     const commentThread =
       automatic && draft.automaticRepost && draft.status === "uncertain" &&
       draft.linkPlacement === "comment" && !draft.commentSubmittedAt
@@ -1190,7 +1297,7 @@ export class TiebaPublishing {
         .drafts()
         .some(
           (item) =>
-            item.sourceThreadId === draft.sourceThreadId &&
+            tiebaPublishingSourceKey(item) === sourceKey &&
             item.repostOrder !== undefined &&
             item.status === "verified" &&
             item.accountId === draft.accountId &&
@@ -1208,7 +1315,7 @@ export class TiebaPublishing {
         "当前后台尚未加载评论挂载。",
       );
     const browser = this.browser();
-    if (draft.sourceThreadId && !browser.prepareRepost)
+    if (sourceKey && !browser.prepareRepost)
       throw new AppError(
         "TIEBA_REPOST_BROWSER",
         "当前后台尚未加载有头转帖，请应用更新后重试。",
@@ -1240,7 +1347,7 @@ export class TiebaPublishing {
         draft.accountId,
         `发布资源 · ${draft.title}`,
         async () => {
-          const account = draft.sourceThreadId
+          const account = sourceKey
             ? this.account(draft.accountId, draft.uid)
             : await this.verify(draft.accountId, draft.uid);
           if (commentThread) {
@@ -1248,16 +1355,17 @@ export class TiebaPublishing {
             return;
           }
           await this.allowed(draft);
-          const checkpoint = async (images: TiebaTopicReceipt["images"] = []) => {
+          const checkpoint = async (images: TiebaTopicReceipt["images"] = [], insertedImages?: number) => {
             await this.allowed(draft);
             if (this.draft(draft.id, draft.version).submittedAt)
               throw new AppError(
                 "TIEBA_PUBLISHING_CHECKPOINT",
                 "原稿已有提交检查点，禁止再次发布。",
               );
-            if (images.length !== (draft.repostImageUrls?.length ?? 0))
+            if ((insertedImages ?? images.length) !== (draft.repostImageUrls?.length ?? 0))
               throw new AppError("TIEBA_REPOST_IMAGE_UPLOAD", "官网配图未全部确认，请检查官网编辑器中的图片。");
-            if (images.length) draft.repostImageUploads = images;
+            if (insertedImages !== undefined) draft.repostImagesInserted = insertedImages;
+            else if (images.length) draft.repostImageUploads = images;
             draft.submittedAt = this.now();
             draft.lastMutationAt = draft.submittedAt;
             draft.updatedAt = this.now();
@@ -1267,7 +1375,7 @@ export class TiebaPublishing {
             this.event("resource-post.submitting", draft);
             this.d.changed();
           };
-          if (draft.sourceThreadId) {
+          if (sourceKey) {
             const images = await loadTiebaRepostImages(
               draft.repostImageUrls ?? [],
               this.d.ports.readWechatRemoteImage,
@@ -1284,15 +1392,7 @@ export class TiebaPublishing {
               this.alive();
               if (!draft.submittedAt)
                 throw new AppError("TIEBA_PUBLISHING_CHECKPOINT", "未取得主帖提交检查点。");
-              this.d.environments.assertStamp(ref(draft.accountId), draft.stamp);
-              const receipt = await browser.reconcileRepost!(
-                account, draft.uid,
-                { ...this.payload(draft), images: draft.repostImageUploads ?? [] },
-                draft.submittedAt!, draft.receipt,
-              );
-              this.alive();
-              this.d.environments.assertStamp(ref(draft.accountId), draft.stamp);
-              this.receipt(draft, receipt);
+              await this.checkAutomaticRepostTopic(draft);
               const threadId = draft.linkPlacement === "comment" && this.verifiedTopic(draft);
               if (threadId) await this.submitRepostComment(draft, threadId);
               return;
@@ -1344,7 +1444,7 @@ export class TiebaPublishing {
     return this.operation(async () => {
       const draft = this.draft(id);
       if (
-        !draft.sourceThreadId ||
+        !tiebaPublishingSourceKey(draft) ||
         !draft.submittedAt ||
         draft.status === "verified"
       )
@@ -1374,15 +1474,7 @@ export class TiebaPublishing {
                 "TIEBA_REPOST_COMMENT",
                 "当前后台尚未加载评论挂载。",
               );
-            await browser.prepareRepostComment(account, draft.uid, {
-              topic: {
-                ...this.payload(draft),
-                images: draft.repostImageUploads ?? [],
-              },
-              images: draft.repostImageUploads,
-              threadId: commentThread,
-              body: draft.commentBody,
-            });
+            await browser.prepareRepostComment(account, draft.uid, this.comment(draft, commentThread));
             return;
           }
           await browser.openRepost!(account, draft.uid, this.payload(draft));
@@ -1394,8 +1486,9 @@ export class TiebaPublishing {
   async reconcile(input: { id: string; threadUrl?: string }) {
     return this.operation(async () => {
       const draft = this.draft(input.id);
+      const sourceKey = tiebaPublishingSourceKey(draft);
       const threadId =
-        input.threadUrl && draft.sourceThreadId
+        input.threadUrl && sourceKey
           ? tiebaThreadIdFromUrl(input.threadUrl)
           : undefined;
       if (input.threadUrl && (!threadId || threadId === draft.sourceThreadId))
@@ -1426,7 +1519,7 @@ export class TiebaPublishing {
               : null;
           // The repost adapter verifies the active session against the actual
           // destination. A generic account probe cannot see that forum's viewer.
-          const account = draft.sourceThreadId && (browser.reconcileRepost || commentThread)
+          const account = sourceKey && (browser.reconcileRepost || commentThread)
             ? this.account(draft.accountId, draft.uid)
             : await this.verify(draft.accountId, draft.uid);
           this.d.environments.assertStamp(ref(draft.accountId), stamp);
@@ -1439,11 +1532,11 @@ export class TiebaPublishing {
             return;
           }
           const receipt =
-            draft.sourceThreadId && browser.reconcileRepost
+            sourceKey && browser.reconcileRepost
               ? await browser.reconcileRepost(
                   account,
                   draft.uid,
-                  { ...payload, images: draft.repostImageUploads ?? [] },
+                  this.repostEvidence(draft),
                   draft.submittedAt!,
                   draft.receipt,
                   threadId ?? undefined,

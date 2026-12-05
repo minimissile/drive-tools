@@ -1084,13 +1084,15 @@ export class ZhidaoOperations {
           "REVIEW_REQUIRED",
           "请选择已人工审核且标题不超过49字的问答。",
         );
-      const issue = zhidaoContentIssue(item);
-      if (issue)
-        throw new AppError("INVALID_CONTENT", `${issue}，请编辑后重新审核。`);
       if (item.workflowSource) {
         if (!this.validateWorkflowItem) throw new AppError("UPDATE_REQUIRED", "请应用更新后上传五步问答。");
         this.validateWorkflowItem(item);
-      } else if (item.copyId) {
+        continue;
+      }
+      const issue = zhidaoContentIssue(item);
+      if (issue)
+        throw new AppError("INVALID_CONTENT", `${issue}，请编辑后重新审核。`);
+      if (item.copyId) {
         const { copy } = this.ownTarget(item.copyId);
         if (
           copy.shareVersion !== item.shareVersion ||

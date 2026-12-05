@@ -717,6 +717,7 @@ export class TokenDriveProvider implements DriveProvider {
     files: RemoteFile[],
     uid: string,
     code = "",
+    complete = false,
   ) {
     if (
       row.share_status !== "OK" ||
@@ -757,9 +758,12 @@ export class TokenDriveProvider implements DriveProvider {
             ),
           )
         );
-      if (data.next === cursor) return false;
+      if (complete && actual.length > files.length) return false;
+      if (data.next === cursor) break;
       cursor = data.next;
     }
+    if (complete)
+      throw new AppError("INCOMPLETE_SHARE_HISTORY", `${this.name}分享文件清单未读完。`);
     return false;
   }
   async createShare(account: Account, files: RemoteFile[], title: string) {
@@ -957,18 +961,21 @@ export class TokenDriveProvider implements DriveProvider {
       ...(expiresAt ? { expiresAt } : permanent ? { expiresAt: null } : {}),
     };
   }
-  async findOwnShare(account: Account, files: RemoteFile[]) {
+  async findOwnShare(
+    account: Account,
+    files: RemoteFile[],
+    options?: { complete?: boolean },
+  ) {
     const identity = await this.identity(account);
-    for (const row of (await this.ownRows(account))
-      .filter(
+    const candidates = (await this.ownRows(account)).filter(
         (r) =>
           r.share_status === "OK" &&
           !this.limitedShare(r) &&
           (r.file_num == null || Number(r.file_num) === files.length),
-      )
-      .slice(0, 30)) {
+      );
+    for (const row of options?.complete ? candidates : candidates.slice(0, 30)) {
       try {
-        if (await this.verified(account, row, files, identity.uid))
+        if (await this.verified(account, row, files, identity.uid, "", options?.complete))
           return this.knownShare(account, row, identity.uid);
       } catch (e) {
         if (e instanceof AppError && e.code === "BAD_CODE")

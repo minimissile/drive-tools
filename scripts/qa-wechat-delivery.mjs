@@ -33,6 +33,7 @@ export async function run({ page, windowId }) {
     coverUrl: "https://mmbiz.qpic.cn/cover.png",
     links: [],
     readMore: undefined,
+    linkQr: undefined,
     remote: null,
     pendingAccount: null,
     pendingDraft: null,
@@ -41,6 +42,7 @@ export async function run({ page, windowId }) {
   };
   detail.editions = undefined;
   detail.automaticVerification = true;
+  detail.linkQrSupport = true;
   detail.issues = [];
   detail.resources = [];
   detail.readMoreEntries = [];
@@ -149,7 +151,7 @@ export async function run({ page, windowId }) {
     await button.press("Enter");
     await setup.waitFor();
   };
-  const submit = async (label) => {
+  const submit = async (label, configure) => {
     const previous = calls.filter(
       (call) => call.method === "wechat.send",
     ).length;
@@ -159,6 +161,7 @@ export async function run({ page, windowId }) {
       previous,
       "选择前不提交",
     );
+    await configure?.();
     await setup.getByRole("button", { name: label, exact: true }).click();
   };
   try {
@@ -187,7 +190,17 @@ export async function run({ page, windowId }) {
   assert(Math.abs(labels[0] - labels[1]) < 1, "字段标签对齐");
   await page.screenshot({ path: join(out, "metadata.png") });
   await author.fill("编辑部");
-  await submit("保存并查看草稿");
+  await submit("保存并查看草稿", async () => {
+    const toggle = setup.getByRole("checkbox", { name: "为链接添加二维码" });
+    const size = setup.getByRole("combobox", { name: "二维码大小" });
+    assert.equal(await toggle.isChecked(), false);
+    assert.equal(await size.count(), 0);
+    await toggle.check();
+    assert.equal(await size.getAttribute("data-value"), "large");
+    await size.click();
+    await page.getByRole("option", { name: "中", exact: true }).click();
+    await page.screenshot({ path: join(out, "link-qr-options.png") });
+  });
   const pending = setup.getByRole("button", {
     name: "正在保存到微信…",
     exact: true,
@@ -211,6 +224,7 @@ export async function run({ page, windowId }) {
     ["wechat.save", "wechat.send"],
   );
   assert.equal(calls[0].args.author, "编辑部");
+  assert.deepEqual(calls[0].args.linkQr, { enabled: true, size: "medium" });
   await page
     .locator('.toast[data-tone="success"]')
     .filter({ hasText: "已保存并打开微信草稿" })
@@ -224,6 +238,14 @@ export async function run({ page, windowId }) {
   );
   await editor.locator(".wechat-editor-bar").scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(out, "saved-receipt.png") });
+  await editor.getByRole("button", { name: "送稿设置", exact: true }).press("Enter");
+  const savedSettings = page.getByRole("dialog", { name: "微信草稿已保存" });
+  await savedSettings.waitFor();
+  assert.equal(
+    await savedSettings.getByRole("combobox", { name: "二维码大小" }).getAttribute("data-value"),
+    "medium",
+  );
+  await savedSettings.getByRole("button", { name: "关闭", exact: true }).press("Enter");
   const view = editor.getByRole("button", {
     name: "查看微信草稿",
     exact: true,
@@ -455,6 +477,7 @@ export async function run({ page, windowId }) {
     checks: [
       "作者与摘要标签及输入顶部对齐",
       "首次发送集中选择后一次提交",
+      "链接二维码默认关闭、默认大码、已保存稿可再次设置",
       "先保存本地修改",
       "成功回执直接完成且不显示后台确认提示",
       "自动打开失败时仍显示已保存和查看入口",

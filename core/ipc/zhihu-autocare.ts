@@ -5,19 +5,23 @@ import {
 } from "../../shared/zhihu-autocare";
 import { runtimeLogQuery } from "../../shared/runtime-logs";
 import type { HandlerServices, HandlerMap } from "./types";
+const configurationInput = z.object({
+  config: autocareConfigSchema,
+  revision: z.number().int().positive(),
+});
+
 export function createZhihuAutocareHandlers({
   zhihuAutocare,
 }: Pick<HandlerServices, "zhihuAutocare">) {
   return {
     "zhihu.autocare.snapshot": () => zhihuAutocare.snapshot(),
     "zhihu.autocare.save": (raw) => {
-      const v = z
-        .object({
-          config: autocareConfigSchema,
-          revision: z.number().int().positive(),
-        })
-        .parse(raw);
-      return zhihuAutocare.save(v.config, v.revision);
+      const input = configurationInput.parse(raw);
+      return zhihuAutocare.save(input.config, input.revision);
+    },
+    "zhihu.autocare.start": (raw) => {
+      const input = configurationInput.parse(raw);
+      return zhihuAutocare.start(input.config, input.revision);
     },
     "zhihu.autocare.toggle": (raw) => {
       const v = z

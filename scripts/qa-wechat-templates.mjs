@@ -21,6 +21,10 @@ export async function run({ page, windowId }) {
     "这份资料整理了使用范围与操作说明，阅读时请保留**已有条件**，根据自己的实际需要查阅。",
     "## 阅读与使用步骤",
     "先查看资料介绍，再按已有顺序阅读相关内容。",
+    "### 核对使用条件",
+    ...(source.article.coverUrl
+      ? [`![使用示意图](${source.article.coverUrl})`]
+      : []),
     "1. 阅读资料说明\n2. 核对适用范围\n3. 保留必要提醒",
     "> 结果仅供参考，请保留原文的条件与限制。",
     "## 资料获取",
@@ -144,6 +148,7 @@ export async function run({ page, windowId }) {
     assert.deepEqual(await page.getByRole("option").allTextContents(), [
       "清爽卡片",
       "冰蓝图文",
+      "暖金图文",
     ]);
     await page.getByRole("option", { name, exact: true }).click();
   };
@@ -262,7 +267,8 @@ export async function run({ page, windowId }) {
   );
   assert.equal(
     await card.getByText("提取码：AB12", { exact: true }).count(),
-    1,
+    0,
+    "已有提取码参数的地址无需另写一行",
   );
   assert.equal(
     await card
@@ -271,6 +277,32 @@ export async function run({ page, windowId }) {
     "700",
   );
   await page.screenshot({ path: join(out, "ice-blue-resources.png") });
+  await choose(fullSelector, "暖金图文");
+  const warmBody = current.locator("article.wechat-preview > section");
+  assert.deepEqual(await warmBody.evaluate(frame), ["1px", "rgb(255, 217, 156)", "0px"]);
+  const warmSection = current.getByRole("heading", { name: "阅读与使用步骤" });
+  assert.equal(
+    await warmSection.evaluate((node) => getComputedStyle(node).color),
+    "rgb(166, 108, 32)",
+  );
+  assert.equal(await warmSection.locator('[aria-hidden="true"]').count(), 1);
+  assert.equal(
+    await current
+      .locator("article.wechat-preview h4 > span:not([aria-hidden])")
+      .evaluate((node) => getComputedStyle(node).backgroundColor),
+    "rgb(255, 202, 0)",
+  );
+  assert.equal(await current.locator('article.wechat-preview h4 > [aria-hidden="true"]').count(), 1);
+  await warmSection.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(out, "warm-gold-comparison.png") });
+  await resourceTitle.scrollIntoViewIfNeeded();
+  assert.equal(await link.getAttribute("href"), resourceUrl);
+  assert.equal(
+    await card.evaluate((node) => getComputedStyle(node).backgroundColor),
+    "rgb(250, 247, 239)",
+  );
+  assert.equal(await card.evaluate((node) => getComputedStyle(node).maxWidth), "440px");
+  await page.screenshot({ path: join(out, "warm-gold-resources.png") });
   await comparison
     .getByRole("button", { name: "退出全屏", exact: true })
     .click();
@@ -284,11 +316,11 @@ export async function run({ page, windowId }) {
       !document.querySelector('.wechat-editor button[aria-label="AI 生成标题"]')
         ?.disabled,
   );
-  assert.equal(calls.at(-1).args.templateId, "ice-blue");
+  assert.equal(calls.at(-1).args.templateId, "warm-gold");
   assert.equal(calls.at(-1).args.body, edited);
   await page.reload();
   await selector.waitFor();
-  assert.equal(await selector.getAttribute("data-value"), "ice-blue");
+  assert.equal(await selector.getAttribute("data-value"), "warm-gold");
   assert.equal(await body.inputValue(), edited);
   detail.templateSupport = undefined;
   detail.supportedTemplates = undefined;
@@ -302,7 +334,7 @@ export async function run({ page, windowId }) {
         .querySelector(".wechat-template-control .select-control")
         ?.getAttribute("data-value") === "classic",
   );
-  await choose(selector, "冰蓝图文");
+  await choose(selector, "暖金图文");
   const count = calls.length;
   await editor
     .getByRole("button", { name: "保存本地草稿", exact: true })
@@ -312,7 +344,7 @@ export async function run({ page, windowId }) {
     .filter({ hasText: "排版模板更新尚未加载" })
     .waitFor();
   assert.equal(calls.length, count, "旧后端不能静默丢掉新模板字段");
-  assert.equal(await selector.getAttribute("data-value"), "ice-blue");
+  assert.equal(await selector.getAttribute("data-value"), "warm-gold");
   await editor.getByRole("button", { name: "再发一篇", exact: true }).click();
   await editor
     .getByRole("alert")
@@ -347,6 +379,7 @@ export async function run({ page, windowId }) {
       "模板与未保存正文切换不丢失",
       "保存与刷新恢复选择",
       "冰蓝导语、正文和分节标题沿用原样式，资源卡使用等宽细边",
+      "暖金图文细框、章节条、子标题和资源卡在全屏预览中正确显示",
       "正文和全屏预览保持同一模板",
       "旧后端按支持列表拦截新增模板",
       "旧后端保存前明确拦截且保留选择",

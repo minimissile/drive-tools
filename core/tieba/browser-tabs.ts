@@ -67,12 +67,16 @@ export function openTiebaEditorPage(
   key: string,
   url: string,
   matchesTarget?: (page: Page) => boolean,
+  beforeNavigation?: (page: Page) => Promise<void>,
+  fresh = false,
 ) {
+  const existing = fresh ? new Set(context.pages()) : undefined;
   return findEnvironmentPage(
     context,
     key,
     url,
     (page) => {
+      if (existing?.has(page)) return false;
       if (
         !officialBrowserPage(page, [
           "tieba.baidu.com",
@@ -91,10 +95,13 @@ export function openTiebaEditorPage(
     "interactive",
     () =>
       openTiebaPage(context, async () => {
-        const page = await context.newPage();
+        const page = await (beforeNavigation
+          ? openBackgroundPage(context)
+          : context.newPage());
         captureTiebaModernPage(page);
         return page;
       }),
     matchesTarget ?? true,
+    beforeNavigation,
   );
 }

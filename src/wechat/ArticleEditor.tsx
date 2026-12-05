@@ -12,7 +12,11 @@ import {
   Tags,
 } from "lucide-react";
 import type { WechatDetail, WechatText } from "../../shared/wechat";
-import { wechatTargetReceipt } from "../../shared/wechat";
+import {
+  defaultWechatLinkQr,
+  wechatLinkQrSchema,
+  wechatTargetReceipt,
+} from "../../shared/wechat";
 import { wechatPreviewHtml } from "./image-preview";
 import {
   defaultWechatRewriteStyle,
@@ -38,6 +42,7 @@ import {
   Status,
 } from "../ui/primitives";
 import { Dialog } from "../ui/Dialog";
+import { CheckboxField } from "../ui/CheckboxField";
 import { QueryError } from "../ui/QueryError";
 import { Select } from "../ui/Select";
 import { Tabs, TabList, TabPanel } from "../ui/Tabs";
@@ -89,6 +94,7 @@ const text = (article: WechatText) => ({
   digest: article.digest,
   coverUrl: article.coverUrl,
   readMore: article.readMore,
+  linkQr: article.linkQr,
   templateId: currentWechatTemplateId(article.templateId),
 });
 const bodyLimit = 200_000;
@@ -99,6 +105,7 @@ const editorSchema = z.object({
   digest: z.string().max(500),
   coverUrl: z.string().max(4000),
   readMore: wechatReadMoreSchema.optional(),
+  linkQr: wechatLinkQrSchema.optional(),
   templateId: wechatTemplateSchema
     .default(defaultWechatTemplate)
     .transform((id): WechatText["templateId"] => currentWechatTemplateId(id)),
@@ -198,6 +205,7 @@ export function ArticleEditor({
     readMoreSelection,
     detail.catalogReadMore,
   );
+  const linkQr = draft.value.linkQr ?? defaultWechatLinkQr;
   const target = wechatTargetReceipt(article, accountId);
   const dirty =
     draft.value.textEdited !== false &&
@@ -595,7 +603,7 @@ export function ArticleEditor({
             <Save size={14} />
             保存本地草稿
           </Button>
-          {synced && detail.catalogReadMore ? (
+          {synced && (detail.linkQrSupport || detail.catalogReadMore) ? (
             <Button
               disabled={busy}
               aria-haspopup="dialog"
@@ -604,7 +612,7 @@ export function ArticleEditor({
                 setDeliveryOpen(true);
               }}
             >
-              资源清单
+              {detail.linkQrSupport ? "送稿设置" : "资源清单"}
             </Button>
           ) : null}
           <Button
@@ -1200,6 +1208,40 @@ export function ArticleEditor({
               disabled={busy || conflict}
               onChange={(readMore) => update({ readMore })}
             />
+          ) : null}
+          {editable && detail.linkQrSupport ? (
+            <div className="wechat-delivery-qr">
+              <CheckboxField
+                label="为链接添加二维码"
+                checked={linkQr.enabled}
+                disabled={busy || conflict}
+                onChange={(event) =>
+                  update({ linkQr: { ...linkQr, enabled: event.target.checked } })
+                }
+              />
+              {linkQr.enabled ? (
+                <Field label="二维码大小" as="div">
+                  <Select
+                    aria-label="二维码大小"
+                    value={linkQr.size}
+                    disabled={busy || conflict}
+                    items={[
+                      { value: "small", label: "小" },
+                      { value: "medium", label: "中" },
+                      { value: "large", label: "大" },
+                    ]}
+                    onValueChange={(size) =>
+                      update({
+                        linkQr: {
+                          ...linkQr,
+                          size: wechatLinkQrSchema.shape.size.parse(size),
+                        },
+                      })
+                    }
+                  />
+                </Field>
+              ) : null}
+            </div>
           ) : null}
           {accounts.data &&
           !account?.unverified &&

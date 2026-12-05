@@ -1,4 +1,7 @@
-import { createTemporaryPage, releaseTemporaryPage } from "../browser-page-lifecycle";
+import {
+  createTemporaryPage,
+  releaseTemporaryPage,
+} from "../browser-page-lifecycle";
 import type { BrowserContext, Page } from "playwright-core";
 import type { WebsiteAccount } from "../../shared/website-accounts";
 import {
@@ -11,7 +14,7 @@ import {
   type ZhihuResearchHit,
   type ZhihuResearchDocument,
 } from "../../shared/zhihu-participation";
-import { AppError } from "../errors";
+import { AppError, ServiceHttpError } from "../errors";
 import { officialBrowserPage } from "../browser-pages";
 import { verifyZhihu } from "../zhihu/browser";
 import { readFeaturedQuestions } from "./recommended";
@@ -706,10 +709,23 @@ export async function loadZhihuParticipationPage(
   });
   if (!officialBrowserPage(page, officialHosts))
     fail("知乎页面已跳转至非官方来源，读取已停止。");
-  if (!response || !response.ok())
-    fail(
-      `知乎页面加载失败${response ? `（HTTP ${response.status()}）` : ""}，未将读取失败当作空结果；请核对登录、验证或访问限制。`,
+  if (!response) return fail("知乎页面未返回加载结果，读取已停止。");
+  if (!response.ok()) {
+    const status = response.status();
+    const message =
+      status === 401
+        ? "知乎要求重新登录，请在原账号窗口核验登录。"
+        : status === 403
+          ? "知乎拒绝访问此页面，请在原账号的知乎窗口核对页面。"
+          : status === 429
+            ? "知乎限制访问频率，本轮暂停读取。"
+            : "知乎页面加载失败，未保存读取结果。";
+    throw new ServiceHttpError(
+      status,
+      `HTTP ${status} · ${message}`,
+      "ZHIHU_PARTICIPATION_BROWSER",
     );
+  }
   if (mode === "search") {
     const deadline = Date.now() + 10000;
     for (;;) {

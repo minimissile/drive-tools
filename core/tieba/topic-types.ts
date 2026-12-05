@@ -6,6 +6,7 @@ export interface TiebaRepostComment {
   images?: TiebaTopicReceipt["images"];
   threadId: string;
   body: string;
+  submittedAt?: string;
 }
 export interface TiebaTopicPayload {
   forumId: string;
@@ -22,6 +23,7 @@ export interface TiebaTopicPayload {
 }
 export type TiebaTopicEvidence = Omit<TiebaTopicPayload, "images"> & {
   images: { sha256: string }[];
+  imagePolicy?: "inserted";
 };
 export type TiebaRepostVerification = (waiting: boolean) => void;
 export interface TiebaTopicPublisher {
@@ -44,7 +46,7 @@ export interface TiebaTopicPublisher {
     account: WebsiteAccount,
     expectedUid: string,
     payload: TiebaTopicPayload,
-    beforeHandoff: (images?: TiebaTopicReceipt["images"]) => Promise<void>,
+    beforeHandoff: (images?: TiebaTopicReceipt["images"], insertedImages?: number) => Promise<void>,
     verification?: TiebaRepostVerification,
   ): Promise<void>;
   openRepost?(

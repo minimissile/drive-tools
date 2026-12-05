@@ -22,12 +22,13 @@ export function checkResourcePost(
     | "linkPlacement"
     | "commentBody"
     | "sourceThreadId"
+    | "sourceResourceId"
   >,
 ) {
   const lengthIssue = tiebaResourcePostLengthIssue(
     draft.title,
     draft.body,
-    !!draft.sourceThreadId,
+    !!(draft.sourceThreadId || draft.sourceResourceId),
   );
   if (lengthIssue) throw new AppError("TIEBA_PUBLISHING_LENGTH", lengthIssue);
   if (!draft.resources.length || draft.resources.length > 10)

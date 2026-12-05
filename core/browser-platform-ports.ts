@@ -14,8 +14,10 @@ import { verifyBitWeibo, useBitWeiboPublisher } from "./weibo/bit-session";
 import { findEnvironmentPage as pageFor } from "./browser-pages";
 import { bitBaiduExchange } from "./baidu-bit-session";
 import { weiboReceiptUrl } from "../shared/weibo-marketing";
+import { weiboAuthorUrl } from "../shared/weibo-profile";
 import { weiboStatisticsScript } from "./weibo/statistics-page";
 import { weiboStatisticsReading } from "../shared/weibo-statistics";
+import { readBitWeiboCollection } from "./weibo/collection-browser";
 import { baiduKeywordPath, buildBaiduKeywordRequest } from "./baidu-keywords";
 import { buildBaiduResearchRequest } from "./baidu-research";
 import { verifyZhihu, zhihuBrowser } from "./zhihu/browser";
@@ -267,6 +269,12 @@ export function createBrowserPlatformPorts(
         if (!isBit(webRef(a))) return missing();
         return profile(webRef(a), action);
       }),
+    weiboCollection: {
+      read: (account, request, signal) => {
+        if (!isBit(webRef(account))) return native.weiboCollection?.read(account, request, signal) ?? missing();
+        return profile(webRef(account), context => readBitWeiboCollection(context, request, signal));
+      },
+    },
     weiboStatistics: {
       read: (account, url) => {
         if (!isBit(webRef(account)))
@@ -400,6 +408,25 @@ export function createBrowserPlatformPorts(
             await pageFor(context, `panxu:receipt:${url}`, url)
           ).bringToFront();
         });
+      },
+      openWeiboAuthor: async (a, uid) => {
+        const url = weiboAuthorUrl(uid);
+        if (!isBit(webRef(a)))
+          return native.websiteSessions?.openWeiboAuthor?.(a, uid) ?? missing();
+        await profile(
+          webRef(a),
+          async (context) => {
+            await (
+              await pageFor(
+                context,
+                `panxu:weibo-author:${a.id}:${uid}`,
+                url,
+                (page) => page.url() === url,
+              )
+            ).bringToFront();
+          },
+          true,
+        );
       },
       openDocument: async (a, url) => {
         if (a.provider === "jianshu") {

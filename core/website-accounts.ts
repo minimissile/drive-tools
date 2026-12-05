@@ -14,6 +14,7 @@ import type { AppPorts } from "./ports";
 import { AppError } from "./errors";
 import type { WeiboEditorPayload } from "../shared/weibo-publishing";
 import { weiboReceiptUrl } from "../shared/weibo-marketing";
+import { weiboAuthorUidSchema, weiboAuthorUrl } from "../shared/weibo-profile";
 import { canonicalZhihuParticipationUrl } from "../shared/zhihu-participation";
 import { jianshuDraftUrl } from "../shared/jianshu";
 import type { BrowserEnvironments } from "./browser-environments";
@@ -453,6 +454,7 @@ export class WebsiteAccounts {
       this.db.transaction(() => {
         this.environments?.detach({ kind: "website", id: accountId });
         this.db.run("DELETE FROM website_accounts WHERE id=?", accountId);
+        this.db.run("DELETE FROM secrets WHERE key LIKE ?", `baidu-marketing:${accountId}:%`);
         this.db.run(
           "DELETE FROM api_cache WHERE key=?",
           `baidu-keywords:latest:${accountId}`,
@@ -546,6 +548,19 @@ export class WebsiteAccounts {
       },
       "微博图文填写",
     );
+  }
+  async openWeiboAuthor(accountId: string, value: string) {
+    const uid = weiboAuthorUidSchema.parse(value);
+    return this.use(accountId, "weibo", async (account) => {
+      const open = this.ports.websiteSessions?.openWeiboAuthor;
+      if (!open)
+        throw new AppError(
+          "WEIBO_PROFILE_UNAVAILABLE",
+          "微博主页入口尚未加载，请应用更新后重试。",
+        );
+      await open(account, uid);
+      return { opened: true, url: weiboAuthorUrl(uid) };
+    });
   }
   async openWeiboPost(accountId: string, url: string) {
     return this.use(accountId, "weibo", async (account) => {
@@ -673,9 +688,10 @@ export class WebsiteAccounts {
     this.active.add(accountId);
     try {
       const actionWithIdentity = async () => {
-        const account = await this.check(
-          accountId,
-          provider !== "baidu-marketing",
+        // Native marketing verification reads saved API credentials without opening a login page.
+        const account = await this.check(accountId,
+          provider !== "baidu-marketing" ||
+          this.environments?.forAccount({kind:"website",id:accountId}).engine !== "bitbrowser",
         );
         if (account.provider !== provider)
           throw new AppError(

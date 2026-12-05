@@ -23,6 +23,27 @@ export const tiebaPublishingResourceLimit = 10;
 export const tiebaRepostLinkPlacementSchema = z.enum(["body", "comment"]);
 export const tiebaRepostCommentLimit = 800;
 export const tiebaRepostCommentHint = "🔗 👉🏻 见首评";
+export const tiebaRepostTitleLimit = 60;
+
+/** The legacy editor counts narrow characters once and full-width characters twice. */
+export function tiebaRepostTitleUnits(title: string) {
+  let units = title.length;
+  for (let index = 0; index < title.length; index++) {
+    if (title.charCodeAt(index) > 0xff) units++;
+  }
+  return units;
+}
+
+export function fitTiebaRepostTitle(title: string) {
+  let units = 0;
+  let end = 0;
+  for (const character of title) {
+    units += tiebaRepostTitleUnits(character);
+    if (units > tiebaRepostTitleLimit) break;
+    end += character.length;
+  }
+  return title.slice(0, end).trimEnd();
+}
 
 export function withoutTiebaRepostCommentHint(body: string) {
   const trimmed = body.trimEnd();
@@ -75,8 +96,14 @@ export function tiebaResourcePostLengthIssue(
   body: string,
   manualRepost = false,
 ) {
-  const titleLength = title.trim().length;
-  if (titleLength < 3 || title.length > 30)
+  const trimmedTitle = title.trim();
+  const titleLength = trimmedTitle.length;
+  if (manualRepost) {
+    if (titleLength < 3) return "转帖标题至少需要 3 个字符。";
+    const units = tiebaRepostTitleUnits(trimmedTitle);
+    if (units > tiebaRepostTitleLimit)
+      return `转帖标题已占 ${units} 个单位，最多 ${tiebaRepostTitleLimit} 个。`;
+  } else if (titleLength < 3 || title.length > 30)
     return `标题当前 ${titleLength} 字，需为 3–30 字。`;
   const bodyLength = body.trim().length;
   if (!bodyLength && manualRepost) return "请填写转帖正文。";
@@ -95,6 +122,7 @@ export type TiebaPublishingStatus =
 export interface TiebaPublishingDraft {
   id: string;
   sourceThreadId?: string;
+  sourceResourceId?: string;
   repostOrder?: number;
   targetId: string;
   accountId: string;
@@ -107,6 +135,7 @@ export interface TiebaPublishingDraft {
   title: string;
   body: string;
   repostImageUrls?: string[];
+  repostImagesInserted?: number;
   linkPlacement?: z.infer<typeof tiebaRepostLinkPlacementSchema>;
   commentBody?: string;
   commentReceipt?: TiebaReplyReceipt;
@@ -123,13 +152,23 @@ export interface TiebaPublishingDraft {
   createdAt: string;
   updatedAt: string;
 }
+
+export function tiebaPublishingSourceKey({
+  sourceThreadId,
+  sourceResourceId,
+}: Pick<TiebaPublishingDraft, "sourceThreadId" | "sourceResourceId">) {
+  if (sourceThreadId) return `thread:${sourceThreadId}`;
+  return sourceResourceId ? `resource:${sourceResourceId}` : "";
+}
 export interface TiebaPublishingSnapshot {
   busy: boolean;
   repostCommentSupported?: boolean;
   repostIntakeSupported?: boolean;
   repostBatchSupported?: boolean;
+  resourceHandoffSupported?: boolean;
   repostForumCopySupported?: boolean;
   automaticRepostSupported?: boolean;
+  repostResumeSupported?: boolean;
   accounts: WebsiteAccount[];
   targets: TiebaAutocareTarget[];
   repostTargetIds?: string[];
@@ -153,9 +192,15 @@ export const tiebaRepostIntakeSchema = resourceInputSchema.pick({
   searchKeywords: true,
 });
 export type TiebaRepostIntake = z.infer<typeof tiebaRepostIntakeSchema>;
+const repostTitleInput = z.string().trim().max(tiebaRepostTitleLimit);
+const repostTitleSchema = repostTitleInput.refine(
+  (title) => tiebaRepostTitleUnits(title) <= tiebaRepostTitleLimit,
+  `转帖标题最多 ${tiebaRepostTitleLimit} 个单位。`,
+);
 export const tiebaRepostOptimizeSchema = z.object({
   forumName: z.string().trim().min(1).max(100).optional(),
-  title: z.string().trim().max(30),
+  otherTitles: z.array(repostTitleSchema).optional(),
+  title: repostTitleInput,
   body: z.string().max(10000),
   resourceTitle: z.string().trim().min(1).max(200),
   summary: z.string().max(30000),
@@ -168,6 +213,14 @@ export type TiebaRepostOptimizeInput = z.infer<typeof tiebaRepostOptimizeSchema>
 export interface TiebaRepostCopy {
   title: string;
   body: string;
+}
+
+export function tiebaRepostTitleKey(title: string) {
+  return (title.normalize("NFKC").toLowerCase().match(/《[^》]+》|[\p{L}\p{N}]+/gu) ?? [])
+    .map((word) => word.replace(/[^\p{L}\p{N}]/gu, ""))
+    .filter(Boolean)
+    .sort()
+    .join(" ");
 }
 export const tiebaRepostTransferSchema = z.object({
   url: z.string().max(4000),
@@ -232,12 +285,11 @@ export interface TiebaRepostResource {
 const repostTargetId = z.string().regex(/^tiebatarget_[\w-]+$/);
 const repostVersion = z.number().int().positive();
 const repostContent = z.object({
-  threadId: repostThreadId,
   copyIds: z
     .array(z.string().min(1).max(150))
     .min(1)
     .max(tiebaPublishingResourceLimit),
-  title: z.string().trim().max(30),
+  title: repostTitleSchema,
   body: z.string().trim().max(10000),
   linkPlacement: tiebaRepostLinkPlacementSchema.optional(),
   imageUrls: z
@@ -245,7 +297,14 @@ const repostContent = z.object({
     .max(resourceImageLimit)
     .optional(),
 });
-export const tiebaRepostSaveSchema = z.union([
+const repostOrigin = z.union([
+  z.object({ threadId: repostThreadId, sourceResourceId: z.never().optional() }),
+  z.object({
+    sourceResourceId: z.string().trim().min(1).max(150),
+    threadId: z.never().optional(),
+  }),
+]);
+export const tiebaRepostSaveSchema = repostOrigin.and(z.union([
   repostContent.extend({
     targetIds: z.array(repostTargetId).min(1),
     targetCopies: z.array(repostContent.pick({ title: true, body: true }).extend({
@@ -265,7 +324,7 @@ export const tiebaRepostSaveSchema = z.union([
     targetIds: z.never().optional(),
     targetCopies: z.never().optional(),
   }),
-]);
+]));
 export const tiebaPublishingQuerySchema = z.object({
   query: z.string().trim().max(100).default(""),
 });
@@ -299,6 +358,7 @@ export const tiebaPublishingSubmitSchema = z.object({
   version: z.number().int().positive(),
   /** Marks an explicit publish-button request; it does not require another UI confirmation. */
   confirmed: z.literal(true),
+  resumeRepost: z.object({ threadUrl: z.string().trim().min(1).max(2000).optional() }).optional(),
 });
 export const tiebaPublishingReconcileSchema = z.object({
   id: identifier,

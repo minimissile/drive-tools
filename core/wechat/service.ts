@@ -12,7 +12,6 @@ import type {
   RemoteFile,
   ResourceCopy,
   ResourceInput,
-  ShareCheck,
   ShareInput,
 } from "../../shared/types";
 import { resourceInputSchema } from "../../shared/schemas";
@@ -75,6 +74,7 @@ import {
 } from "../smzdm/content";
 import { saveContentImage } from "../content-assets";
 import { readWechatLocalImage } from "./local-image";
+import { addWechatLinkQrCodes } from "./link-qr";
 import { WechatArticleModules } from "./article-modules";
 import {
   keyboardSkinDraftTitle,
@@ -155,7 +155,6 @@ interface Dependencies {
   }>;
   enqueueTransfer(input: ResourceInput): Promise<{ resourceId: string; copyId: string }>;
   assertOwnCopy(copy: ResourceCopy): unknown;
-  checkShare(copyId: string): Promise<ShareCheck>;
   environmentStamp(accountId: string): unknown;
   resourcePublishedUrls?(
     resourceId: string,
@@ -478,6 +477,7 @@ export class WechatArticles {
     this.assertRevision(parent, revision);
     const text = wechatTextInput.parse(raw ?? parent);
     text.readMore ??= parent.readMore;
+    text.linkQr ??= parent.linkQr;
     text.templateId ??= parent.templateId;
     if (text.templateId)
       text.templateId = currentWechatTemplateId(text.templateId);
@@ -569,6 +569,7 @@ export class WechatArticles {
           ? article
           : { ...article, trafficWords },
       templateSupport: true,
+      linkQrSupport: true,
       resourceTransferSupport: true,
       unifiedCoverSupport: this.d.cropImageToSize ? true : undefined,
       coverModelSelection: this.d.cropImageToSize ? true : undefined,
@@ -1171,6 +1172,7 @@ export class WechatArticles {
       text = wechatTextInput.parse(raw);
     // Older callers may omit the new setting; retain the saved choice.
     text.readMore ??= article.readMore;
+    text.linkQr ??= article.linkQr;
     text.templateId ??= article.templateId;
     if (text.templateId)
       text.templateId = currentWechatTemplateId(text.templateId);
@@ -1618,7 +1620,7 @@ export class WechatArticles {
     this.persist(article);
     return this.get(id);
   }
-  private async linkReplacement(link: SmzdmResourceLink, verify: boolean) {
+  private async linkReplacement(link: SmzdmResourceLink) {
     if (!link.copyId)
       throw new AppError(
         "WECHAT_RESOURCE_REQUIRED",
@@ -1631,28 +1633,20 @@ export class WechatArticles {
         "WECHAT_SHARE_REQUIRED",
         "本人副本尚未完成建链与核验。",
       );
-    if (verify) {
-      const check = await this.d.checkShare(copy.id);
-      if (check.status !== "valid")
-        throw new AppError(
-          "WECHAT_SHARE_INVALID",
-          check.message || "本人分享未通过实时核验。",
-        );
-    }
     const share = parseShare(copy.shareUrl);
     return {
       url: share.url,
       code: (await this.d.secrets.get(`share:${copy.id}`)) ?? share.code,
     };
   }
-  private async replacements(article: WechatArticle, verify: boolean) {
+  private async replacements(article: WechatArticle) {
     const replacements = new Map<string, { url: string; code: string }>();
     for (const link of article.links)
       replacements.set(
         link.id,
         link.manual
           ? { url: link.url, code: link.code }
-          : await this.linkReplacement(link, verify),
+          : await this.linkReplacement(link),
       );
     return replacements;
   }
@@ -1665,7 +1659,7 @@ export class WechatArticles {
       for (const link of article.links) {
         if (link.manual) continue;
         try {
-          replacements.set(link.id, await this.linkReplacement(link, false));
+          replacements.set(link.id, await this.linkReplacement(link));
         } catch (error) {
           if (
             !(error instanceof AppError) ||
@@ -2193,7 +2187,7 @@ export class WechatArticles {
       (issue) => issue.severity === "error",
     );
     if (error) throw new AppError("WECHAT_CONTENT", error.text);
-    const replacements = await this.replacements(article, true);
+    const replacements = await this.replacements(article);
     for (const link of article.links)
       if (
         replacements.get(link.id)?.url !==
@@ -2285,7 +2279,15 @@ export class WechatArticles {
           let started = false;
           const receipt = await this.d.port!.saveDraft(
             verified,
-            payload,
+            {
+              ...payload,
+              html: await addWechatLinkQrCodes(
+                this.d.dataPath,
+                payload.html,
+                payload.sourceUrl,
+                article.linkQr,
+              ),
+            },
             async () => {
               if (started)
                 throw new AppError(
@@ -2451,22 +2453,32 @@ export class WechatArticles {
       );
       if (readMore.issue)
         throw new AppError("WECHAT_READ_MORE", readMore.issue);
-      article.pendingDraft = {
-        draftId,
-        url: `https://mp.weixin.qq.com/cgi-bin/appmsg?action=edit&type=77&appmsgid=${draftId}`,
-        title: article.title,
-        html: wechatHtml(
-          article.body,
-          article.typesettingVersion ?? 0,
-          readMore.driveUrl,
-          article.templateId,
-        ),
-        coverUrl: article.coverUrl,
-        ...(article.typesettingVersion && article.typesettingVersion >= 2
-          ? { sourceUrl: readMore.url }
-          : {}),
-      };
-      this.persist(article);
+      this.active.add(id);
+      try {
+        article.pendingDraft = {
+          draftId,
+          url: `https://mp.weixin.qq.com/cgi-bin/appmsg?action=edit&type=77&appmsgid=${draftId}`,
+          title: article.title,
+          html: await addWechatLinkQrCodes(
+            this.d.dataPath,
+            wechatHtml(
+              article.body,
+              article.typesettingVersion ?? 0,
+              readMore.driveUrl,
+              article.templateId,
+            ),
+            readMore.url,
+            article.linkQr,
+          ),
+          coverUrl: article.coverUrl,
+          ...(article.typesettingVersion && article.typesettingVersion >= 2
+            ? { sourceUrl: readMore.url }
+            : {}),
+        };
+        this.persist(article);
+      } finally {
+        this.active.delete(id);
+      }
     }
     const pending = article.pendingAccount,
       proof = article.pendingDraft;

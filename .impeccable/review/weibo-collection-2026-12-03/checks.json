@@ -1,0 +1,60 @@
+{
+  "checkedOn": "2026-12-03",
+  "collectorUnitTests": {
+    "passed": 15,
+    "command": "node --import tsx --test tests/weibo-collection.test.ts"
+  },
+  "relatedExistingWeiboTests": {
+    "passed": 24,
+    "files": [
+      "tests/weibo-workspace.test.ts",
+      "tests/weibo-publishing.test.ts",
+      "tests/weibo-marketing.test.ts"
+    ]
+  },
+  "databaseAndIpcTests": {
+    "passed": 3,
+    "files": [
+      "tests/database.test.ts",
+      "tests/ipc-registry.test.ts"
+    ]
+  },
+  "uiTests": {
+    "passed": 16,
+    "viewport": "1440x900",
+    "source": "validation.json",
+    "temporaryBusinessDatabase": true
+  },
+  "typeCheck": "passed",
+  "diffCheck": "passed",
+  "scriptSyntax": "passed",
+  "realAccountEndToEnd": {
+    "status": "passed",
+    "runningRevision": 115,
+    "cases": {
+      "links": 1,
+      "author": 3,
+      "search": 3
+    },
+    "uniquePosts": 6,
+    "source": "live-validation.json"
+  },
+  "independentUiReview": "ship at fixture UI and interaction scope",
+  "windows": "all own test windows closed; main focused",
+  "initialDevelopmentBackend": {
+    "runningRevision": 103,
+    "stagedRevisionAtCheck": 115,
+    "pending": true,
+    "buildError": ""
+  },
+  "linkPresentationTests": {
+    "passed": 4,
+    "file": "tests/weibo-collection-view.test.ts"
+  },
+  "realUiVerification": {
+    "passed": 7,
+    "viewport": "1440x900",
+    "evidenceDirectory": "/private/tmp/panxu-weibo-live-20261203",
+    "mocksUsed": false
+  }
+}

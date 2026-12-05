@@ -1,4 +1,5 @@
 import type { DistributionPlatform, DistributionStatus } from "./distribution";
+import { providerIds } from "./providers";
 
 const stages: DistributionStatus[] = [
   "ready",
@@ -135,8 +136,10 @@ export const newDistributionPlatforms = [
     login: "required",
     submission: "manual",
     defaultBatchSize: 10,
+    supportedProviders: providerIds.filter((provider) => provider !== "cmcc"),
     summary: "盘序批量填写、识别和编辑，最后由你在官网提交",
     rules: [
+      "准备链接时跳过移动云盘分享。",
       "盘序批量填写分享链接、标题和提取码，完成识别和编辑后停在“开始提交”。",
       "你在官网点击“开始提交”后，盘序会自动保存逐条回执。",
     ],

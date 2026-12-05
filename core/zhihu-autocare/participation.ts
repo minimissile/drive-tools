@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 import { id, now, type Database } from "../database";
-import { AppError, safeMessage } from "../errors";
+import { AppError, safeMessage, ServiceHttpError } from "../errors";
 import type { ZhihuParticipation } from "../zhihu-participation/service";
 import type { ZhihuOperations } from "../zhihu/service";
 import type { AiService } from "../ai";
@@ -10,7 +10,10 @@ import {
   type AutocareJob,
   type AutocareState,
 } from "../../shared/zhihu-autocare";
-import type { ZhihuParticipationCandidate } from "../../shared/zhihu-participation";
+import {
+  zhihuRecommendedMinimumViews,
+  type ZhihuParticipationCandidate,
+} from "../../shared/zhihu-participation";
 import {
   autocareGenerationCount,
   contentFingerprint,
@@ -171,19 +174,25 @@ export function recordResearchStop(
   error: unknown,
 ) {
   const message = safeMessage(error);
+  const status = error instanceof ServiceHttpError ? error.status : null;
   const verification =
+    status === null &&
     /验证码|安全验证|实名|人机验证|captcha|verification|challenge/i.test(
       message,
     );
   const authentication =
-    !verification &&
-    /身份|登录|login|sign.?in|authentication|unauthorized|identity/i.test(
-      message,
-    );
+    status === 401 ||
+    (status === null &&
+      !verification &&
+      /身份|登录|login|sign.?in|authentication|unauthorized|identity/i.test(
+        message,
+      ));
   if (
     verification ||
     authentication ||
-    /协议|限制|频繁|rate.?limit|forbidden/i.test(message)
+    status === 403 ||
+    status === 429 ||
+    (status === null && /协议|限制|频繁|rate.?limit|forbidden/i.test(message))
   ) {
     h.state.researchStops[accountId] = message;
     (h.state.researchStopDetails ??= {})[accountId] = {
@@ -237,7 +246,12 @@ async function inspect(
     record.status = "failed";
     recordResearchStop(h, c.accountId, error);
     record.message = safeMessage(error);
-    h.log("research.failed", record.message, c.accountId, "warning");
+    h.log(
+      "research.failed",
+      `读取《${c.title}》失败 · ${record.message}`,
+      c.accountId,
+      "warning",
+    );
     h.persist();
     throw error;
   }
@@ -304,6 +318,27 @@ async function recommended(h: AutocareParticipationHost, accountId: string) {
     );
   return result;
 }
+
+function currentRecommendedQuestions(
+  h: AutocareParticipationHost,
+  accountId: string,
+) {
+  const uid = h.state.identities[accountId];
+  if (!uid || h.state.recommendationUids[accountId] !== uid) return [];
+  const stamp = Date.now();
+  return h.participation.snapshot().candidates.filter((candidate) => {
+    const recommendation = candidate.recommendation;
+    return (
+      candidate.accountId === accountId &&
+      candidate.kind === "question" &&
+      !!recommendation &&
+      recommendation.views > zhihuRecommendedMinimumViews &&
+      Date.parse(recommendation.observedAt) >= stamp - 86400000 &&
+      Date.parse(recommendation.observedAt) <= stamp + 60000
+    );
+  });
+}
+
 /** Bounded reading for content research. Never opens self-owned articles to boost views. */
 export async function readNextAutocareContext(
   h: AutocareParticipationHost,
@@ -366,27 +401,17 @@ export async function readNextAutocareContext(
   h.state.nextResearchAt[accountId] = nextResearchReadAt(h);
   h.persist();
   const domain = autocareAccountDomain(h.state.config, accountId);
-  const available = () =>
-    h.participation
-      .snapshot()
-      .candidates.filter(
-        (c) =>
-          c.accountId === accountId &&
-          !seen.has(c.id) &&
-          matchesAutocareDomain(
-            c.document && !c.document.truncated
-              ? `${c.document.title}\n${c.document.text}`
-              : `${c.title}\n${c.excerpt}`,
-            domain,
-          ),
-      );
   const choose = () =>
     usefulRead?.candidate ??
-    available().find(
+    currentRecommendedQuestions(h, accountId).find(
       (c) =>
-        c.kind === "question" &&
-        c.recommendation &&
-        c.recommendation.views > 10000,
+        !seen.has(c.id) &&
+        matchesAutocareDomain(
+          c.document && !c.document.truncated
+            ? `${c.document.title}\n${c.document.text}`
+            : `${c.title}\n${c.excerpt}`,
+          domain,
+        ),
     );
   let candidate = choose();
   if (!candidate) {
@@ -845,22 +870,15 @@ export async function runNextAutocareRandomInteraction(
   // Questions only discover answer targets. They use the ordinary new-read
   // budget, while a full answer already saved above can run at that budget's cap.
   const questions = () =>
-    h.participation
-      .snapshot()
-      .candidates.filter(
-        (candidate) =>
-          candidate.accountId === accountId &&
-          candidate.kind === "question" &&
-          candidate.recommendation &&
-          candidate.recommendation.views > 10000 &&
-          matchesAutocareDomain(
-            [candidate.title, candidate.excerpt, candidate.document?.text].join(
-              "\n",
-            ),
-            domain,
-          ) &&
-          !seen.has(candidate.id),
-      );
+    currentRecommendedQuestions(h, accountId).filter(
+      (candidate) =>
+        matchesAutocareDomain(
+          [candidate.title, candidate.excerpt, candidate.document?.text].join(
+            "\n",
+          ),
+          domain,
+        ) && !seen.has(candidate.id),
+    );
   let available = questions();
   if (!available.length) {
     start();
@@ -918,25 +936,14 @@ export async function prepareAutocareAnswer(
           a.accountId === accountId,
       );
   const choose = () =>
-    h.participation
-      .snapshot()
-      .candidates.find(
-        (c) =>
-          c.accountId === accountId &&
-          c.kind === "question" &&
-          c.recommendation &&
-          c.recommendation.views > 10000 &&
-          Date.parse(c.recommendation.observedAt) >= Date.now() - 86400000 &&
-          matchesAutocareDomain(
-            [c.title, c.excerpt, c.document?.text].join("\n"),
-            domain,
-          ) &&
-          !used(c),
-      );
-  let candidate =
-    h.state.recommendationUids[accountId] === h.state.identities[accountId]
-      ? choose()
-      : undefined;
+    currentRecommendedQuestions(h, accountId).find(
+      (c) =>
+        matchesAutocareDomain(
+          [c.title, c.excerpt, c.document?.text].join("\n"),
+          domain,
+        ) && !used(c),
+    );
+  let candidate = choose();
   if (!candidate) {
     await recommended(h, accountId);
     candidate = choose();

@@ -804,6 +804,60 @@ test("每轮只保存顶部汇总，增量覆盖全部筛选结果并跳过不�
   }
 });
 
+test("首次同步仅筛出当前列表中的首读分享，汇总、导出和快照使用相同范围", async () => {
+  const f = await setup();
+  try {
+    const p = f.statsProvider;
+    p.rows = [record("already-seen", 15), record("removed-after-first", 90)];
+    await f.refresh();
+
+    f.allowRefresh();
+    p.rows = [
+      record("already-seen", 25),
+      record("first-a", 8),
+      record("first-b", 3),
+    ];
+    const filter = shareStatsFilterSchema.parse({
+      accountId: f.account.id,
+      state: "firstSync",
+      pageSize: 1,
+    });
+    await f.app.invoke("shareStats.refresh", {
+      accountIds: [f.account.id],
+      filter,
+    });
+    const firstPage = await f.list({ ...filter, page: 1 });
+    const secondPage = await f.list({ ...filter, page: 2 });
+    assert.deepEqual(
+      [...firstPage.items, ...secondPage.items].map((item) => item.shareId),
+      ["first-a", "first-b"],
+    );
+    assert.equal(firstPage.total, 2);
+    assert.equal(firstPage.summary.views.value, 11);
+    assert.equal(firstPage.summary.views.added, null);
+    assert.equal(firstPage.newShares, 2);
+    assert.equal((await f.list({ state: "active" })).total, 3);
+    assert.equal((await f.list({ state: "missing" })).total, 1);
+
+    const exported = f.app.shareStatistics.export(filter);
+    assert.match(exported, /first-a/);
+    assert.match(exported, /first-b/);
+    assert.doesNotMatch(exported, /already-seen|removed-after-first/);
+    const history = (await f.app.invoke(
+      "shareStats.snapshots",
+      {},
+    )) as ShareStatsSnapshotPage;
+    assert.equal(history.items[0].filtered, true);
+    assert.deepEqual(history.items[0].summary, firstPage.summary);
+
+    f.allowRefresh();
+    await f.refresh();
+    assert.equal((await f.list(filter)).total, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("同步将当时账号和明细筛选的顶部数值写入历史列表", async () => {
   const f = await setup();
   try {

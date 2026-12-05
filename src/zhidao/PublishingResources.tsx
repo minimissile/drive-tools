@@ -40,16 +40,21 @@ const columns = [
   },
 ] as const;
 const columnHeadings = columns.map(({ label }) => label);
+const pageSize = 10;
 
 export function PublishingResources({
   rows,
+  activeKey,
   onChange,
 }: {
   rows: PublishingDraftRow[];
+  activeKey?: string;
   onChange(rows: PublishingDraftRow[]): void;
 }) {
   const [query, setQuery] = useState("");
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(
+    () => Math.floor(Math.max(0, rows.findIndex((row) => row.key === activeKey)) / pageSize) + 1,
+  );
   const [pasteError, setPasteError] = useState("");
   const options = useIpcQuery("resource.intakeOptions", { accountId: "" }, {});
   const resources = useIpcQuery(
@@ -71,7 +76,7 @@ export function PublishingResources({
   const add = (row: PublishingDraftRow) => {
     if (rows.length < publishingResourceLimit) {
       onChange([...rows, row]);
-      setPage(Math.floor(rows.length / 10) + 1);
+      setPage(Math.floor(rows.length / pageSize) + 1);
     }
   };
   return (
@@ -183,11 +188,11 @@ export function PublishingResources({
               </tr>
             </thead>
             <tbody>
-              {rows.slice((page - 1) * 10, page * 10).map((row, index) => (
+              {rows.slice((page - 1) * pageSize, page * pageSize).map((row, index) => (
                 <tr key={row.key}>
                   <td>
                     <span className="muted">
-                      {(page - 1) * 10 + index + 1} ·{" "}
+                      {(page - 1) * pageSize + index + 1} ·{" "}
                       {row.resourceId ? "库中" : "库外"}
                     </span>
                   </td>
@@ -195,7 +200,7 @@ export function PublishingResources({
                     <td key={column.field}>
                       {column.field === "category" ? (
                         <Select
-                          aria-label={`第${(page - 1) * 10 + index + 1}行分类`}
+                          aria-label={`第${(page - 1) * pageSize + index + 1}行分类`}
                           value={row.category}
                           onValueChange={(category) =>
                             update(row.key, { category })
@@ -214,7 +219,7 @@ export function PublishingResources({
                         />
                       ) : (
                         <input
-                          aria-label={`第${(page - 1) * 10 + index + 1}行${column.label}`}
+                          aria-label={`第${(page - 1) * pageSize + index + 1}行${column.label}`}
                           value={row[column.field]}
                           title={row[column.field]}
                           readOnly={!!row.resourceId && column.field === "link"}
@@ -238,7 +243,7 @@ export function PublishingResources({
                               )
                                 pasted.shift();
                               if (
-                                (page - 1) * 10 + index + pasted.length >
+                                (page - 1) * pageSize + index + pasted.length >
                                 publishingResourceLimit
                               )
                                 throw new Error(
@@ -255,7 +260,7 @@ export function PublishingResources({
                               if (
                                 pasted.some(
                                   (_, offset) =>
-                                    rows[(page - 1) * 10 + index + offset]
+                                    rows[(page - 1) * pageSize + index + offset]
                                       ?.resourceId,
                                 )
                               )
@@ -272,7 +277,7 @@ export function PublishingResources({
                             }
                             setPasteError("");
                             const next = [...rows];
-                            const start = (page - 1) * 10 + index;
+                            const start = (page - 1) * pageSize + index;
                             for (const [offset, line] of pasted.entries()) {
                               if (start + offset >= publishingResourceLimit)
                                 break;
@@ -299,7 +304,7 @@ export function PublishingResources({
                     <Button
                       quiet
                       size="compact"
-                      aria-label={`删除第${(page - 1) * 10 + index + 1}行`}
+                      aria-label={`删除第${(page - 1) * pageSize + index + 1}行`}
                       onClick={() => {
                         onChange(rows.filter((r) => r.key !== row.key));
                         setPage(
@@ -325,7 +330,7 @@ export function PublishingResources({
       )}
       <Pagination
         page={page}
-        pageSize={10}
+        pageSize={pageSize}
         total={rows.length}
         onPageChange={setPage}
         label="录入资源分页"

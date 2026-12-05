@@ -190,7 +190,7 @@ test("方法类词交给事实规划，不再提前排除；无依据版本仍�
   );
 });
 
-test("预筛不重排原序号：无依据版本词有原因，其余获取词仍完整合并", async () => {
+test("用户给出的版本词作为核实需求进入规划，原词和序号完整保留", async () => {
   const r = record(cases[0]);
   r.resource.keywords = [
     "一键共享打印机下载",
@@ -198,23 +198,27 @@ test("预筛不重排原序号：无依据版本词有原因，其余获取词�
     "打印机一键共享工具",
   ];
   const ai: Pick<AiService, "resourceExport"> = {
-    resourceExport: (async (_name, schema, _instruction, input) => {
+    resourceExport: (async (_name, schema, instruction, input) => {
+      assert.match(instruction, /保留在intent/);
       assert.deepEqual(
         (input as { keywords: { index: number }[] }).keywords.map(
           (word) => word.index,
         ),
-        [0, 2],
+        [0, 1, 2],
       );
       return schema.parse({
-        groups: [{ index: 0, related: [2], intent: "相同软件工具获取" }],
+        groups: [
+          { index: 0, related: [2], intent: "相同软件工具获取" },
+          { index: 1, related: [], intent: "核实分享是否为V1.0版" },
+        ],
         excluded: [],
       });
     }) as AiService["resourceExport"],
   };
   const plan = await planPublishingTopics(ai, r, () => {});
   assert.deepEqual(plan.topics[0].relatedKeywords, [r.resource.keywords[2]]);
-  assert.equal(plan.excludedKeywords[0].keyword, r.resource.keywords[1]);
-  assert.match(plan.excludedKeywords[0].reason, /版本依据/);
+  assert.equal(plan.topics[1].keyword, r.resource.keywords[1]);
+  assert.deepEqual(plan.excludedKeywords, []);
 });
 
 test("受支持系统判定：通用/Win7/Win10允许区别，同系统、单系统泛化、无依据系统与标题丢限定仍检查重复", () => {

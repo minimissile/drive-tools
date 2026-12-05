@@ -36,7 +36,11 @@ test("旧模板0至4输出逐字兼容，历史未知保存不被新增样式影
 });
 
 test("已停用模板回到默认样式，版本5至7保留原有送稿逐字输出", () => {
-  assert.deepEqual(selectableWechatTemplateIds, ["classic", "ice-blue"]);
+  assert.deepEqual(selectableWechatTemplateIds, [
+    "classic",
+    "ice-blue",
+    "warm-gold",
+  ]);
   assert.equal(wechatTemplateSchema.parse("minimal"), "minimal");
   assert.equal(
     wechatHtml(body, undefined, undefined, "minimal"),
@@ -71,6 +75,35 @@ test("已停用模板回到默认样式，版本5至7保留原有送稿逐字输
       hash,
     );
   }
+});
+
+test("暖金图文保留原标题、重点文字、配图与资源地址，预览与送稿共用样式", () => {
+  const original = body.replace("这是**已有条件**。", "### 先核对条件\n\n这是**已有条件**。");
+  const html = wechatHtml(original, undefined, undefined, "warm-gold");
+  const previous = wechatHtml(original, 9, undefined, "warm-gold");
+  assert.match(html, /^<section style="[^"]+border:1px solid #ffd99c/);
+  assert.match(html, /<h3 style="[^"]+color:#a66c20[^"]*"><span aria-hidden="true"[^>]*>/);
+  assert.match(html, /<h4 style="[^"]+color:#a02b15[^"]*"><span aria-hidden="true"[^>]*>[\s\S]*?<span style="[^"]+background-color:#ffca00[^"]*">先核对条件<\/span><\/h4>/);
+  assert.match(html, /font-size:15px;line-height:1.8/);
+  assert.match(html, /<img src="https:\/\/example.com\/image.png"[^>]+box-shadow:/);
+  assert.match(html, /max-width:440px[^"]*background-color:#faf7ef/);
+  assert.equal((html.match(/<img\b/g) ?? []).length, 1);
+  assert.match(previous, /<h3 style="[^"]+color:#9a6018[^"]*">阅读要点<\/h3>/);
+  assert.match(previous, /border:1px solid #efcf98;background-color:#fdf8ee/);
+  assert.equal(wechatHtml(original, 9), wechatHtml(original));
+  assert.equal(
+    wechatHtml(original, 9, undefined, "ice-blue"),
+    wechatHtml(original, undefined, undefined, "ice-blue"),
+  );
+  const text = (value: string) => value.replace(/<[^>]*>/g, "");
+  assert.equal(text(html), text(wechatHtml(original)));
+  assert.equal(
+    wechatPreviewHtml(original, undefined, "warm-gold"),
+    html.replace(
+      "https://example.com/image.png",
+      "panxu-media://wechat-image/?url=https%3A%2F%2Fexample.com%2Fimage.png",
+    ),
+  );
 });
 
 test("冰蓝模板以首段和标题分区，保留全文顺序且不引入外部装饰素材", () => {

@@ -112,7 +112,7 @@ test("任务入口区分同页多个答题/上传任务，网盘任务按实际�
   assert.deepEqual(activeTaskOptions([], []), []);
 });
 
-test("贴吧数据分析任务显示采集类型和进度，选中后打开独立窗口", () => {
+test("贴吧数据分析任务显示采集类型和进度，定位资源发现页面", () => {
   const options = activeTaskOptions(
     [],
     [],
@@ -128,16 +128,19 @@ test("贴吧数据分析任务显示采集类型和进度，选中后打开独�
       value: "tieba-discovery:survey",
       label: "贴吧数据分析 · 资源巡查 · 「网盘资源」",
       page: "tieba-analysis",
+      focus: { id: "survey", kind: "tieba-discovery" },
     },
     {
       value: "tieba-discovery:history",
       label: "贴吧数据分析 · 老帖扫描 · 「学习资料」 · 第 3 页",
       page: "tieba-analysis",
+      focus: { id: "history", kind: "tieba-discovery" },
     },
     {
       value: "tieba-discovery:resourceCheck",
       label: "贴吧数据分析 · 资源线索核验",
       page: "tieba-analysis",
+      focus: { id: "resourceCheck", kind: "tieba-discovery" },
     },
   ]);
 });

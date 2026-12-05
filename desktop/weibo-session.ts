@@ -10,7 +10,10 @@ import { AppError } from "../core/errors";
 import { WeiboPublisher } from "./weibo-publisher";
 import type { WeiboEditorPayload } from "../shared/weibo-publishing";
 import { weiboReceiptUrl } from "../shared/weibo-marketing";
+import { weiboAuthorUrl } from "../shared/weibo-profile";
 import { readNativeWeiboStatistics } from "./weibo-statistics";
+import { readNativeWeiboCollection } from "./weibo-collection";
+import type { WeiboCollectionRequest } from "../shared/weibo-collection";
 import {
   readWeiboViewer,
   weiboViewerScript,
@@ -340,7 +343,60 @@ export function createWeiboSessions(workspace: () => string, environmentProfile?
       if (!state.hasSession || state.uid !== payload.uid) throw new AppError("WEIBO_ACCOUNT_MISMATCH", "当前微博身份与发布任务不一致，请检查登录。");
     },
   );
+  const openReader = async (
+    account: WebsiteAccount,
+    url: string,
+    author = false,
+  ) => {
+    const ctx = context(account);
+    const existing = author
+      ? [...ctx.receipts.values()].find(
+          (window) => !window.isDestroyed() && window.webContents.getURL() === url,
+        )
+      : ctx.receipts.get(url);
+    if (existing && !existing.isDestroyed()) {
+      existing.show();
+      existing.focus();
+      return;
+    }
+    const reader = new BrowserWindow({
+      width: 1280,
+      height: 840,
+      title: `${author ? "微博作者主页" : "微博回执"} · ${account.alias}`,
+      webPreferences: {
+        session: ctx.profile,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    const key = author ? `${url}:${reader.id}` : url;
+    ctx.receipts.set(key, reader);
+    reader.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    reader.webContents.on("will-navigate", (event) => {
+      if (!websiteNavigationAllowed("weibo", event.url)) event.preventDefault();
+    });
+    reader.webContents.on("will-redirect", (event) => {
+      if (event.isMainFrame && !websiteNavigationAllowed("weibo", event.url))
+        event.preventDefault();
+    });
+    reader.on("closed", () => {
+      if (ctx.receipts.get(key) === reader) ctx.receipts.delete(key);
+    });
+    try {
+      await reader.loadURL(url);
+    } catch (error) {
+      if (!isAbortedNavigation(error))
+        throw new AppError(
+          author ? "WEIBO_PROFILE_LOAD_FAILED" : "WEIBO_RECEIPT_LOAD_FAILED",
+          author
+            ? "微博作者主页暂时无法打开，请重试。"
+            : "微博回执页面暂时无法打开，请重试。",
+        );
+    }
+  };
   return {
+    collection: { read: (account: WebsiteAccount, request: WeiboCollectionRequest, signal: AbortSignal) => readNativeWeiboCollection(context(account).profile, request, signal) },
     statistics: { read: (account: WebsiteAccount, url: string) => readNativeWeiboStatistics(context(account).profile, account.uid!, weiboReceiptUrl(url, account.uid!)) },
     publisher: {
       prepare: (account: WebsiteAccount, payload: WeiboEditorPayload) => publisher(account, payload).prepare(payload),
@@ -353,19 +409,10 @@ export function createWeiboSessions(workspace: () => string, environmentProfile?
     login,
     status,
     verify,
+    openWeiboAuthor: (account: WebsiteAccount, uid: string) =>
+      openReader(account, weiboAuthorUrl(uid), true),
     async openPost(account: WebsiteAccount, rawUrl: string) {
-      const url = weiboReceiptUrl(rawUrl, account.uid!);
-      const ctx = context(account);
-      const existing = ctx.receipts.get(url);
-      if (existing && !existing.isDestroyed()) { existing.show(); existing.focus(); return; }
-      const reader = new BrowserWindow({ width: 1280, height: 840, title: `微博回执 · ${account.alias}`, webPreferences: { session: ctx.profile, sandbox: true, contextIsolation: true, nodeIntegration: false } });
-      ctx.receipts.set(url, reader);
-      reader.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-      reader.webContents.on("will-navigate", (event) => { if (!websiteNavigationAllowed("weibo", event.url)) event.preventDefault(); });
-      reader.webContents.on("will-redirect", (event) => { if (event.isMainFrame && !websiteNavigationAllowed("weibo", event.url)) event.preventDefault(); });
-      reader.on("closed", () => { if (ctx.receipts.get(url) === reader) ctx.receipts.delete(url); });
-      try { await reader.loadURL(url); }
-      catch (error) { if (!isAbortedNavigation(error)) throw new AppError("WEIBO_RECEIPT_LOAD_FAILED", "微博回执页面暂时无法打开，请重试。"); }
+      await openReader(account, weiboReceiptUrl(rawUrl, account.uid!));
     },
     async open(account: WebsiteAccount, expectedUid: string) {
       await login(account);

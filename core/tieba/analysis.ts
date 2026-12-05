@@ -6,6 +6,7 @@ import type {
   TiebaAnalysisThreadDetail,
 } from "../../shared/tieba-analysis";
 import { normalizeTiebaForumName } from "../../shared/tieba-forums";
+import type { TiebaReplyReceipt } from "../../shared/tieba-participation";
 import { AppError } from "../errors";
 import { readLimited, readLimitedBytes } from "../http";
 import { oldResourceEvidence } from "../tieba-resource-discovery/old-resource";
@@ -15,7 +16,8 @@ import {
 } from "../tieba-resource-discovery/rules";
 import { encodeTiebaFields, tiebaFields } from "./analysis-protobuf";
 import { tiebaForumUrl } from "./autocare-page";
-import { tiebaThreadIdFromUrl, tiebaThreadUrl } from "./participation-page";
+import { normalizedTiebaReply, tiebaThreadIdFromUrl, tiebaThreadUrl } from "./participation-page";
+import { tiebaOutboundUrl } from "./outbound-link";
 
 const endpoints = {
   thread: "/c/f/pb/page?cmd=302001",
@@ -357,6 +359,47 @@ export async function readTiebaRepostMaterials(tid: string, send: typeof fetch =
     firstFloor: firstFloor ? sourcePostContent(firstFloor, true) : null,
     replies,
     repliesRead: !!latest,
+  };
+}
+
+export async function readTiebaPublishedReply(
+  expected: { threadId: string; forumId: string; title: string; uid: string; body: string; submittedAt: string },
+  send: typeof fetch = fetch,
+): Promise<TiebaReplyReceipt | null> {
+  const { threadId, forumId, title, uid, body, submittedAt } = expected;
+  const startedAt = Date.parse(submittedAt);
+  if (!Number.isFinite(startedAt) || !body.trim()) return null;
+  const { data, summary } = await readThreadOverview(threadId, send, true);
+  if (
+    objectId(tiebaFields(data.bytes(2) ?? empty).integer(1)) !== forumId ||
+    summary.uid !== uid ||
+    normalizedTiebaReply(summary.title) !== normalizedTiebaReply(title)
+  ) return null;
+
+  const checkedAt = Date.now();
+  const matches = data.messages(6).flatMap((post) => {
+    const postId = objectId(post.integer(1));
+    const floor = post.integer(3) ?? 0n;
+    const postedAt = Date.parse(publishTime(post.integer(4)) ?? "");
+    if (!postId || floor <= 1n || objectId(post.integer(19)) !== uid ||
+      !Number.isFinite(postedAt) || postedAt < startedAt - 5000 || postedAt > checkedAt + 5000)
+      return [];
+    const fragments = post.messages(5);
+    if (!fragments.length || fragments.length > 200) return [];
+    const text = fragments.map((fragment) => {
+      const type = fragment.integer(1) ?? 0n;
+      if (type !== 0n && type !== 1n) return null;
+      const href = fragment.string(3);
+      return href ? tiebaOutboundUrl(href) : fragment.string(2);
+    });
+    return text.includes(null) || normalizedTiebaReply(text.join("")) !== normalizedTiebaReply(body) ? [] : [postId];
+  });
+  if (matches.length !== 1) return null;
+  const [postId] = matches;
+  return {
+    status: "verified", threadId, postId, url: tiebaThreadUrl(threadId, postId),
+    authorUid: uid, body, checkedAt: new Date(checkedAt).toISOString(),
+    message: "官网公开回复已核实账号和内容。",
   };
 }
 

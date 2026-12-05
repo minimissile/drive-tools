@@ -13,6 +13,7 @@ import {
   defaultTiebaDiscoveryRules,
   tiebaDiscoveryRulesSchema,
   tiebaResourceSeedsSchema,
+  tiebaTrafficPublishedBeforeSchema,
   type TiebaDiscoverySnapshot,
   type TiebaTrafficPost,
 } from "../../shared/tieba-resource-discovery";
@@ -146,19 +147,22 @@ const resultsTabSchema = z.enum([
   "sources",
   "logs",
 ]);
-type ResultsView = { tab: z.infer<typeof resultsTabSchema> };
 const resultsSchema = z
   .object({
     tab: z.union([resultsTabSchema, z.enum(["posts", "trending", "oldTraffic"])]),
     postType: z
       .enum(["potential", "traffic", "trending", "watching"])
       .optional(),
+    trafficPublishedBefore: tiebaTrafficPublishedBeforeSchema.optional().catch(undefined),
+    trafficPublishedWithin: tiebaTrafficPublishedBeforeSchema.optional().catch(undefined),
   })
-  .transform(({ tab, postType }): ResultsView => ({
+  .transform(({ tab, postType, trafficPublishedBefore, trafficPublishedWithin }) => ({
     tab: tab === "trending" ? "potential" :
       tab === "oldTraffic" ? "traffic" :
       tab === "posts" ? postType === "traffic" ? "traffic" : "potential" : tab,
+    trafficPublishedBefore: trafficPublishedBefore ?? trafficPublishedWithin ?? "all",
   }));
+type ResultsView = z.output<typeof resultsSchema>;
 const datetime = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai",
   month: "2-digit",
@@ -581,7 +585,7 @@ function DiscoveryResults({
   const { command } = useAppActions();
   const view = useLocalDraft<ResultsView>(
     `tieba-discovery-results:${workspace}`,
-    { tab: "potential" },
+    { tab: "potential", trafficPublishedBefore: "all" },
     resultsSchema.parse,
   );
   const { tab } = view.value;
@@ -666,6 +670,9 @@ function DiscoveryResults({
             resourceReady={state.oldResourceReady === true}
             resourceAdmission={state.oldResourceAdmission === true}
             trafficDeleteSupported={state.trafficDeleteSupported === true}
+            trafficSearchSupported={state.trafficSearchSupported === true}
+            publishedBefore={state.trafficPublishedBeforeSupported ? view.value.trafficPublishedBefore : undefined}
+            onPublishedBeforeChange={(trafficPublishedBefore) => view.update({ trafficPublishedBefore })}
             resourcePending={state.oldResourcePending}
             progress={state.historyProgress}
             threshold={state.rules?.oldTrafficMinViews ?? defaultOldTrafficThreshold}

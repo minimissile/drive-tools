@@ -34,6 +34,7 @@ import {
 import { ResourceKindIcon } from "../resources/ResourceKindIcon";
 import { providerName } from "../resources/labels";
 import { providerIds, providerDriveName } from "../../shared/providers";
+import { shareCreationCapabilities } from "../../shared/share-options";
 import { updateSelection } from "../lib/selection";
 import { Pagination } from "../ui/Pagination";
 import type { Resource, ResourceCopy, ResourcePage } from "../../shared/types";
@@ -169,10 +170,14 @@ export default function LibraryPage() {
   const [editingLinks, setEditingLinks] = useState<Resource | null>(null);
   const [backfillOpen, setBackfillOpen] = useState(false);
   const [backfillAccount, setBackfillAccount] = useState("");
-  const quarkAccounts = data!.accounts.filter((account) => account.provider === "quark" && account.enabled && account.uid);
-  const backfillAccountId = quarkAccounts.some((account) => account.id === backfillAccount)
+  const backfillAccounts = data!.accounts.filter((account) =>
+    account.enabled && account.uid && shareCreationCapabilities[account.provider].supported,
+  );
+  const backfillAccountId = backfillAccounts.some((account) => account.id === backfillAccount)
     ? backfillAccount
-    : quarkAccounts.find((account) => account.id === accountId)?.id ?? quarkAccounts[0]?.id ?? "";
+    : backfillAccounts.find((account) => account.id === accountId)?.id ??
+      backfillAccounts.find((account) => account.provider === provider)?.id ??
+      backfillAccounts[0]?.id ?? "";
   const viewResource = (item: Resource, copyId?: string) => {
     const available = item.copies.filter((c) => matchesCopy(item, c));
     const chosen =
@@ -612,7 +617,7 @@ export default function LibraryPage() {
         />
       ) : null}
       {backfillOpen ? (
-        <ShareBackfillDialog accounts={quarkAccounts} accountId={backfillAccountId}
+        <ShareBackfillDialog accounts={backfillAccounts} accountId={backfillAccountId}
           onAccountChange={setBackfillAccount} categories={categories}
           category={category} onClose={() => setBackfillOpen(false)} />
       ) : null}

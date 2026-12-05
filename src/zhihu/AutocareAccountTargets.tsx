@@ -62,7 +62,7 @@ export function AutocareAccountTargets({
                   }
                 />
                 <small className="muted">
-                  多个关键词用顿号分隔，按文字命中任一词筛选；不代表语义相关性判断。填写后保存应用。
+                  多个关键词用顿号分隔，命中任一词即可。
                 </small>
               </Field>
             ) : null}

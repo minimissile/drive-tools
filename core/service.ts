@@ -13,6 +13,8 @@ import { websiteProviderSpecs } from "../shared/website-accounts";
 import { supportsDriveBrowser } from "../shared/drive-browser";
 import { TiebaPublishing } from "./tieba-publishing/service";
 import { TiebaResourceDiscovery } from "./tieba-resource-discovery/service";
+import { WeiboCollection } from "./weibo/collection";
+import { WeiboDiscovery } from "./weibo/discovery";
 import type { DataChangeScope } from "../shared/data-changes";
 import { TiebaForumCache } from "./tieba/forum-cache";
 import { stopTiebaPublishingForBackup } from "./tieba-publishing/store";
@@ -182,6 +184,8 @@ export class AppService {
   readonly weiboPosts: WeiboPosts;
   readonly weiboStatistics: WeiboStatistics;
   readonly weiboWorkspace: WeiboWorkspace;
+  readonly weiboCollection: WeiboCollection;
+  readonly weiboDiscovery: WeiboDiscovery;
   readonly weibo: WeiboMarketing;
   readonly csdn: CsdnWorkflows;
   readonly csdnEditor: CsdnBrowserEditor;
@@ -381,7 +385,6 @@ export class AppService {
         ),
       enqueueTransfer: (input) => this.saveResource(input),
       assertOwnCopy: (copy) => this.assertOwnCopy(copy),
-      checkShare: (copyId) => this.checkShare(copyId),
       resourcePublishedUrls: (resourceId) =>
         this.resourceLinks.publishedUrls(resourceId),
       catalogs: {
@@ -670,6 +673,8 @@ export class AppService {
       posts: (accountId) => this.weiboPosts.list(accountId),
       marketing: () => this.weibo.history(),
     });
+    this.weiboCollection = new WeiboCollection({ db: this.db, accounts: this.websiteAccounts, ports: this.ports, changed: () => changed("weibo.collection") });
+    this.weiboDiscovery = new WeiboDiscovery({ db: this.db, collection: this.weiboCollection, accounts: this.websiteAccounts, changed: () => changed("weibo.collection") });
     this.weiboWorkspace = new WeiboWorkspace({
       db: this.db,
       accounts: this.websiteAccounts,
@@ -1034,6 +1039,8 @@ export class AppService {
       weibo: this.weibo,
       weiboPosts: this.weiboPosts,
       weiboWorkspace: this.weiboWorkspace,
+      weiboCollection: this.weiboCollection,
+      weiboDiscovery: this.weiboDiscovery,
       csdn: this.csdn,
       websiteAccounts: this.websiteAccounts,
       driveFiles: this.driveFiles,
@@ -1787,6 +1794,8 @@ export class AppService {
       this.weibo.isBusy ||
       this.weiboPosts.isBusy ||
       this.weiboWorkspace?.isBusy ||
+      this.weiboCollection?.isBusy ||
+      this.weiboDiscovery?.isBusy ||
       this.zhihuAutocare?.isBusy ||
       this.tiebaAutocare?.isBusy ||
       this.tiebaParticipation?.isBusy ||
@@ -2173,6 +2182,8 @@ export class AppService {
     this.zhihuParticipation.close();
     this.zhihu.close();
     this.weibo.close();
+    this.weiboDiscovery.close();
+    this.weiboCollection.close();
     this.csdn.close();
     this.zhidao.close();
     this.zhidaoPages.close();

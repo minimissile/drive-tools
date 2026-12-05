@@ -12,11 +12,13 @@ import {
   type TiebaOldResourceFilter,
   type TiebaTrafficPost,
   type TiebaTrafficPostsView,
+  type TiebaTrafficPublishedBefore,
   type TiebaTrafficSort,
   type TiebaTrafficSortDirection,
   type TiebaDiscoveryTrafficPost,
 } from "../../shared/tieba-resource-discovery";
 import type { Database } from "../database";
+import { tiebaUtcOffsetMs } from "../tieba/day";
 import { tiebaDiscoveryStateKey } from "./migration";
 import { discoveryInterval as hour, type ViewReading } from "./rules";
 import { admitOldResource, oldResourceAdmission, saveOldResource } from "./old-resource";
@@ -244,6 +246,16 @@ function oldTrafficReading(row: Row, threshold: number): TiebaOldTrafficPost {
   };
 }
 
+function trafficPublicationCutoff(now: number, age: Exclude<TiebaTrafficPublishedBefore, "all">) {
+  if (age === "7d") return now - 7 * day;
+  const local = new Date(now + tiebaUtcOffsetMs);
+  const originalDay = local.getUTCDate();
+  local.setUTCMonth(local.getUTCMonth() - (age === "1m" ? 1 : 6), 1);
+  const lastDay = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + 1, 0)).getUTCDate();
+  local.setUTCDate(Math.min(originalDay, lastDay));
+  return local.getTime() - tiebaUtcOffsetMs;
+}
+
 export function trafficPostsPage(
   db: Store,
   requestedPage: number,
@@ -252,16 +264,34 @@ export function trafficPostsPage(
   resource: TiebaOldResourceFilter,
   sort: TiebaTrafficSort,
   direction: TiebaTrafficSortDirection,
+  query: string,
+  publishedBefore: TiebaTrafficPublishedBefore,
+  now: number,
 ): { page: number; total: number; items: TiebaTrafficPost[] } {
   const old = view === "high" ? null : oldTrafficQuery(
     rules, view === "qualified" ? "qualified" : "screened",
     view === "all" ? "all" : resource,
   );
-  const high = `FROM tieba_discovery_traffic h
-    WHERE ${visibleHighTraffic("h.thread_id", rules.oldResourceCheckEnabled)}`;
-  const includeHigh = view === "all" || view === "high";
-  const sources = [old?.from, includeHigh ? high : null].filter(Boolean);
-  const args = old?.args ?? [];
+  const terms = query.split(/\s+/u).filter(Boolean)
+    .map((word) => `%${word.replace(/[\\%_]/g, "\\$&")}%`);
+  const publishedAt = (column: "t.post" | "h.reading") =>
+    `unixepoch(json_extract(${column}, '$.publishedAt'), 'subsec') * 1000`;
+  const matches = (column: "t.post" | "h.reading") => [
+    ...terms.map(() => ` AND (
+      json_extract(${column}, '$.title') LIKE ? ESCAPE '\\' OR
+      json_extract(${column}, '$.forum') LIKE ? ESCAPE '\\'
+    )`),
+    publishedBefore === "all" ? "" : ` AND ${publishedAt(column)} <= ?`,
+  ].join("");
+  const oldFrom = old && old.from + matches("t.post");
+  const highFrom = view === "all" || view === "high"
+    ? `FROM tieba_discovery_traffic h
+        WHERE ${visibleHighTraffic("h.thread_id", rules.oldResourceCheckEnabled)}${matches("h.reading")}`
+    : null;
+  const sources = [oldFrom, highFrom].filter(Boolean);
+  const filterArgs = terms.flatMap((term) => [term, term]);
+  const dateArgs = publishedBefore === "all" ? [] : [trafficPublicationCutoff(now, publishedBefore)];
+  const args = [...(old?.args ?? []), ...sources.flatMap(() => [...filterArgs, ...dateArgs])];
   const total = db.get<{ count: number }>(
     `SELECT ${sources.map((from) => `(SELECT count(*) ${from})`).join(" + ")} AS count`,
     ...args,
@@ -269,17 +299,17 @@ export function trafficPostsPage(
   const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)));
   const latest = "json_extract(t.post, '$.latestReading.at') >= t.last_at";
   const selections = [
-    old && `SELECT 'old' AS kind, t.thread_id AS id,
+    oldFrom && `SELECT 'old' AS kind, t.thread_id AS id,
       coalesce(json_extract(t.post, '$.archivedAt'), t.baseline_at, t.last_at) AS archived_at,
       CASE WHEN ${latest} THEN json_extract(t.post, '$.latestReading.views') ELSE t.last_views END AS sorted_views,
       CASE WHEN ${latest} THEN json_extract(t.post, '$.latestReading.at') ELSE t.last_at END AS observed_at,
-      unixepoch(json_extract(t.post, '$.publishedAt'), 'subsec') * 1000 AS published_at,
-      ${oldReadingColumns} ${old.from}`,
-    includeHigh && `SELECT 'high' AS kind, h.thread_id AS id, h.archived_at, h.views AS sorted_views,
+      ${publishedAt("t.post")} AS published_at,
+      ${oldReadingColumns} ${oldFrom}`,
+    highFrom && `SELECT 'high' AS kind, h.thread_id AS id, h.archived_at, h.views AS sorted_views,
       json_extract(h.reading, '$.checkedAt') AS observed_at,
-      unixepoch(json_extract(h.reading, '$.publishedAt'), 'subsec') * 1000 AS published_at,
+      ${publishedAt("h.reading")} AS published_at,
       h.reading AS post, NULL AS last_at, NULL AS last_views, NULL AS baseline_at, NULL AS added_views,
-      NULL AS daily_added, NULL AS previous_daily, NULL AS evidence, NULL AS checked_at ${high}`,
+      NULL AS daily_added, NULL AS previous_daily, NULL AS evidence, NULL AS checked_at ${highFrom}`,
   ].filter(Boolean);
   const order = {
     archivedAt: "archived_at",

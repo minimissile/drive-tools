@@ -1,0 +1,27 @@
+{
+  "observedOn": "2026-12-03",
+  "mode": "read-only public HTTP, no cookies or login credentials",
+  "postUrl": "https://weibo.com/7700761013/RucuntBv5",
+  "postId": "5371978517055667",
+  "authorId": "7700761013",
+  "detailHttpStatus": 200,
+  "detailOk": 1,
+  "metrics": {
+    "reads": null,
+    "likes": 90,
+    "comments": 23,
+    "reposts": 0
+  },
+  "bodyDriveLinks": 0,
+  "commentsParsedIncludingReturnedReplies": 18,
+  "commentLinkOccurrences": 4,
+  "commentLinkProviders": ["baidu", "xunlei"],
+  "linkSource": "authorComment",
+  "currentCommentCursorExhausted": true,
+  "allCommentsGuaranteed": false,
+  "anonymousAuthorEndpointOk": -100,
+  "anonymousSearchEndpointOk": -100,
+  "authenticatedDesktopFallbackVerified": false,
+  "sharedBusinessDataMutated": false,
+  "notes": "Counts are the observed snapshot, not a promise of current values. Parsed by the new collector; not an end-to-end run of the staged Electron backend."
+}

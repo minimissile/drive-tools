@@ -484,6 +484,7 @@ export default function ShareStatistics() {
               }}
               items={[
                 { value: "all", label: "当前列表全部状态" },
+                { value: "firstSync", label: "首次同步" },
                 ...Object.entries(shareStateLabels).map(([v, label]) => ({
                   value: v,
                   label: label,

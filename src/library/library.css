@@ -183,13 +183,36 @@
 .resource-drive-links-dialog {
   width: min(600px, 100%);
 }
-.modal.share-backfill-dialog {
-  max-width: 720px;
+.modal-viewport:has(> .share-backfill-dialog) {
+  padding: var(--space-3);
 }
-.share-backfill-body,
+.modal.share-backfill-dialog {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  max-width: 720px;
+  height: min(960px, calc(100dvh - var(--space-3) * 2));
+  max-height: none;
+  overflow: hidden;
+}
+.share-backfill-account-picker {
+  min-width: 0;
+  padding: 0 2px var(--space-3);
+}
+.share-backfill-account-picker > .field {
+  margin: 0;
+}
+.share-backfill-body {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-4);
+  min-width: 0;
+  min-height: 0;
+  padding: 2px 2px var(--space-3);
+}
+.share-backfill-settings,
 .share-backfill-setup,
 .share-backfill-run,
-.share-backfill-recovery {
+.share-backfill-run-summary {
   display: grid;
   gap: var(--space-3);
   min-width: 0;
@@ -203,7 +226,20 @@
 }
 .share-backfill-interval {
   border-bottom: 1px solid var(--line);
-  padding-block: var(--space-3);
+  padding-bottom: var(--space-3);
+}
+.share-backfill-interval > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.share-backfill-interval > summary > span {
+  margin-inline-start: var(--space-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.share-backfill-interval > form {
+  margin-top: var(--space-2);
 }
 .share-backfill-interval-fields {
   display: grid;
@@ -212,11 +248,6 @@
   margin: 0;
   padding: 0;
   border: 0;
-}
-.share-backfill-interval-fields > legend {
-  padding: 0;
-  margin-bottom: var(--space-2);
-  font-weight: 600;
 }
 .share-backfill-interval-row {
   display: grid;
@@ -228,18 +259,93 @@
   color: var(--red);
 }
 .share-backfill-status {
+  display: grid;
+  gap: var(--space-2);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.share-backfill-status > div {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--space-2) var(--space-3);
-  font-variant-numeric: tabular-nums;
 }
-.share-backfill-status > span {
+.share-backfill-status > span,
+.share-backfill-status > div > span:not(.status) {
   color: var(--muted);
 }
-.share-backfill-setup > .button,
-.share-backfill-run > .button {
-  justify-self: start;
+.share-backfill-status .button {
+  margin-inline-start: auto;
+}
+.share-backfill-summary-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.share-backfill-current {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.share-backfill-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--control-radius);
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
+}
+.share-backfill-totals dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.share-backfill-totals dd {
+  margin: var(--space-1) 0 0;
+  font-weight: 600;
+}
+.share-backfill-run {
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+}
+.share-backfill-run > .log-window {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.share-backfill-run .log-window-simple > .log-window-viewport {
+  height: auto;
+}
+.share-backfill-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2) var(--space-3);
+  min-height: 64px;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+.share-backfill-actions:empty {
+  border-top-color: transparent;
+}
+.share-backfill-actions > .checkbox-field,
+.share-backfill-action-help {
+  margin: 0 auto 0 0;
+}
+.share-backfill-action-help > p {
+  margin: 0;
+  font-size: 12px;
+}
+.share-backfill-action-help > p + p {
+  margin-top: var(--space-1);
+}
+.share-backfill-action-buttons {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 .modal.resource-drive-transfer-dialog {
   width: min(900px, 100%);

@@ -1,5 +1,5 @@
 import { BrowserWindow, session, type Session } from "electron";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { AppPorts } from "../core/ports";
 import type { WebsiteAccount } from "../shared/website-accounts";
 import { websiteAccountIdSchema } from "../shared/website-accounts";
@@ -7,7 +7,7 @@ import { baiduKeywordInputSchema } from "../shared/baidu-keywords";
 import { baiduResearchInputSchema } from "../shared/baidu-research";
 import { buildBaiduResearchRequest } from "../core/baidu-research";
 import { AppError } from "../core/errors";
-import { readLimited, readLimitedBytes } from "../core/http";
+import { readLimitedBytes } from "../core/http";
 import { createWeiboSessions } from "./weibo-session";
 import { createZhihuIdentitySession } from "./zhihu-session";
 import { createBilibiliIdentitySession } from "./bilibili-session";
@@ -25,6 +25,9 @@ import { readContentImage } from "../core/content-assets";
 import { createDocumentSessions } from "./document-session";
 import { isDocumentProvider } from "../shared/document-platforms";
 import { browserSessionFetch } from "./browser-session-fetch";
+import { BaiduMarketingCredentials } from "../core/baidu-marketing-credentials";
+import { sendBaiduMarketingRequest } from "../core/baidu-marketing-api";
+import type { SecretStore } from "../core/secrets";
 import {
   baiduKeywordPath,
   buildBaiduKeywordRequest,
@@ -45,12 +48,15 @@ type Context = {
   headers: Record<string, string>;
   industryHeaders: Record<string, string>;
   error: string | null;
+  credentialError?: string;
   invalidSignature?: string;
+  marketing?: BaiduMarketingCredentials;
   productOpened: boolean;
 };
 export function createWebsiteSessions(
   workspace: () => string,
   environmentProfile?: (account: WebsiteAccount) => Session,
+  credentialStore?: () => Pick<SecretStore, "get" | "set" | "remove">,
 ) {
   const contexts = new Map<string, Context>();
   const key = (account: WebsiteAccount) =>
@@ -75,6 +81,22 @@ export function createWebsiteSessions(
       error: null,
       productOpened: false,
     };
+    if (account.provider === "baidu-marketing" && credentialStore)
+      value.marketing = new BaiduMarketingCredentials(
+        credentialStore, `baidu-marketing:${account.id}:${id}`, profile.cookies, account.uid,
+      );
+    if (value.marketing) profile.cookies.on("changed", (_event, cookie, cause, removed) => {
+      void value.marketing!.cookieChanged(cookie, removed, cause).catch(() => {
+        value.credentialError = "百度营销登录凭据未能加密保存，请重试检查登录。";
+      });
+    });
+    const capture = (url: string, input: {uid?: string; headers?: Record<string,string>}) => {
+      const host = new URL(url).hostname;
+      if (host !== "fengchao.baidu.com" && host !== "cdp.baidu.com") return;
+      void value.marketing?.capture(host, input).catch(() => {
+        value.credentialError = "百度营销登录凭据未能加密保存，请重试检查登录。";
+      });
+    };
     profile.setPermissionRequestHandler((_contents, _permission, callback) =>
       callback(false),
     );
@@ -92,7 +114,7 @@ export function createWebsiteSessions(
           const uid = new URLSearchParams(upload.bytes.toString("utf8")).get(
             "userid",
           );
-          if (uid && /^[1-9]\d{0,19}$/.test(uid)) value.uid = uid;
+          if (uid && /^[1-9]\d{0,19}$/.test(uid)) { value.uid = uid; capture(details.url, {uid}); }
         }
         callback({});
       },
@@ -114,6 +136,7 @@ export function createWebsiteSessions(
               ? value.industryHeaders
               : value.headers)[name.toLowerCase()] = header;
         }
+        capture(details.url, {headers: details.requestHeaders});
         callback({ requestHeaders: details.requestHeaders });
       },
     );
@@ -122,6 +145,11 @@ export function createWebsiteSessions(
   };
   const credentials = async (account: WebsiteAccount) => {
     const ctx = context(account);
+    if (ctx.marketing) {
+      const auth = await ctx.marketing.read();
+      ctx.credentialError = undefined;
+      return auth;
+    }
     const cookies = await ctx.profile.cookies.get({
       url: "https://fengchao.baidu.com/",
     });
@@ -141,7 +169,10 @@ export function createWebsiteSessions(
         `${token ?? ""}\0${ctx.uid ?? ""}\0${JSON.stringify(ctx.headers)}`,
       )
       .digest("hex");
-    return { token, uid: ctx.uid, signature };
+    return { token, uid: ctx.uid, signature, invalid: ctx.invalidSignature === signature,
+      headers: ctx.headers, industryHeaders: ctx.industryHeaders,
+      industryToken: (await ctx.profile.cookies.get({url: "https://cdp.baidu.com/"})).find(c => c.name === "CPTK_590")?.value,
+    };
   };
   const baiduSessions: NonNullable<AppPorts["websiteSessions"]> = {
     isOpen: () =>
@@ -151,6 +182,7 @@ export function createWebsiteSessions(
     async login(account) {
       const ctx = context(account),
         spec = websiteLoginSpecs[account.provider];
+      if (account.provider === "baidu-marketing") await credentials(account);
       let win = ctx.window;
       if (win && !win.isDestroyed()) {
         win.show();
@@ -240,6 +272,7 @@ export function createWebsiteSessions(
     async clear(account) {
       const ctx = context(account);
       if (ctx.window && !ctx.window.isDestroyed()) ctx.window.close();
+      await ctx.marketing?.clear();
       await ctx.profile.clearStorageData();
       await ctx.profile.clearCache();
       ctx.uid = null;
@@ -251,17 +284,19 @@ export function createWebsiteSessions(
     },
     async invalidate(account) {
       const ctx = context(account);
-      ctx.invalidSignature = (await credentials(account)).signature;
+      if (ctx.marketing) await ctx.marketing.invalidate();
+      else ctx.invalidSignature = (await credentials(account)).signature;
     },
     async status(account) {
       const ctx = context(account),
         auth = await credentials(account);
       return {
         hasSession:
-          !!auth.token && !!auth.uid && ctx.invalidSignature !== auth.signature,
+          !!auth.token && !!auth.uid && !auth.invalid,
         uid: auth.uid,
         windowOpen: !!ctx.window && !ctx.window.isDestroyed(),
-        error: ctx.error,
+        expired: auth.invalid,
+        error: ctx.error || ctx.credentialError || (auth.invalid ? "百度营销 token 已失效，请重新登录。" : null),
       };
     },
   };
@@ -272,92 +307,8 @@ export function createWebsiteSessions(
   ) => {
     const ctx = context(account),
       auth = await credentials(account);
-    if (
-      account.provider !== "baidu-marketing" ||
-      !auth.token ||
-      !auth.uid ||
-      ctx.invalidSignature === auth.signature
-    )
-      throw new AppError(
-        "BAIDU_LOGIN_REQUIRED",
-        "请先在账号管理中登录百度营销账号，身份将自动识别。",
-      );
-    let token: string | undefined = auth.token;
-    if (spec.host === "cdp.baidu.com") {
-      token = (
-        await ctx.profile.cookies.get({ url: "https://cdp.baidu.com/" })
-      ).find((c) => c.name === "CPTK_590")?.value;
-      if (!token || token === "NLI")
-        throw new AppError(
-          "BAIDU_INDUSTRY_LOGIN_REQUIRED",
-          "请先打开行业流量洞察官方窗口，完成同一账号的登录验证。",
-        );
-    }
-    const reqid = randomUUID(),
-      url = new URL(`https://${spec.host}/hairuo/request.ajax`);
-    url.search = new URLSearchParams({
-      path: spec.path,
-      reqid,
-    }).toString();
-    try {
-      const fields = {
-        reqid,
-        userid: auth.uid,
-        token,
-        path: spec.path,
-        params: JSON.stringify(spec.params),
-      };
-      let body: URLSearchParams | FormData = new URLSearchParams(fields);
-      if (file) {
-        body = new FormData();
-        for (const [k, v] of Object.entries(fields)) body.append(k, v);
-        body.append("filename", file.name);
-        body.append(
-          "signature",
-          createHash("md5").update(file.bytes).digest("hex"),
-        );
-        body.append(
-          "file",
-          new Blob([new Uint8Array(file.bytes)], {
-            type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          }),
-          file.name,
-        );
-      }
-      const response = await browserSessionFetch(ctx.profile, url.toString(), {
-        method: "POST",
-        redirect: "error",
-        credentials: "include",
-        signal: AbortSignal.timeout(45000),
-        headers: {
-          ...(file
-            ? {}
-            : {
-                "Content-Type":
-                  "application/x-www-form-urlencoded; charset=UTF-8",
-              }),
-          Accept: "application/json",
-          Referer:
-            spec.host === "cdp.baidu.com"
-              ? `https://cdp.baidu.com/static/?targetUserId=${auth.uid}`
-              : `https://fengchao.baidu.com/fc/toolscenter/orientation/kr/user/${auth.uid}`,
-          ...(spec.host === "cdp.baidu.com"
-            ? ctx.industryHeaders
-            : ctx.headers),
-        },
-        body,
-      });
-      return {
-        status: response.status,
-        body: await readLimited(response, 8_000_000),
-        userId: auth.uid,
-      };
-    } catch {
-      throw new AppError(
-        "BAIDU_REQUEST_FAILED",
-        "百度关键词请求未完成，请检查网络；若需安全验证，请在账号管理中打开官方窗口处理后手动重试。",
-      );
-    }
+    return sendBaiduMarketingRequest(account, auth, spec,
+      (url, init) => browserSessionFetch(ctx.profile, url, init), file);
   };
   const baiduKeywords: NonNullable<AppPorts["baiduKeywords"]> = {
     async query(account, raw) {
@@ -598,6 +549,7 @@ export function createWebsiteSessions(
         );
       await weiboSessions.open(account, expectedUid);
     },
+    openWeiboAuthor: (account, uid) => weiboSessions.openWeiboAuthor(account, uid),
     openPost: async (account, url) => {
       if (account.provider !== "weibo")
         throw new AppError(
@@ -612,6 +564,7 @@ export function createWebsiteSessions(
     baiduKeywords,
     weiboPublisher: weiboSessions.publisher,
     weiboStatistics: weiboSessions.statistics,
+    weiboCollection: weiboSessions.collection,
     smzdm: smzdm.port,
     jianshu: jianshu.port,
     wechat: wechat.port,

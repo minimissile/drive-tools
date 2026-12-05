@@ -13,6 +13,8 @@ import {
   shareBackfillIntervalSeconds,
 } from "../shared/share-backfill";
 import type { RuntimeLogEntry } from "../shared/runtime-logs";
+import { providerDriveName } from "../shared/providers";
+import { shareCreationCapabilities } from "../shared/share-options";
 import type { Account, ResourceCopy, RemoteFile } from "../shared/types";
 import { id, now } from "./database";
 import { locateResourceParent } from "./drive-resource-location";
@@ -91,7 +93,7 @@ const rateLimited = (error: unknown) =>
   );
 const contentRestricted = (error: unknown) =>
   error instanceof AppError && error.code === "SHARE_CONTENT_RESTRICTED";
-const restrictedMessage = "夸克判定此分享涉及受限内容，已跳过。";
+const restrictedMessage = "网盘判定此分享涉及受限内容，已跳过。";
 const imageExtension =
   /\.(?:apng|avif|bmp|dng|gif|heic|heif|ico|jpe?g|jfif|jxl|png|psd|raw|svgz?|tiff?|webp)$/i;
 const chineseCharacter = /\p{Script=Han}/u;
@@ -116,6 +118,9 @@ const accountBlocked = (error: unknown) =>
     "QUOTA_EXCEEDED",
     "ACTIVE_JOBS",
     "INCOMPLETE_SHARE_HISTORY",
+    "INCOMPLETE_LIST",
+    "TOO_MANY_SHARES",
+    "RECOVER_SHARE_MANUALLY",
     "REMOTE_SCHEMA_CHANGED",
     "ENCRYPTION_UNAVAILABLE",
     "SHARE_CREATION_PENDING",
@@ -167,10 +172,10 @@ export class ShareBackfill {
   }
   private account(accountId: string) {
     const account = this.d.repo.getAccount(accountId);
-    if (account.provider !== "quark")
-      throw new AppError("UNSUPPORTED", "批量补录当前支持夸克网盘。");
+    if (!shareCreationCapabilities[account.provider].supported)
+      throw new AppError("UNSUPPORTED", "当前网盘不支持创建分享。");
     if (!account.enabled || !account.uid)
-      throw new AppError("AUTH_EXPIRED", "请先启用并核验该夸克账号。");
+      throw new AppError("AUTH_EXPIRED", "请先启用并核验该网盘账号。");
     return account;
   }
   private owner(run: Run) {
@@ -179,7 +184,7 @@ export class ShareBackfill {
     if (account.uid !== config.ownerUid)
       throw new AppError(
         "ACCOUNT_UID_MISMATCH",
-        "请登录创建任务时的原夸克账号。",
+        "请登录创建任务时的原网盘账号。",
       );
     return account;
   }
@@ -211,19 +216,22 @@ export class ShareBackfill {
     }>(
       `WITH skipped AS (
         SELECT DISTINCT i.item_key FROM operation_runs run JOIN operation_items i ON i.run_id=run.id
-        WHERE run.kind=? AND i.status='skipped'
+        WHERE run.kind=? AND json_extract(run.config,'$.accountId')=? AND i.status='skipped'
       )
       SELECT r.id AS resourceId, r.title, skipped.item_key IS NOT NULL AS skipped,
         (SELECT c.id FROM copies c WHERE c.resource_id=r.id AND c.account_id=? AND c.owner_uid=?
           AND c.status IN ('recorded','ready') AND c.verified_at IS NOT NULL AND json_array_length(c.files)>0
           ORDER BY c.verified_at DESC,c.id LIMIT 1) AS copyId,
-        EXISTS(SELECT 1 FROM copies c JOIN accounts a ON a.id=c.account_id WHERE c.resource_id=r.id AND ${verified}) AS existing
+        EXISTS(SELECT 1 FROM copies c JOIN accounts a ON a.id=c.account_id
+          WHERE c.resource_id=r.id AND c.account_id=? AND ${verified}) AS existing
       FROM resources r LEFT JOIN skipped ON skipped.item_key=r.id
       WHERE EXISTS(SELECT 1 FROM copies c WHERE c.resource_id=r.id AND c.account_id=?)
         AND (? IS NULL OR r.category=?) ORDER BY r.created_at,r.id`,
       kind,
       accountId,
+      accountId,
       account.uid,
+      accountId,
       accountId,
       category ?? null,
       category ?? null,
@@ -461,10 +469,11 @@ export class ShareBackfill {
         if (!this.closed) this.d.changed();
       });
   }
-  private existing(resourceId: string) {
+  private existing(resourceId: string, accountId: string) {
     return this.db.get<{ shareId: string; shareUrl: string }>(
-      `SELECT c.share_id AS shareId,c.share_url AS shareUrl FROM copies c JOIN accounts a ON a.id=c.account_id WHERE c.resource_id=? AND ${verified} LIMIT 1`,
+      `SELECT c.share_id AS shareId,c.share_url AS shareUrl FROM copies c JOIN accounts a ON a.id=c.account_id WHERE c.resource_id=? AND c.account_id=? AND ${verified} LIMIT 1`,
       resourceId,
+      accountId,
     );
   }
   private target(run: Run, item: Item, data: ItemData): ResourceCopy {
@@ -489,19 +498,60 @@ export class ShareBackfill {
     account: Account,
     provider: DriveProvider,
     signal?: AbortSignal,
-  ) {
-    if (!provider.ownShareLookup)
-      throw new AppError(
-        "UNSUPPORTED",
-        "当前夸克连接无法读取完整本人分享记录。",
-      );
-    return provider.ownShareLookup(account, signal);
+  ): Promise<Lookup> {
+    if (provider.ownShareLookup)
+      return provider.ownShareLookup(account, signal);
+    return async (files) => {
+      signal?.throwIfAborted();
+      return provider.findOwnShare(account, files, { complete: true });
+    };
   }
-  private assertNoOtherSubmission(item: Item) {
+  private async recoverShare(
+    account: Account,
+    provider: DriveProvider,
+    item: Item,
+    data: ItemData,
+    files: RemoteFile[],
+    signal: AbortSignal,
+  ) {
+    if (!data.shareId || provider.ownShareLookup) {
+      const lookup = await this.shareLookup(account, provider, signal);
+      return lookup(files, data.shareId);
+    }
+    const code = (await this.d.secrets.get(codeKey(item.id))) ?? "";
+    const options = {
+      expiresInDays: 0,
+      ...(shareCreationCapabilities[account.provider].extractionCode.mode ===
+      "custom"
+        ? { extractionCode: code }
+        : {}),
+    };
+    const share = await provider.readCreatedShare?.(
+      account,
+      data.shareId,
+      options,
+      code,
+    );
+    if (
+      share?.id !== data.shareId ||
+      share.ownerUid !== account.uid ||
+      !(await provider.verifyShareWithOptions?.(
+        account,
+        share.id,
+        files,
+        options,
+        share.code,
+      ))
+    )
+      return null;
+    return share;
+  }
+  private assertNoOtherSubmission(run: Run, item: Item) {
     const other = this.db.get<{ status: ItemState }>(
       `SELECT i.status FROM operation_items i JOIN operation_runs r ON r.id=i.run_id
-      WHERE r.kind=? AND i.item_key=? AND i.id<>? AND i.status IN ('sending','uncertain','skipped') LIMIT 1`,
+      WHERE r.kind=? AND json_extract(r.config,'$.accountId')=? AND i.item_key=? AND i.id<>? AND i.status IN ('sending','uncertain','skipped') LIMIT 1`,
       kind,
+      this.config(run).accountId,
       item.item_key,
       item.id,
     );
@@ -523,12 +573,13 @@ export class ShareBackfill {
     share: OwnShare,
     state: "reused" | "created",
   ) {
-    this.assertNoOtherSubmission(item);
+    this.assertNoOtherSubmission(run, item);
     const copy = this.target(run, item, data);
     const parsed = parseShare(share.url, share.code);
+    const { provider } = this.owner(run);
     if (
       share.ownerUid !== copy.ownerUid ||
-      parsed.provider !== "quark" ||
+      parsed.provider !== provider ||
       !share.id
     )
       throw new AppError(
@@ -536,7 +587,7 @@ export class ShareBackfill {
         "分享与当前资源的本人账号不一致。",
       );
     const useExisting = () => {
-      const existing = this.existing(item.item_key);
+      const existing = this.existing(item.item_key, copy.accountId);
       if (!existing) return false;
       if (
         state === "created" &&
@@ -558,7 +609,7 @@ export class ShareBackfill {
     });
     if (this.closed) throw new Error("补录服务已停止。");
     this.db.transaction(() => {
-      this.assertNoOtherSubmission(item);
+      this.assertNoOtherSubmission(run, item);
       this.target(run, item, data);
       if (useExisting()) return;
       if (
@@ -604,7 +655,7 @@ export class ShareBackfill {
         this.d.secrets,
         {
           key: `share-passphrase:copy:${copy.id}`,
-          provider: "quark",
+          provider,
           accountId: copy.accountId,
           ownerUid: share.ownerUid,
           shareId: share.id,
@@ -665,6 +716,7 @@ export class ShareBackfill {
   }
   private async execute(run: Run, signal: AbortSignal) {
     const { accountId } = this.config(run);
+    const { provider: drive } = this.owner(run);
     let lookup: Lookup | undefined;
     let skippedSinceYield = 0;
     while (!signal.aborted && !this.closed) {
@@ -695,13 +747,13 @@ export class ShareBackfill {
           if (signal.aborted || this.closed) return;
           const copy = this.target(run, item, data);
           if (account.uid !== copy.ownerUid)
-            throw new AppError("ACCOUNT_UID_MISMATCH", "请登录原夸克账号。");
-          if (this.existing(item.item_key)) {
+            throw new AppError("ACCOUNT_UID_MISMATCH", "请登录原网盘账号。");
+          if (this.existing(item.item_key, accountId)) {
             this.saveItem(item, "reused", data);
             this.log(run, `已有可用分享 · ${data.title}`);
             return;
           }
-          this.assertNoOtherSubmission(item);
+          this.assertNoOtherSubmission(run, item);
           data.manifest = manifest(copy.files);
           lookup ??= await this.shareLookup(account, provider, signal);
           const prior = await lookup(copy.files);
@@ -717,8 +769,8 @@ export class ShareBackfill {
           if (signal.aborted || this.closed) return;
           const copy = this.target(run, item, data);
           if (account.uid !== copy.ownerUid)
-            throw new AppError("ACCOUNT_UID_MISMATCH", "请登录原夸克账号。");
-          if (this.existing(item.item_key)) {
+            throw new AppError("ACCOUNT_UID_MISMATCH", "请登录原网盘账号。");
+          if (this.existing(item.item_key, accountId)) {
             this.saveItem(item, "reused", data);
             return;
           }
@@ -744,18 +796,21 @@ export class ShareBackfill {
           if (signal.aborted || this.closed) return;
           this.target(run, item, data);
           this.d.assertIdle(accountId);
-          const code = randomBytes(2).toString("hex");
-          await this.d.secrets.set(codeKey(item.id), code);
+          const code =
+            shareCreationCapabilities[drive].extractionCode.mode === "custom"
+              ? randomBytes(2).toString("hex")
+              : undefined;
+          if (code) await this.d.secrets.set(codeKey(item.id), code);
           if (signal.aborted || this.closed) return;
           this.target(run, item, data);
-          if (this.existing(item.item_key)) {
+          if (this.existing(item.item_key, accountId)) {
             this.saveItem(item, "reused", data);
             return;
           }
           const { min, max } = this.interval(accountId);
           const interval = randomInt(min, max + 1) * 1000;
           this.db.transaction(() => {
-            this.assertNoOtherSubmission(item);
+            this.assertNoOtherSubmission(run, item);
             this.saveItem(item, "sending", data);
             this.db.setSetting(cooldownKey(accountId), this.time() + interval);
           });
@@ -765,7 +820,7 @@ export class ShareBackfill {
               account,
               files as RemoteFile[],
               data.title,
-              { expiresInDays: 0, extractionCode: code },
+              { expiresInDays: 0, ...(code ? { extractionCode: code } : {}) },
               async (returned) => {
                 if (
                   this.closed ||
@@ -782,7 +837,7 @@ export class ShareBackfill {
             if (this.closed) return;
             data.shareId = share.id;
             this.saveItem(item, "sending", data);
-            if (share.code !== code)
+            if (code && share.code !== code)
               throw new AppError(
                 "SHARE_CODE_UNAVAILABLE",
                 "分享已返回，提取码待核对。",
@@ -822,7 +877,7 @@ export class ShareBackfill {
         if (uncertain || limited || accountBlocked(error)) {
           this.saveItem(item, uncertain ? "uncertain" : "pending", data);
           const message = limited
-            ? "夸克限制了请求，已暂停此账号。"
+            ? `${providerDriveName(drive)}限制了请求，已暂停此账号。`
             : uncertain
               ? "建链结果待核对，已暂停此账号。"
               : safeMessage(error);
@@ -859,7 +914,7 @@ export class ShareBackfill {
     if (!item || this.active.has(accountId))
       throw new AppError("ACTIVE_JOBS", "没有可核对的建链结果。");
     if (this.db.setting(retryKey(accountId), 0) > this.time())
-      throw new AppError("RATE_LIMITED", "夸克请求仍在冷却，请稍后核对。");
+      throw new AppError("RATE_LIMITED", "网盘请求仍在冷却，请稍后核对。");
     this.d.assertIdle(accountId);
     const controller = new AbortController();
     this.active.set(accountId, controller);
@@ -869,13 +924,15 @@ export class ShareBackfill {
       await this.d.authenticated(accountId, async (account, provider) => {
         const copy = this.target(run, item, data);
         if (account.uid !== copy.ownerUid)
-          throw new AppError("ACCOUNT_UID_MISMATCH", "请登录原夸克账号。");
-        const lookup = await this.shareLookup(
+          throw new AppError("ACCOUNT_UID_MISMATCH", "请登录原网盘账号。");
+        const share = await this.recoverShare(
           account,
           provider,
+          item,
+          data,
+          copy.files,
           controller.signal,
         );
-        const share = await lookup(copy.files, data.shareId);
         if (this.closed) return;
         if (!share) {
           this.saveItem(item, "uncertain", {
@@ -885,7 +942,7 @@ export class ShareBackfill {
           this.status(
             run,
             "blocked",
-            "分享历史中尚未核对到原结果，请在夸克官网确认。",
+            `分享历史中尚未核对到原结果，请在${providerDriveName(account.provider)}官网确认。`,
           );
           this.log(run, `${data.title} · 尚未核对到原结果。`, "warning");
           return;
@@ -910,7 +967,7 @@ export class ShareBackfill {
             item,
             data,
             restrictedMessage,
-            "夸克已明确限制此分享，已跳过该资源。可以继续补录。",
+            "网盘已明确限制此分享，已跳过该资源。可以继续补录。",
           );
           return this.view(this.run(runId));
         }

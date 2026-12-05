@@ -34,7 +34,7 @@ export function useDistribution(
   const tasks = useIpcQuery(
     "distribution.list",
     { platformId, query, status, page },
-    { revision, delay: 120, keepPrevious: true, refreshInterval: 2000 },
+    { revision, delay: query.trim() ? 120 : 0, keepPrevious: true, refreshInterval: 2000 },
   );
   const refresh = useCallback(() => {
     overview.reload();

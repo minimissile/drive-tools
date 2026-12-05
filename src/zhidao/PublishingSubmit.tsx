@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Download, Eye, Send } from "lucide-react";
 import { z } from "zod";
+import type { TiebaPublishingDraft } from "../../shared/tieba-publishing";
 import { zhidaoAccountLabel, type OperationRun } from "../../shared/zhidao";
 import {
   zhidaoPublishLimit,
@@ -18,10 +19,13 @@ import { useIpcQuery } from "../api/useIpcQuery";
 import { useLocalDraft } from "../hooks/useLocalDraft";
 import { useAppData, useAppNavigation } from "../state";
 import { Button, Field, Notice, Panel, Status } from "../ui/primitives";
+import { Dialog } from "../ui/Dialog";
 import { Select } from "../ui/Select";
 import { QueryError } from "../ui/QueryError";
+import { openTiebaResourceDraft, tiebaResourceHandoffSchema } from "../tieba-publishing/draft-selection";
 import { useOperationAction } from "./hooks";
 import { PublishAudit } from "./PublishAudit";
+import { TiebaPublishReceipts } from "./TiebaPublishReceipts";
 
 export function PublishingSubmit({
   records,
@@ -46,6 +50,7 @@ export function PublishingSubmit({
   const [error, setError] = useState(""),
     [download, setDownload] = useState(""),
     [submitted, setSubmitted] = useState("");
+  const [tiebaChoice, setTiebaChoice] = useState<string | null>(null);
   const ids = records.map((record) => record.id),
     total = records.reduce((n, record) => n + record.rows.length, 0);
   const signature = ids.join(",");
@@ -93,6 +98,67 @@ export function PublishingSubmit({
     { enabled: !!runId, refreshInterval: 2500, keepPrevious: true },
   );
   const currentRun = run.data?.run.id === runId ? run.data.run : undefined;
+  const uploadComplete = currentRun?.status === "completed" &&
+    currentRun.done === currentRun.total && !mixedRuns && deferredCount === 0;
+  const tiebaCandidates = uploadComplete ? records.flatMap((record) => {
+    const handoff = tiebaResourceHandoffSchema.safeParse({
+      resourceId: record.libraryResourceId || record.resource.resourceId,
+      copyId: record.copyId || record.resource.copyId,
+      title: record.resource.title,
+      category: record.resource.category,
+      summary: record.resource.summary,
+      lookupUrl: record.canonicalShare?.url || record.resource.link,
+      image: record.resource.image?.match(/^https?:\/\//i) ? record.resource.image : undefined,
+    });
+    return handoff.success ? [{ id: record.id, handoff: handoff.data }] : [];
+  }) : [];
+  const tiebaSources = [...new Map(
+    tiebaCandidates.map((source) => [source.handoff.resourceId, source]),
+  ).values()];
+  const tieba = useIpcQuery("tieba.publishing.snapshot", undefined, {
+    enabled: tiebaSources.length > 0,
+    keepPrevious: true,
+  });
+  const draftsByResource = new Map<string, TiebaPublishingDraft[]>();
+  for (const post of tieba.data?.drafts ?? []) {
+    if (!post.sourceResourceId) continue;
+    const group = draftsByResource.get(post.sourceResourceId);
+    if (group) group.push(post);
+    else draftsByResource.set(post.sourceResourceId, [post]);
+  }
+  const tiebaChoices = tiebaSources.map((source) => {
+    const drafts = draftsByResource.get(source.handoff.resourceId) ?? [];
+    const hasPublication = drafts.some(({ status, submittedAt }) =>
+      !!submittedAt || (status !== "draft" && status !== "ready"),
+    );
+    return {
+      ...source,
+      drafts,
+      hasPublication,
+      actionLabel: hasPublication ? "查看贴吧发布记录"
+        : drafts.length ? "继续编辑贴吧草稿" : "用此资源发贴吧",
+    };
+  });
+  const savedDraftCount = tiebaChoices.filter(({ drafts, hasPublication }) => drafts.length && !hasPublication).length;
+  const tiebaActionLabel = tiebaChoices.every(({ actionLabel }) => actionLabel === tiebaChoices[0]?.actionLabel)
+    ? tiebaChoices[0]?.actionLabel
+    : "选择贴吧发帖资源";
+  const receiptGroups = tiebaChoices.filter(({ hasPublication }) => hasPublication)
+    .map(({ handoff, drafts }) => ({ title: handoff.title, drafts }));
+  const selectedTieba = tiebaChoices.find(({ id }) => id === tiebaChoice);
+  const continueToTieba = (id: string) => {
+    const source = tiebaChoices.find((item) => item.id === id);
+    if (!source) return;
+    if (!openTiebaResourceDraft(data!.dataPath, {
+      ...source.handoff,
+      savedDraftId: source.drafts[0]?.id,
+    })) {
+      setError("未能暂存贴吧草稿，请检查本机暂存空间后重试。");
+      return;
+    }
+    setTiebaChoice(null);
+    navigate("tieba-publishing");
+  };
   const linkOptions = useIpcQuery(
     "zhidao.workflow.linkOptions",
     { ids },
@@ -461,11 +527,11 @@ export function PublishingSubmit({
                 {currentRun.message}
               </p>
               <PublishAudit run={currentRun} onChanged={run.reload} />
+              {receiptGroups.length ? (
+                <TiebaPublishReceipts groups={receiptGroups} showResourceTitle={tiebaChoices.length > 1} />
+              ) : null}
               <div className="publishing-review-actions">
-                {currentRun.status === "completed" &&
-                currentRun.done === currentRun.total &&
-                !mixedRuns &&
-                deferredCount === 0 ? (
+                {uploadComplete ? (
                   <Button
                     primary
                     onClick={() => {
@@ -481,6 +547,21 @@ export function PublishingSubmit({
                     再发一条
                   </Button>
                 ) : null}
+                {tiebaSources.length ? (
+                  <Button
+                    disabled={!tieba.data}
+                    onClick={() => tiebaSources.length === 1
+                      ? continueToTieba(tiebaSources[0].id)
+                      : setTiebaChoice(tiebaSources[0].id)}
+                  >
+                    {tieba.data ? tiebaActionLabel : "读取贴吧状态"}
+                  </Button>
+                ) : null}
+                {savedDraftCount ? (
+                  <Status kind="good">
+                    {tiebaSources.length === 1 ? "贴吧草稿已保存" : `${savedDraftCount} 份贴吧草稿已保存`}
+                  </Status>
+                ) : null}
                 <Button onClick={() => onShowRun(currentRun)}>
                   查看发布记录与处理异常
                 </Button>
@@ -488,6 +569,12 @@ export function PublishingSubmit({
                   预览完整问答
                 </Button>
               </div>
+              <QueryError
+                error={tieba.error}
+                loading={tieba.loading}
+                onRetry={tieba.reload}
+                title="无法读取贴吧状态"
+              />
             </>
           ) : !run.error ? (
             <p className="publishing-help" role="status">
@@ -496,6 +583,28 @@ export function PublishingSubmit({
           ) : null}
         </>
       )}
+      {tiebaChoice && tiebaSources.length > 1 ? (
+        <Dialog
+          title="选择贴吧资源"
+          onClose={() => setTiebaChoice(null)}
+          footer={<Button primary disabled={!selectedTieba} onClick={() => continueToTieba(tiebaChoice)}>
+            {selectedTieba?.actionLabel ?? "继续到贴吧"}
+          </Button>}
+        >
+          <Field label="发帖资源" as="div">
+            <Select
+              aria-label="发帖资源"
+              value={tiebaChoice}
+              items={tiebaChoices.map(({ id, handoff, hasPublication, drafts }) => ({
+                value: id,
+                label: hasPublication ? `${handoff.title} · 有发布记录`
+                  : drafts.length ? `${handoff.title} · 草稿已保存` : handoff.title,
+              }))}
+              onValueChange={setTiebaChoice}
+            />
+          </Field>
+        </Dialog>
+      ) : null}
       {download ? <Notice>表格已保存：{download}</Notice> : null}
       {draft.error ? <Notice danger>{draft.error}</Notice> : null}
     </Panel>

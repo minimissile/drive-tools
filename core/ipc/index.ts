@@ -69,6 +69,7 @@ import { createWeiboHandlers } from "./weibo";
 import { createWeiboPostHandlers } from "./weibo-posts";
 import { createWeiboStatisticsHandlers } from "./weibo-statistics";
 import { createWeiboWorkspaceHandlers } from "./weibo-workspace";
+import { createWeiboCollectionHandlers } from "./weibo-collection";
 
 export function createApplicationHandlers(services: HandlerServices) {
   return createIpcRegistry(
@@ -83,6 +84,7 @@ export function createApplicationHandlers(services: HandlerServices) {
     createTiebaAnalysisHandlers(),
     createTiebaForumCacheHandlers(services),
     createTiebaResourceDiscoveryHandlers(services),
+    createWeiboCollectionHandlers(services),
     createTiebaParticipationHandlers(services),
     createTiebaAutocareHandlers(services),
     createZhihuAutocareHandlers(services),

@@ -2,6 +2,7 @@ import { type Page, type ElementHandle } from "playwright-core";
 import { AppError } from "../errors";
 import {
   tiebaTopicFileSelector,
+  tiebaTopicEditorSelector,
   tiebaTopicImageButtonSelector,
   tiebaTopicLocalUploadSelector,
 } from "./topic-page";
@@ -9,12 +10,10 @@ type FilePayload = { name: string; mimeType: string; buffer: Buffer };
 export interface TiebaTopicLocalImageInput {
   setFile(file: FilePayload): Promise<void>;
 }
+const inertUploadHref = /^(?:|#|javascript:\s*(?:void\s*\(\s*0\s*\)\s*;?|;)?)$/iu;
 /** Only an empty link, fragment placeholder, or literal no-op JavaScript. */
 export function tiebaTopicInertUploadHref(value: string | null) {
-  return (
-    value === null ||
-    /^(?:|#|javascript:\s*(?:void\s*\(\s*0\s*\)\s*;?|;)?)$/iu.test(value.trim())
-  );
+  return value === null || inertUploadHref.test(value.trim());
 }
 const official = (url: string) => {
   try {
@@ -29,6 +28,42 @@ const official = (url: string) => {
     return false;
   }
 };
+
+// The legacy editor may stage the file in an image dialog before inserting it.
+// Its title and primary action use the same wording. Match the action paired
+// with Cancel, below a separate title and after a picture has been staged.
+export const tiebaTopicImageConfirmScript = String.raw`(() => {
+  if (location.origin !== 'https://tieba.baidu.com') return null;
+  const visible = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
+  const label = el => (el instanceof HTMLInputElement ? el.value : el.textContent || '').replace(/\s+/gu, '');
+  const exact = [...document.querySelectorAll('body *')].filter(el => /^(?:插入图片|取消)$/u.test(label(el)) && visible(el));
+  const labels = exact.filter(el => !exact.some(other => other !== el && el.contains(other)));
+  const controls = 'button, a, input[type="button"], input[type="submit"], [role="button"], .edui-button, .btn_middle';
+  const control = el => el.closest(controls) || (getComputedStyle(el).cursor === 'pointer' ? el : null);
+  const inserts = labels.filter(el => label(el) === '插入图片');
+  const cancels = labels.filter(el => label(el) === '取消' && control(el));
+  const buttons = new Set();
+  for (const text of inserts) {
+    const button = control(text);
+    if (!button || label(button) !== '插入图片') continue;
+    const href = button.getAttribute('href');
+    if (href !== null && !${inertUploadHref}.test(href.trim())) continue;
+    if (button.closest(':disabled, [aria-disabled="true"], .disabled, .edui-state-disabled') || getComputedStyle(button).pointerEvents === 'none') continue;
+    let footer = button.parentElement;
+    while (footer && footer !== document.body && !cancels.some(el => footer.contains(el))) footer = footer.parentElement;
+    if (!footer || footer === document.body) continue;
+    for (let dialog = footer.parentElement; dialog && dialog !== document.body; dialog = dialog.parentElement) {
+      if (dialog.querySelector('${tiebaTopicEditorSelector}')) break;
+      if (!inserts.some(el => dialog.contains(el) && !footer.contains(el))) continue;
+      if ([...dialog.querySelectorAll('.uploading, .upload_loading, [aria-busy="true"]')].some(visible)) break;
+      const counter = /还可以添加(\d+)张/u.exec(dialog.innerText.replace(/\s+/gu, ''));
+      const ready = (counter && Number(counter[1]) < 50) || [...dialog.querySelectorAll('img')].some(img => img.complete && img.naturalWidth > 0 && visible(img) && img.width >= 32 && img.height >= 32);
+      if (ready) buttons.add(button);
+      break;
+    }
+  }
+  return buttons.size === 1 ? [...buttons][0] : null;
+})()`;
 async function capturedInput(
   page: Page,
   input: ElementHandle,

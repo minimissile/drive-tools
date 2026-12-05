@@ -39,11 +39,12 @@ import { LoadingState } from "../ui/DataState";
 import { IntakeKeywords } from "../resources/IntakeKeywords";
 import { useOperationAction } from "./hooks";
 import {
+  emptyPublishingDraft,
+  publishingDraftKey,
   publishingDraftSchema,
   publishingReviewDraftKey,
   publishingReviewDraftSchema,
   resourceEntryIssue,
-  type PublishingDraft,
   type PublishingDraftRow,
 } from "./publishing-draft";
 import { PublishingResources } from "./PublishingResources";
@@ -62,19 +63,6 @@ import "./publishing-workflow.css";
 import { PublishingSubmit } from "./PublishingSubmit";
 import type { OperationRun } from "../../shared/zhidao";
 
-const emptyPublishingDraft: PublishingDraft = {
-  flowVersion: 2,
-  step: 0,
-  accountId: "",
-  rows: [],
-  activeKey: "",
-  pendingReviews: [],
-  reviewVersions: {},
-  keywordBatchId: "",
-  keywordBatchApplied: [],
-  uploadResourceIds: [],
-};
-
 export function PublishingWorkflow({
   headerActions,
   onShowRun,
@@ -87,7 +75,7 @@ export function PublishingWorkflow({
   const { navigate, edit } = useAppNavigation();
   const action = useOperationAction();
   const draft = useLocalDraft(
-    `panxu-zhidao-publishing-workflow:${dataPath}`,
+    publishingDraftKey(dataPath),
     emptyPublishingDraft,
     (raw) => publishingDraftSchema.parse(raw),
   );
@@ -220,12 +208,21 @@ export function PublishingWorkflow({
           )
             ? edited
             : record.rows;
+        const accessFormat =
+          record.generation?.answerFormat === "resource-access" &&
+          record.generation.status === "completed";
         return [
           {
             id: record.id,
             title: row.title,
-            pendingLinks: true,
-            rows: previewRows,
+            pendingLinks:
+              !accessFormat ||
+              previewRows.some((question, index) =>
+                !publishingRowShare(record, question, index),
+              ),
+            rows: accessFormat
+              ? publishingRowsWithLinks(record, previewRows, undefined, true)
+              : previewRows,
           },
         ];
       }),
@@ -467,7 +464,11 @@ export function PublishingWorkflow({
         title="无法读取资源处理记录"
       />
       {step === 0 ? (
-        <PublishingResources rows={rows} onChange={replaceRows} />
+        <PublishingResources
+          rows={rows}
+          activeKey={active?.key}
+          onChange={replaceRows}
+        />
       ) : null}
       {step === 1 ? (
         <PublishingKeywordBatch

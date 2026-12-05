@@ -8,9 +8,18 @@ import type { BrowserContext, Page, Locator, Route } from "playwright-core";
 import type { WebsiteAccount } from "../../shared/website-accounts";
 import { AppError } from "../errors";
 import { officialBrowserPage } from "../browser-pages";
+import { hasBrowserPageDraft } from "../browser-page-operation";
 import { verifyBitTieba, type TiebaPageViewer } from "./browser-session";
-import { tiebaPageIdentityScript } from "./identity";
+import { tiebaCurrentUser, tiebaPageIdentityScript } from "./identity";
 import { openTiebaTemporaryPage } from "./browser-tabs";
+
+const legacyViewerScript = `(() => {
+  if (location.origin !== 'https://tieba.baidu.com') return null;
+  const viewer = (${tiebaCurrentUser.toString()})({ ...window.PageData?.user, open_uid: undefined });
+  return viewer ? { uid: viewer.uid, document: performance.timeOrigin } : null;
+})()`;
+type LegacyViewer = { uid: string; document: number };
+const verifiedLegacyViewers = new WeakMap<Page, LegacyViewer & { alias: string }>();
 
 /** A background forum can stop producing the animation frames used by a
  * coordinate click. Recheck the ordinary control in the current document and
@@ -62,9 +71,29 @@ export async function assertTiebaEditorViewer(
     );
   }
   if (viewer?.openUidOnly) {
-    const capture = captureTiebaModernPage(page);
     const document = page.url();
-    const current = await capture.readCurrentViewer();
+    const legacy = await page.evaluate<LegacyViewer | null>(legacyViewerScript);
+    const verified = verifiedLegacyViewers.get(page);
+    if (legacy && verified?.document === legacy.document &&
+        verified.uid === legacy.uid && verified.alias === viewer.uid) {
+      assertExpectedViewer(legacy.uid, expectedUid);
+      return;
+    }
+    if (legacy && !(await hasBrowserPageDraft(page))) {
+      // Recheck the alias against a fresh legacy document before the editor
+      // contains user input. A cached PageData UID alone is not sufficient.
+      const response = await page.reload({ waitUntil: "domcontentloaded", timeout: 15000 });
+      if (!response?.ok() || page.url() !== document)
+        throw new AppError("TIEBA_IDENTITY_UNVERIFIED", "旧版贴吧页面发生变化，请在原标签核对登录。");
+      const reloaded = await page.evaluate<LegacyViewer | null>(legacyViewerScript);
+      const repeated = await page.evaluate<TiebaPageViewer | null>(tiebaPageIdentityScript());
+      if (!reloaded || !repeated?.openUidOnly || repeated.uid !== viewer.uid)
+        throw new AppError("TIEBA_IDENTITY_UNVERIFIED", "旧版贴吧页面的登录身份发生变化，请在原标签核对。");
+      assertExpectedViewer(reloaded.uid, expectedUid);
+      verifiedLegacyViewers.set(page, { ...reloaded, alias: repeated.uid });
+      return;
+    }
+    const current = legacy ? null : await captureTiebaModernPage(page).readCurrentViewer();
     if (current) {
       const repeated = await page.evaluate<TiebaPageViewer | null>(tiebaPageIdentityScript());
       if (page.url() !== document || !repeated?.openUidOnly || repeated.uid !== viewer.uid)

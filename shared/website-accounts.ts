@@ -116,6 +116,10 @@ export interface WebsiteAccountContract {
   >;
   "websiteAccounts.login": Contract<{ id: string }, boolean>;
   "websiteAccounts.check": Contract<{ id: string }, WebsiteAccountView>;
+  "websiteAccounts.openWeiboAuthor": Contract<
+    { id: string; uid: string },
+    { opened: boolean; url: string }
+  >;
   "websiteAccounts.openDocument": Contract<
     { id: string; url: string },
     { opened: boolean; url: string }

@@ -5,8 +5,12 @@ import { useAppData } from "../state";
 import { Button, Field, Notice } from "../ui/primitives";
 import { Pagination } from "../ui/Pagination";
 import {
-  publishingQuestionIssue,
+  publishingCanAdoptAccessFormat,
+  publishingIntroductionCount,
+  publishingIntroductionTarget,
+  publishingRecordQuestionIssue,
   publishingQuestionLimit,
+  publishingSuggestedCorrections,
   type PublishingQuestion,
   type PublishingRecord,
 } from "../../shared/zhidao-workflow";
@@ -71,11 +75,12 @@ export function PublishingReview({
   });
   const currentPage = Math.min(page, Math.max(1, Math.ceil(rows.length / 5)));
   const effective = rows;
-  const issues = effective.map((row) =>
-    publishingQuestionIssue(row, record.linkedAnswerFormat),
-  );
+  const issues = effective.map((row) => publishingRecordQuestionIssue(record, row));
   const confirmed = effective.filter((row) => row.reviewed).length;
   const firstIssue = issues.findIndex(Boolean);
+  const upgradesFormat =
+    !record.generation?.answerFormat && publishingCanAdoptAccessFormat(record);
+  const canCorrect = !upgradesFormat && publishingSuggestedCorrections(record).length > 0;
   const dirty = JSON.stringify(effective) !== JSON.stringify(record.rows);
   const canExpand =
     record.contentFirst &&
@@ -131,7 +136,13 @@ export function PublishingReview({
               confirmed === effective.length
             }
           >
-            {upgrading ? "正在 AI 处理…" : "AI 优化标题与回答"}
+            {upgrading
+              ? "正在 AI 处理…"
+              : canCorrect
+                ? "用 AI 修正标注项"
+                : upgradesFormat
+                  ? "按网盘获取模板优化"
+                  : "AI 优化标题与回答"}
           </Button>
           <Button onClick={onPreview}>
             <Eye size={15} aria-hidden="true" />
@@ -303,8 +314,10 @@ export function PublishingReview({
               <Field
                 label="回答内容"
                 hint={
-                  record.contentFirst
-                    ? "链接将在下一步自动插入"
+                  record.generation?.answerFormat === "resource-access"
+                    ? `${publishingIntroductionCount(row.answer)} 字 · 建议约 ${publishingIntroductionTarget} 字 · 链接下一步插入`
+                    : record.contentFirst
+                      ? "链接将在下一步自动插入"
                     : "表格使用的 HTML 文本"
                 }
               >
@@ -324,7 +337,10 @@ export function PublishingReview({
                     ?.filter((suggestion) => suggestion.rowId === row.id)
                     .map((suggestion, i) => (
                       <p className="publishing-review-suggestion" key={i}>
-                        <strong>编辑建议</strong> {suggestion.reason}
+                        <strong>
+                          {suggestion.kind === "unsupported" ? "核对建议" : "编辑建议"}
+                        </strong>{" "}
+                        {suggestion.reason}
                       </p>
                     ))
                 : null}

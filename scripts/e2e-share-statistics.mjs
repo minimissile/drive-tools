@@ -175,7 +175,9 @@ async function mockShareStatistics(method, args) {
         (args.state === "missing"
           ? !row.present
           : row.present &&
-            (args.state === "all" || row.state === args.state)) &&
+            (args.state === "firstSync"
+              ? row.previousAt == null
+              : args.state === "all" || row.state === args.state)) &&
         (!args.query ||
           [row.title, row.url, row.resourceTitle]
             .join(" ")
@@ -440,6 +442,27 @@ export async function run({ page, windowId, checkpoint }) {
   await page.screenshot({ path: join(evidence, "02-recovery.png") });
   await accountDetails.click();
 
+  await select("统计网盘", "");
+  await page.getByText("第 1 / 2 页 · 共 55 个分享", { exact: true }).waitFor();
+  await button("下一页").click();
+  await page.getByText("第 2 / 2 页 · 共 55 个分享", { exact: true }).waitFor();
+  await select("分享状态", "firstSync");
+  await page.getByText("第 1 / 2 页 · 共 54 个分享", { exact: true }).waitFor();
+  await summary.getByText("54", { exact: true }).waitFor();
+  assert.equal(await rows.getByText("首次同步", { exact: true }).count(), 50);
+  await page.screenshot({ path: join(evidence, "04-first-sync.png") });
+  await button("导出 CSV").click();
+  assert.equal(
+    (await page.evaluate(() => window.__shareStatisticsQa.calls.at(-1))).args
+      .state,
+    "firstSync",
+  );
+  await select("统计网盘", "baidu");
+  await page
+    .getByRole("heading", { name: "没有符合条件的分享", exact: true })
+    .waitFor();
+  await button("清除明细筛选").click();
+  await table.getByText("119", { exact: true }).waitFor();
   await select("统计网盘", "");
   await select("分享状态", "missing");
   await table.getByText("归档资料 50", { exact: true }).waitFor();

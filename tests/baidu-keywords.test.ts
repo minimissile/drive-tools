@@ -227,6 +227,12 @@ test("Baidu account cache is isolated, local reads never query, errors retain su
       body: "denied",
     });
     await assert.rejects(invoke("baiduKeywords.query", query), {
+      code: "BAIDU_VERIFICATION_REQUIRED",
+    });
+    assert.equal(invalid, false, "403 不应清除可复用的 token");
+    assert.equal((await invoke("websiteAccounts.check", { id: account.id })).status, "connected");
+    f.ports.baiduKeywords.query = async () => ({ status: 401, userId: uid, body: "expired" });
+    await assert.rejects(invoke("baiduKeywords.query", query), {
       code: "BAIDU_LOGIN_REQUIRED",
     });
     assert.equal(

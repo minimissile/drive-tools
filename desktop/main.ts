@@ -10,7 +10,6 @@ import { cropImageToSize, normalizeCover } from "./cover-image";
 import { watchDevParent } from "./dev-parent";
 import { loadProviderPage } from "./provider-navigation";
 import { WorkbenchWindows, type WorkbenchWindowIdentity } from "./workbench-windows";
-import { tiebaAnalysisPage, tiebaAnalysisTitle, tiebaAnalysisWindowId } from "../shared/workbench-windows";
 import type { DevUpdateState } from "../shared/dev-updates";
 import { allowDevelopmentWorkbenchReload } from "./workbench-navigation";
 import { devSessionIdSchema, type DevSession, type OpenDevSession } from "../shared/dev-sessions";
@@ -580,7 +579,7 @@ function changed(scope?: DataChangeScope) {
   }, 80);
 }
 const environmentSessions = createEnvironmentSessions((ref) => service.environments.forAccount(ref));
-const websiteSessions = createWebsiteSessions(() => service.dataPath, (account) => environmentSessions.profile({ kind: "website", id: account.id }));
+const websiteSessions = createWebsiteSessions(() => service.dataPath, (account) => environmentSessions.profile({ kind: "website", id: account.id }), () => service.secrets);
 const keywordWebBrowser = createResourceKeywordWeb(
   () => service.websiteAccounts,
   (account) => environmentSessions.profile({ kind: "website", id: account.id }),
@@ -677,6 +676,7 @@ const ports: AppPorts = {
   readWechatRemoteImage: websiteSessions.readWechatPreviewImage,
   weiboPublisher: websiteSessions.weiboPublisher,
   weiboStatistics: websiteSessions.weiboStatistics,
+  weiboCollection: websiteSessions.weiboCollection,
   async readWechatClipboardImage() {
     for (const item of await clipboard.read()) {
       for (const [mime, extension] of [
@@ -1011,6 +1011,8 @@ function createWindow(input: OpenDevSession = { label: "主工作台" }, identit
       service.pipix.isBusy ||
       service.telegram.isBusy ||
       service.weibo.isBusy ||
+      service.weiboCollection.isBusy ||
+      service.weiboDiscovery.isBusy ||
       service.csdn.isBusy ||
       service.zhidao.isBusy ||
       service.zhidaoPages.isBusy ||
@@ -1298,17 +1300,6 @@ else {
                   "UPDATE_INSTALLING",
                   "正在准备重启安装更新，请稍候。",
                 );
-              if (request.method === "workbench.openTiebaAnalysis") {
-                if (args !== undefined)
-                  throw new AppError("INVALID_INPUT", "打开贴吧数据分析无需参数。");
-                if (!windows.focusIfOpen(tiebaAnalysisWindowId)) {
-                  createWindow(
-                    { label: tiebaAnalysisTitle, initialPage: tiebaAnalysisPage },
-                    { id: tiebaAnalysisWindowId },
-                  );
-                }
-                return { ok: true, value: true };
-              }
               if (request.method !== "snapshot") activeOperations++;
               try {
                 return {

@@ -1,0 +1,228 @@
+.weibo-collection-workspace > .panel {
+  margin-block: var(--space-4);
+  padding: var(--space-4);
+}
+.weibo-automatic-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-3);
+  margin-block: var(--space-4);
+}
+.weibo-automatic-controls .field {
+  flex: 1;
+  min-width: 190px;
+  margin: 0;
+}
+.weibo-automatic-progress {
+  display: grid;
+  gap: var(--space-2);
+  margin-block: var(--space-4);
+}
+.weibo-automatic-progress .row {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.weibo-automatic-settings {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-3);
+  margin-top: var(--space-3);
+}
+.weibo-automatic-settings summary,
+.weibo-manual-collection > summary {
+  cursor: pointer;
+  color: var(--blue);
+}
+.weibo-automatic-settings .weibo-collection-numbers {
+  margin-block: var(--space-3);
+  grid-template-columns: repeat(3, minmax(150px, 1fr));
+}
+.weibo-automatic-settings .field {
+  margin: 0;
+}
+.weibo-automatic-logs {
+  max-height: 230px;
+  overflow: auto;
+  margin-top: var(--space-3);
+}
+.weibo-automatic-logs p {
+  margin-block: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.weibo-automatic-logs time {
+  color: var(--muted);
+}
+.weibo-manual-collection {
+  margin-block: var(--space-4);
+}
+.weibo-manual-collection > .panel {
+  margin-top: var(--space-3);
+}
+.weibo-collection-settings {
+  display: grid;
+  grid-template-columns: minmax(340px, 3fr) minmax(300px, 2fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+.weibo-collection-source,
+.weibo-collection-options {
+  display: grid;
+  gap: var(--space-3);
+}
+.weibo-collection-settings .field {
+  margin: 0;
+}
+.weibo-collection-source textarea {
+  min-height: 100px;
+  resize: vertical;
+}
+.weibo-collection-numbers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+}
+.weibo-collection-submit {
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  margin-top: var(--space-4);
+}
+.weibo-collection-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+}
+.weibo-collection-toolbar > * {
+  flex: 1;
+  min-width: 150px;
+}
+.weibo-collection-toolbar > :first-child {
+  flex: 1.3;
+}
+.weibo-collection-toolbar .search-select {
+  max-width: 330px;
+}
+.weibo-collection-progress {
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+}
+.weibo-collection-progress > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.weibo-collection-table {
+  min-width: 900px;
+  table-layout: fixed;
+}
+.weibo-collection-table th:first-child {
+  width: 34%;
+}
+.weibo-collection-table th:nth-child(2) {
+  width: 19%;
+}
+.weibo-collection-table th:nth-child(3) {
+  width: 12%;
+}
+.weibo-collection-table th:nth-child(4) {
+  width: 8%;
+}
+.weibo-collection-table th:nth-child(5) {
+  width: 17%;
+}
+.weibo-collection-table th:last-child {
+  width: 10%;
+}
+.weibo-collection-table td {
+  padding: 8px 10px;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.weibo-collection-table small {
+  display: block;
+  margin-top: var(--space-1);
+}
+.weibo-collection-table .weibo-content-title {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.weibo-author-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.weibo-author-link span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.weibo-author-link svg {
+  flex-shrink: 0;
+}
+.weibo-author-link:hover span {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.weibo-author-link:disabled {
+  color: var(--muted);
+  cursor: wait;
+}
+.weibo-collection-metric {
+  font-variant-numeric: tabular-nums;
+}
+.weibo-collection-warnings {
+  margin-top: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.weibo-collection-warnings summary {
+  cursor: pointer;
+}
+.weibo-collection-warnings p {
+  margin-block: var(--space-2);
+}
+.weibo-collection-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+  max-width: 78ch;
+  margin-block: var(--space-4);
+}
+.weibo-collection-links > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-block: var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+.weibo-collection-links > div:last-child {
+  border-bottom: 0;
+}
+.weibo-collection-links p {
+  margin: var(--space-1) 0 0;
+  overflow-wrap: anywhere;
+}
+.weibo-collection-links > div > div {
+  min-width: 0;
+}
+.weibo-collection-links .button {
+  flex-shrink: 0;
+}

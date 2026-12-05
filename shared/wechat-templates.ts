@@ -1,6 +1,11 @@
 import { z } from "zod";
 
-export const wechatTemplateIds = ["classic", "minimal", "ice-blue"] as const;
+export const wechatTemplateIds = [
+  "classic",
+  "minimal",
+  "ice-blue",
+  "warm-gold",
+] as const;
 export const wechatTemplateSchema = z.enum(wechatTemplateIds);
 export type WechatTemplateId = z.infer<typeof wechatTemplateSchema>;
 export const defaultWechatTemplate = "classic";
@@ -27,6 +32,9 @@ export interface WechatTemplate {
   bodyStyle: string;
   styles: Record<string, string>;
   resource: WechatResourceAppearance;
+  headingDetails?: Partial<
+    Record<`h${2 | 3 | 4 | 5 | 6}`, { label?: string; decoration?: string }>
+  >;
   sectionLayout?: {
     intro: string;
     panel: string;
@@ -68,6 +76,11 @@ const classicResource: WechatResourceAppearance = {
   code: "margin:0 0 8px;font-size:14px;line-height:1.6;color:#52627a;",
   help: "margin:0;font-size:13px;line-height:1.6;color:#52627a;",
 };
+
+const warmGoldLink =
+  "color:#854910;text-decoration:underline;word-break:break-all;overflow-wrap:anywhere;letter-spacing:0;";
+const warmGoldHeadingV9 =
+  "margin:28px 0 16px;padding:4px 9px 4px 12px;background-color:#fcf9f1;background-image:linear-gradient(90deg,#f8edd6,#fdfbf6);border-left:1px solid #edc681;font-size:22px;font-weight:700;line-height:1.45;color:#9a6018;letter-spacing:1px;text-align:left;overflow-wrap:anywhere;";
 
 const legacyIceBlueResource: WechatResourceAppearance = {
   container:
@@ -113,6 +126,91 @@ const iceBlueSectionsV7 = {
   intro: iceBluePanel,
   panel: iceBluePanel,
   headingLabel: `display:inline-block;max-width:calc(100% - 76px);margin:0 6px;padding:5px 16px;vertical-align:middle;${iceBlueDetailRadius}${iceBlueTitleFill}font-size:18px;font-weight:700;line-height:1.6;letter-spacing:2px;overflow-wrap:anywhere;box-sizing:border-box;`,
+};
+
+const warmGoldV9: WechatTemplate = {
+  id: "warm-gold",
+  name: "暖金图文",
+  description: "浅金细框、金色章节条、黄底红字小标题与带阴影的插图。",
+  bodyStyle:
+    "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;font-size:15px;line-height:1.8;color:#202020;background-color:#fff;border:1px solid #ffd99c;padding:10px 20px;box-sizing:border-box;letter-spacing:1px;overflow-wrap:break-word;",
+  styles: {
+    ...classicStyles,
+    p: "margin:0 0 24px;padding:0;font-size:15px;line-height:1.8;letter-spacing:1px;text-align:justify;text-align-last:left;",
+    h2: warmGoldHeadingV9,
+    h3: warmGoldHeadingV9,
+    h4: "margin:28px 0 18px;padding:8px 0 0;border-top:1px solid #efd995;font-size:18px;font-weight:700;line-height:1.8;color:#9c211a;letter-spacing:1px;overflow-wrap:anywhere;",
+    h5: "margin:22px 0 12px;font-size:16px;font-weight:700;line-height:1.7;color:#9a6018;",
+    h6: "margin:18px 0 10px;font-size:15px;font-weight:700;line-height:1.7;color:#9a6018;",
+    strong: "font-weight:700;color:inherit;",
+    blockquote:
+      "margin:18px 0;padding:10px 14px;background-color:#fcf6e8;color:#6d481e;font-size:15px;line-height:1.8;text-align:left;",
+    ul: "margin:0 0 24px;padding-left:1.5em;list-style-type:disc;",
+    ol: "margin:0 0 24px;padding-left:1.5em;list-style-type:decimal;",
+    a: warmGoldLink,
+    img: "display:block;max-width:100%;height:auto;margin:20px auto;box-shadow:0 2px 8px rgba(47,34,18,0.28);",
+    hr: "margin:26px 0;border:0;border-top:1px solid #efd995;",
+    pre: "margin:18px 0;padding:12px 14px;background-color:#fcf6e8;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.7;letter-spacing:0;",
+  },
+  headingDetails: {
+    h4: { label: "padding:1px 3px;background-color:#ffca00;color:inherit;box-decoration-break:clone;-webkit-box-decoration-break:clone;" },
+  },
+  resource: {
+    container:
+      "margin:20px 0 24px;padding:13px 14px;border:1px solid #efcf98;background-color:#fdf8ee;text-align:left;letter-spacing:0;box-sizing:border-box;",
+    title:
+      "margin:0 0 8px;color:#8a5117;font-size:16px;font-weight:700;line-height:1.55;overflow-wrap:anywhere;",
+    address:
+      "margin:0 0 8px;font-size:14px;line-height:1.7;word-break:break-all;overflow-wrap:anywhere;",
+    link: warmGoldLink,
+    code: "margin:0 0 7px;color:#8a391c;font-size:14px;font-weight:700;line-height:1.6;",
+    help: "margin:0;color:#775321;font-size:13px;line-height:1.6;",
+  },
+};
+
+const warmGoldHeading =
+  "margin:25px 0 15px;padding:0 5px 0 0;background-color:#fdfbf6;background-image:linear-gradient(90deg,#faf4e6,#fdfbf6 62%,#fff);font-size:22px;font-weight:700;line-height:1.3;color:#a66c20;letter-spacing:1px;text-align:left;overflow-wrap:anywhere;";
+const warmGoldMark =
+  '<span aria-hidden="true" style="display:inline-block;width:15px;height:15px;margin:0 10px 0 3px;vertical-align:1px;border:1px solid #efdbad;border-radius:3px 8px 3px 8px;background-color:#fbf1db;transform:rotate(-12deg);box-sizing:border-box;"><span style="display:block;width:7px;height:7px;margin:3px auto;border:1px solid #e8cb8d;border-radius:2px 4px 2px 4px;box-sizing:border-box;"></span></span>';
+const warmGoldDivider =
+  '<span aria-hidden="true" style="display:flex;align-items:flex-end;width:100%;height:17px;margin:0 0 7px;">' +
+  '<span style="display:block;flex:1;min-width:0;border-bottom:1px solid #ecd696;"></span>' +
+  '<span style="display:block;position:relative;flex:0 0 22px;height:17px;">' +
+  '<span style="position:absolute;left:5px;top:1px;width:5px;height:10px;border:1px solid #ecd696;border-radius:70% 50% 55% 45%;transform:rotate(-22deg);"></span>' +
+  '<span style="position:absolute;right:5px;top:0;width:5px;height:11px;border:1px solid #ecd696;border-radius:55% 70% 45% 55%;transform:rotate(22deg);"></span>' +
+  '<span style="position:absolute;left:0;bottom:0;width:22px;height:7px;border:1px solid #ecd696;border-bottom:0;border-radius:12px 12px 0 0;background-color:#fff;box-sizing:border-box;"></span></span>' +
+  '<span style="display:block;flex:0 0 7px;border-bottom:1px solid #ecd696;"></span></span>';
+
+const warmGoldTemplate: WechatTemplate = {
+  ...warmGoldV9,
+  styles: {
+    ...warmGoldV9.styles,
+    p: "margin:0 0 25px;padding:0;font-size:15px;line-height:1.8;letter-spacing:1px;text-align:justify;text-align-last:left;",
+    h2: warmGoldHeading,
+    h3: warmGoldHeading,
+    h4: "margin:32px 0 21px;padding:0;font-size:18px;font-weight:700;line-height:1.65;color:#a02b15;letter-spacing:1px;overflow-wrap:anywhere;",
+    h5: "margin:22px 0 12px;font-size:16px;font-weight:700;line-height:1.7;color:#a66c20;",
+    h6: "margin:18px 0 10px;font-size:15px;font-weight:700;line-height:1.7;color:#a66c20;",
+    img: "display:block;max-width:100%;height:auto;margin:0 auto;box-shadow:0 2px 8px rgba(28,24,21,0.32);",
+    hr: "margin:26px 0;border:0;border-top:1px dashed #ecd696;",
+  },
+  headingDetails: {
+    h2: { decoration: warmGoldMark },
+    h3: { decoration: warmGoldMark },
+    h4: {
+      ...warmGoldV9.headingDetails?.h4,
+      decoration: warmGoldDivider,
+    },
+  },
+  resource: {
+    ...warmGoldV9.resource,
+    container:
+      "width:100%;max-width:440px;margin:14px auto 24px;padding:14px 16px;border:1px solid #eee3cc;border-radius:8px;background-color:#faf7ef;text-align:left;letter-spacing:0;box-sizing:border-box;",
+    title:
+      "margin:0 0 7px;color:#754919;font-size:16px;font-weight:700;line-height:1.55;overflow-wrap:anywhere;",
+    help:
+      "margin:9px 0 0;padding:8px 0 0;border-top:1px solid #ebe1cc;color:#775321;font-size:13px;line-height:1.6;",
+  },
 };
 
 /** The retired template is kept for historical draft verification. */
@@ -188,6 +286,7 @@ const wechatTemplates: readonly WechatTemplate[] = [
     },
     sectionLayout: iceBlueSections,
   },
+  warmGoldTemplate,
 ];
 export function getWechatTemplate(
   id: WechatTemplateId = defaultWechatTemplate,
@@ -196,6 +295,7 @@ export function getWechatTemplate(
   const resolved = version < 6 ? id : currentWechatTemplateId(id);
   const template =
     wechatTemplates.find((item) => item.id === resolved) ?? wechatTemplates[0];
+  if (resolved === "warm-gold" && version < 10) return warmGoldV9;
   if (resolved !== "ice-blue" || version >= 8) return template;
   if (version === 7) return { ...template, sectionLayout: iceBlueSectionsV7 };
   return {

@@ -2,7 +2,6 @@ import { windowStorage } from "./storage/window-storage";
 import { TaskFocusProvider } from "./tasks/TaskFocus";
 import { stableContext } from "./lib/stable-context";
 import type { IpcMethod, IpcArguments, IpcValue } from "../shared/ipc";
-import { tiebaAnalysisPage, tiebaAnalysisWindowId } from "../shared/workbench-windows";
 import { ipc } from "./api/client";
 import {
   FeedbackProvider,
@@ -77,6 +76,7 @@ export type Page =
   | "csdn-publish"
   | "csdn-workflow"
   | "weibo-marketing"
+  | "weibo-collection"
   | "bilibili-content"
   | "bilibili-accounts"
   | "pipix-sources"
@@ -221,6 +221,7 @@ const pages: Page[] = [
   "csdn-publish",
   "csdn-workflow",
   "weibo-marketing",
+  "weibo-collection",
   "bilibili-content",
   "bilibili-accounts",
   "zhihu-operations",
@@ -293,20 +294,6 @@ function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [saved] = useState<ReturnType<typeof savedUi>>(() => {
     const saved = savedUi();
     const initial = restoreNavigationPage(window.panxu?.initialPage, pages);
-    if (window.panxu?.windowId === tiebaAnalysisWindowId)
-      return { ...saved, page: tiebaAnalysisPage, navigation: undefined };
-    if (initial !== tiebaAnalysisPage) {
-      // Restore the page before an older in-window analysis visit, if available.
-      const history = saved.navigation;
-      const past = history?.past.filter(({ page }) => page !== tiebaAnalysisPage);
-      if (history && past) {
-        const current = history.current.page === tiebaAnalysisPage
-          ? past.pop() ?? { ...history.current, page: "workbench" as const }
-          : history.current;
-        return { ...saved, navigation: { ...history, current, past } };
-      }
-      if (saved.page === tiebaAnalysisPage) return { ...saved, page: "workbench" as const };
-    }
     return !saved.page && initial ? { ...saved, page: initial } : saved;
   });
   const { notify, clearToast, begin, end } = useFeedbackActions();
@@ -337,20 +324,9 @@ function WorkspaceProvider({ children }: { children: ReactNode }) {
   } = navigation.current;
   const navigationRequest = useRef(0);
   const navigate = useCallback((page: Page) => {
-    if (page === tiebaAnalysisPage) {
-      void ipc("workbench.openTiebaAnalysis").catch((error: Error & { code?: string }) =>
-        notify(
-          error.code === "UNKNOWN_METHOD"
-            ? "请点击「应用更新并重启」，再打开贴吧数据分析。"
-            : error.message,
-          "error",
-        ),
-      );
-      return;
-    }
     navigationRequest.current++;
     dispatchNavigation({ type: "navigate", patch: { page } });
-  }, [notify]);
+  }, []);
   const [extraResource, setExtraResource] = useState<Resource | null>(null),
     [activeAccounts, setActiveAccounts] = useState<Record<string, string>>(
       saved.activeAccounts ?? {},

@@ -4,8 +4,10 @@ import {
   oldTrafficMinimumAgeDays,
   oldTrafficObservationDays,
   tiebaDiscoveryPageSize,
+  tiebaTrafficSearchLimit,
   type TiebaDiscoverySnapshot,
   type TiebaTrafficPostsView,
+  type TiebaTrafficPublishedBefore,
   type TiebaTrafficSort,
   type TiebaTrafficSortDirection,
   type TiebaOldResourceFilter,
@@ -16,8 +18,7 @@ import { ipc } from "../api/client";
 import { useIpcQuery } from "../api/useIpcQuery";
 import { useAppActions } from "../state";
 import { useFeedbackActions } from "../state/feedback";
-import { Button, Empty, LoadingState, Notice } from "../ui/primitives";
-import { Dialog } from "../ui/Dialog";
+import { Button, Empty, LoadingState, Notice, SearchField } from "../ui/primitives";
 import { QueryError } from "../ui/QueryError";
 import { Select } from "../ui/Select";
 import { DiscoveryPageRefresh } from "./DiscoveryPageRefresh";
@@ -36,6 +37,12 @@ const resourceFilters = [
   { value: "linked", label: "含网盘链接" },
   { value: "keywords", label: "仅关键词" },
 ] satisfies { value: TiebaOldResourceFilter; label: string }[];
+const publishedBeforeOptions = [
+  { value: "all", label: "全部发帖时间" },
+  { value: "7d", label: "7 天前" },
+  { value: "1m", label: "一个月前" },
+  { value: "6m", label: "半年前" },
+] satisfies { value: TiebaTrafficPublishedBefore; label: string }[];
 const sortOptions = [
   { value: "archivedAt", label: "录入时间" },
   { value: "views", label: "累计浏览" },
@@ -59,6 +66,9 @@ export function TrafficResults({
   resourceReady,
   resourceAdmission,
   trafficDeleteSupported,
+  trafficSearchSupported,
+  publishedBefore,
+  onPublishedBeforeChange,
   resourcePending,
   threshold,
   enabled,
@@ -75,6 +85,9 @@ export function TrafficResults({
   resourceReady: boolean;
   resourceAdmission: boolean;
   trafficDeleteSupported: boolean;
+  trafficSearchSupported: boolean;
+  publishedBefore?: TiebaTrafficPublishedBefore;
+  onPublishedBeforeChange: (value: TiebaTrafficPublishedBefore) => void;
   resourcePending?: number;
   threshold: number;
   enabled: boolean;
@@ -90,20 +103,23 @@ export function TrafficResults({
   const { command } = useAppActions();
   const { notify } = useFeedbackActions();
   const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
   const [view, setView] = useState<Exclude<TiebaTrafficPostsView, "high">>("all");
   const [resource, setResource] = useState<TiebaOldResourceFilter>("all");
   const [sort, setSort] = useState<TiebaTrafficSort>("archivedAt");
   const [direction, setDirection] = useState<TiebaTrafficSortDirection>("desc");
   const [deleting, setDeleting] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<Pick<TiebaTrafficPost, "id" | "title"> | null>(null);
   const [marking, setMarking] = useState<string | null>(null);
   const oldOnly = view === "screened" || view === "qualified";
+  const query = trafficSearchSupported ? search.trim() : "";
+  const hasPublishedTimeFilter = publishedBefore !== undefined && publishedBefore !== "all";
   const ready = result?.total !== undefined && progress !== undefined;
   const { data, error, loading, reload } = useIpcQuery(
     "tieba.discovery.trafficPosts",
-    { page, view, resource: oldOnly && resourceReady ? resource : "all", sort, direction },
+    { page, view, resource: oldOnly && resourceReady ? resource : "all", sort, direction, query, publishedBefore },
     {
       enabled: enabled && ready,
+      delay: 180,
       keepPrevious: true,
       revision: `${revision ?? ""}:${threshold}:${progress?.revision ?? ""}:${resourceCheckEnabled}`,
     },
@@ -131,7 +147,6 @@ export function TrafficResults({
       if (trafficDeleteSupported)
         await ipc("tieba.discovery.deleteTrafficPost", { id, confirmed: true });
       else await ipc("tieba.discovery.deleteOldResource", { id });
-      setDeleteTarget(null);
       reload();
       refreshSnapshot();
       notify("已从流量帖列表删除", "success");
@@ -154,6 +169,20 @@ export function TrafficResults({
     <>
       <div className="tieba-traffic-toolbar">
         <div className="tieba-discovery-run-controls">
+          {trafficSearchSupported ? (
+            <SearchField
+              className="tieba-traffic-search"
+              label="搜索流量帖"
+              placeholder="搜索标题或贴吧名"
+              maxLength={tiebaTrafficSearchLimit}
+              value={search}
+              loading={!!query && loading}
+              onChange={(value) => {
+                setSearch(value);
+                setPage(1);
+              }}
+            />
+          ) : null}
           <Select
             aria-label="流量帖筛选"
             value={view}
@@ -183,6 +212,19 @@ export function TrafficResults({
                 const filter = resourceFilters.find((item) => item.value === value);
                 if (!filter) return;
                 setResource(filter.value);
+                setPage(1);
+              }}
+            />
+          ) : null}
+          {publishedBefore !== undefined ? (
+            <Select
+              aria-label="发帖时间"
+              value={publishedBefore}
+              items={publishedBeforeOptions}
+              onValueChange={(value) => {
+                const option = publishedBeforeOptions.find((item) => item.value === value);
+                if (!option) return;
+                onPublishedBeforeChange(option.value);
                 setPage(1);
               }}
             />
@@ -379,15 +421,18 @@ export function TrafficResults({
                       <div className="tieba-traffic-row-actions">
                         <Button id={`tieba-repost-${post.id}`} size="compact" onClick={() => onRepost(post)}>转帖</Button>
                         <Button
-                          quiet
                           size="compact"
+                          className="tieba-traffic-delete-button"
                           disabled={loading || deleting !== null || marking === post.id ||
                             (!trafficDeleteSupported && !(resourceAdmission && post.kind === "old"))}
-                          title={!trafficDeleteSupported && post.kind === "high" ? "应用后端更新后可删除此帖" : undefined}
+                          title={!trafficDeleteSupported && post.kind === "high"
+                            ? "应用后端更新后可删除此帖"
+                            : "删除盘序流量帖记录并跳过后续收录"}
                           aria-label={`删除流量帖 ${post.title}`}
-                          onClick={() => setDeleteTarget(post)}
+                          aria-busy={deleting === post.id || undefined}
+                          onClick={() => void deletePost(post.id)}
                         >
-                          {deleting === post.id ? "删除中…" : "删除"}
+                          {deleting === post.id ? "删除中" : "删除"}
                         </Button>
                       </div>
                     </td>
@@ -401,7 +446,9 @@ export function TrafficResults({
         <Empty
           icon={Radar}
           title={
-            oldOnly && resource !== "all"
+            query
+              ? "没有匹配的流量帖"
+              : hasPublishedTimeFilter || (oldOnly && resource !== "all")
               ? "没有符合筛选的帖子"
               : view === "qualified"
                 ? "暂无实测达标老帖"
@@ -410,7 +457,11 @@ export function TrafficResults({
           }
           compact
         >
-          {oldOnly && resource !== "all"
+          {query
+            ? "可更换关键词，或调整筛选条件。"
+            : hasPublishedTimeFilter
+            ? "可扩大「发帖时间」范围查看更多帖子。"
+            : oldOnly && resource !== "all"
             ? "可切换到「全部内容」查看已入库帖子。"
             : view === "all"
               ? "达到收录条件的帖子会显示在这里。"
@@ -418,27 +469,6 @@ export function TrafficResults({
               ? `两次读数相隔至少 ${oldTrafficObservationDays} 天后，按实际间隔计算日均新增。关闭应用期间的间隔也计入。`
               : `发帖满 ${oldTrafficMinimumAgeDays} 天的帖子需通过流量初筛${resourceCheckEnabled ? "和资源检查" : ""}。`}
         </Empty>
-      ) : null}
-      {deleteTarget ? (
-        <Dialog
-          title="删除流量帖"
-          busy={deleting !== null}
-          focus="container"
-          onClose={() => setDeleteTarget(null)}
-          footer={
-            <>
-              <Button disabled={deleting !== null} onClick={() => setDeleteTarget(null)}>
-                取消
-              </Button>
-              <Button primary disabled={deleting !== null} onClick={() => void deletePost(deleteTarget.id)}>
-                {deleting ? "删除中…" : "确认删除"}
-              </Button>
-            </>
-          }
-        >
-          <p><strong>{deleteTarget.title}</strong></p>
-          <p>删除的是盘序中的流量帖记录。之后扫描会跳过此帖，百度贴吧原帖仍保留。</p>
-        </Dialog>
       ) : null}
     </>
   );

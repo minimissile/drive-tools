@@ -47,11 +47,12 @@ export interface DistributionTaskOutcome {
 const taskColumns = `id,platform_id platformId,share_record_id shareRecordId,resource_id resourceId,
   copy_id copyId,split_item_id splitItemId,title,provider,share_url shareUrl,share_version shareVersion,
   status,message,batch_id batchId,submitted_at submittedAt,created_at createdAt,updated_at updatedAt`;
+const unresolvedStatuses = "('uncertain','submitting')";
 const noUnresolvedResource = `NOT EXISTS (
   SELECT 1 FROM distribution_task_sources incoming
   JOIN distribution_task_sources existing ON existing.platform_id=incoming.platform_id AND existing.resource_id=incoming.resource_id
   JOIN distribution_tasks prior ON prior.id=existing.task_id
-  WHERE incoming.task_id=distribution_tasks.id AND prior.status IN ('uncertain','submitting')
+  WHERE incoming.task_id=distribution_tasks.id AND prior.status IN ${unresolvedStatuses}
 )`;
 const qqqQueueCategory = `COALESCE((SELECT distribution_qqq_category_key(category, distribution_tasks.title, tags)
   FROM resources WHERE id=distribution_tasks.resource_id), '["其他","其他"]')`;
@@ -117,6 +118,7 @@ export class DistributionStore {
         "UPDATE distribution_tasks SET status='ready',batch_id=NULL,updated_at=? WHERE status IN ('preparing','verifying','waiting_verification')",
         at,
       );
+      this.skipHaisouMobileLinks(at);
       this.db.run(
         "UPDATE distribution_batches SET status='uncertain',message=?,completed_at=? WHERE status='submitting'",
         "程序中断，结果待核对。",
@@ -135,6 +137,15 @@ export class DistributionStore {
         "DELETE FROM distribution_attempts WHERE sent_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day')",
       );
     });
+  }
+  skipHaisouMobileLinks(at = now()) {
+    this.db.run(
+      `UPDATE distribution_tasks SET status='skipped',message=?,updated_at=?
+       WHERE platform_id='haisou' AND provider='cmcc' AND accepted_at IS NULL
+         AND status IN ('ready','blocked','waiting_login','waiting_rules','failed','rejected')`,
+      "海搜已过滤这条移动云盘链接。",
+      at,
+    );
   }
   run(platformId: DistributionPlatformId): RunRow {
     return this.db.get<RunRow>(
@@ -212,43 +223,49 @@ export class DistributionStore {
     return listedDistributionPlatforms.map((platform) => {
       const run = this.run(platform.id);
       const filter = platform.id === "yiso" ? " AND yiso_has_code=0" : "";
+      const stages = this.db.all<{
+        status: string;
+        n: number;
+        total: number;
+        delivered: number;
+      }>(
+        `SELECT status, COUNT(*) n, COUNT(accepted_at) delivered,
+          COUNT(CASE WHEN status NOT IN ('skipped','skipped_access','superseded')
+            OR accepted_at IS NOT NULL THEN 1 END) total
+         FROM distribution_tasks WHERE platform_id=?${filter} GROUP BY status`,
+        platform.id,
+      );
       const counts: Record<string, number> = Object.fromEntries(
-        this.db
-          .all<{ status: string; n: number }>(
-            `SELECT status,COUNT(*) n FROM distribution_tasks WHERE platform_id=?${filter} GROUP BY status`,
-            platform.id,
-          )
-          .map((row) => [row.status, row.n]),
+        stages.map(({ status, n }) => [status, n]),
       );
       const settings = this.db.setting(`distribution:${platform.id}`, {
         alias: "",
         note: "",
       });
-      const unresolved = counts.ready && (counts.uncertain || counts.submitting ||
-        (filter && this.db.get(
-          "SELECT 1 FROM distribution_tasks WHERE platform_id='yiso' AND yiso_has_code=1 AND status IN ('uncertain','submitting') LIMIT 1",
-        )));
+      const ready = counts.ready ?? 0;
+      // Start at unresolved submissions. Only their resource associations can block a ready link.
+      const held = ready
+        ? this.db.get<{ n: number }>(
+            `SELECT COUNT(DISTINCT queued.id) n
+             FROM distribution_tasks prior
+             JOIN distribution_task_sources existing ON existing.task_id=prior.id
+             JOIN distribution_task_sources incoming ON incoming.platform_id=existing.platform_id
+               AND incoming.resource_id=existing.resource_id
+             JOIN distribution_tasks queued ON queued.id=incoming.task_id
+             WHERE prior.platform_id=? AND prior.status IN ${unresolvedStatuses}
+               AND queued.platform_id=prior.platform_id AND queued.status='ready'
+               ${filter ? "AND queued.yiso_has_code=0" : ""}`,
+            platform.id,
+          )!.n
+        : 0;
       return {
         platform,
         ...settings,
         settings: this.runSettings(platform.id),
-        historyTotal: Object.values(counts).reduce((a, b) => a + b, 0),
-        total: this.db.get<{ n: number }>(
-          `SELECT COUNT(*) n FROM distribution_tasks WHERE platform_id=?${filter} AND (status NOT IN ('skipped','skipped_access','superseded') OR accepted_at IS NOT NULL)`,
-          platform.id,
-        )!.n,
-        delivered: this.db.get<{ n: number }>(
-          `SELECT COUNT(*) n FROM distribution_tasks WHERE platform_id=?${filter} AND accepted_at IS NOT NULL`,
-          platform.id,
-        )!.n,
-        pending:
-          unresolved
-            ? this.db.get<{ n: number }>(
-                `SELECT COUNT(*) n FROM distribution_tasks
-               WHERE platform_id=?${filter} AND status='ready' AND ${noUnresolvedResource}`,
-                platform.id,
-              )!.n
-            : (counts.ready ?? 0),
+        historyTotal: stages.reduce((sum, row) => sum + row.n, 0),
+        total: stages.reduce((sum, row) => sum + row.total, 0),
+        delivered: stages.reduce((sum, row) => sum + row.delivered, 0),
+        pending: ready - held,
         published: counts.published ?? 0,
         submitted: counts.submitted ?? 0,
         processing: counts.processing ?? 0,
@@ -361,6 +378,7 @@ export class DistributionStore {
         );
       return;
     }
+    if (platformId === "haisou" && share.provider === "cmcc") return;
     const shareKey = `${share.provider}:${share.shareKey}`;
     if (binding) {
       const task = this.get(binding.task_id);

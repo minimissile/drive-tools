@@ -8,6 +8,7 @@ import {
   queryTiebaAnalysisWithContext,
   queryTiebaAnalysisThread,
   readTiebaOldResource,
+  readTiebaPublishedReply,
   readTiebaRepostMaterials,
   readTiebaThreadSource,
 } from "../core/tieba/analysis";
@@ -97,6 +98,29 @@ test("转帖和资源扫描识别贴吧小程序包装的百度网盘分享", as
     [replyShare, "c345", "评论"],
   ]);
   assert.deepEqual((await readTiebaOldResource(tid, send)).linkSources, ["正文", "回复"]);
+});
+
+test("公开首评只核对同一主题、作者、发布时间及唯一准确的链接", async () => {
+  const body = "https://pan.baidu.com/s/1ReplyFixture?pwd=a1b2";
+  const postedAt = Math.floor(Date.now() / 1000);
+  const expected = {
+    threadId: tid, forumId: "100", title: "资源主题", uid, body,
+    submittedAt: new Date(postedAt * 1000 + 1000).toISOString(),
+  };
+  const floor = ({ author = uid, seconds = postedAt, href = body, postId = 200n } = {}) => encode([
+    [1, postId], [3, 2n], [4, BigInt(seconds)], [19, BigInt(author)],
+    [5, encode([[1, 1n], [2, Buffer.from(body)], [3, Buffer.from(`https://tieba.baidu.com/mo/q/checkurl?url=${encodeURIComponent(href)}`)]])],
+  ]);
+  const read = (posts: Buffer[]) => readTiebaPublishedReply(expected, async () => response(encode([
+    [2, encode([[1, 100n]])],
+    [8, encode([[1, BigInt(tid)], [3, Buffer.from(expected.title)], [56, BigInt(uid)]])],
+    ...posts.map((post) => [6, post] as const),
+  ])));
+  assert.equal((await read([floor()]))?.postId, "200");
+  assert.equal(await read([floor({ author: "101" })]), null);
+  assert.equal(await read([floor({ seconds: postedAt - 30 })]), null);
+  assert.equal(await read([floor({ href: body.replace("a1b2", "z9z9") })]), null);
+  assert.equal(await read([floor(), floor({ postId: 201n })]), null);
 });
 
 test("老帖扫描接受贴吧标记仍有下一页的空页", async () => {

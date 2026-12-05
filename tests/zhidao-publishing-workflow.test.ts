@@ -10,6 +10,8 @@ import {
   type PublishingRecord,
   publishingRowsWithLinks,
   publishingLinkIssue,
+  publishingIntroductionCount,
+  publishingRecordQuestionIssue,
 } from "../shared/zhidao-workflow";
 import type { ShareCreation } from "../core/share-creation";
 import type { ShareCreationReceipt } from "../shared/share-creation";
@@ -27,12 +29,15 @@ import {
 import coverageReplay from "./fixtures/zhidao-keyword-coverage-20261125.json";
 import clockReplay from "./fixtures/zhidao-clock-siliconflow-plan.json";
 import seasonReplay from "./fixtures/zhidao-season-range-replay.json";
+import episodeReplay from "./fixtures/zhidao-episode-scope-replay.json";
+import accessReplay from "./fixtures/zhidao-resource-access-replay.json";
 
 type GenerationInput = {
   resource: {
     title: string;
     summary: string;
     category: string;
+    accessName?: string;
     files: { name: string }[];
   };
   rows: {
@@ -101,9 +106,11 @@ async function setup() {
         typeof reviewOutput === "function" ? reviewOutput(input) : reviewOutput,
       );
     }
-    assert.equal(instruction, publishingGenerationInstruction);
     options?.beforeRequest?.();
     const value = input as GenerationInput;
+    const accessFormat = value.resource.accessName !== undefined;
+    if (accessFormat) assert.match(instruction, /每条introduction写一段约200字/);
+    else assert.equal(instruction, publishingGenerationInstruction);
     aiCalls.push(value);
     await beforeAi?.();
     const title = value.resource.title.slice(0, 14);
@@ -130,8 +137,12 @@ async function setup() {
         : {
             rows: value.rows.map(({ index, keyword }) => ({
               index,
-              question: `${title}${version && !title.includes(version) ? ` ${version}` : ""}的${keyword}百度网盘在哪？`,
-              introduction: `${value.resource.summary || `${value.resource.category}分类下可见${value.resource.files.map((file) => file.name).join("、")}。`}${perspectives[index % perspectives.length]}「${keyword}」${closings[Math.floor(index / perspectives.length) % closings.length]}`,
+              question: accessFormat
+                ? `求${value.resource.accessName || title}的${keyword}网盘链接`
+                : `${title}${version && !title.includes(version) ? ` ${version}` : ""}的${keyword}百度网盘在哪？`,
+              introduction: accessFormat
+                ? `第${index + 1}组适合已经会用基础公式、想练${keyword}的读者。先从一小组明细练起，把月份、项目和金额按同一规则排好，再拿汇总结果回头核对。整理时可以先看日期有没有跨月，再看同一笔数据是否登记了两次。刚接手月报的人可以把这份练习当作一轮完整演练，熟悉表格结构之后再尝试增加分类或换一组数据。这样更容易看出问题出在明细、分类还是汇总公式上。已经熟悉表格排版的读者，可以把练习重点放在数据核对和追查差异上。`
+                : `${value.resource.summary || `${value.resource.category}分类下可见${value.resource.files.map((file) => file.name).join("、")}。`}${perspectives[index % perspectives.length]}「${keyword}」${closings[Math.floor(index / perspectives.length) % closings.length]}`,
             })),
           },
     );
@@ -259,6 +270,14 @@ async function setup() {
     researchCalls,
     reviewCalls,
     instructions,
+    startLegacyPlan: (resource: PublishingRecord["resource"]) => {
+      const [record] = flow.planMany([resource]);
+      f.app.db.setSetting(`zhidao-publishing-resource:${record.id}`, {
+        ...record,
+        generation: { id: randomUUID(), status: "paused", targets: [], drafts: [] },
+      });
+      return record;
+    },
     setReviewOutput: (value: unknown) => {
       reviewOutput = value;
     },
@@ -1303,7 +1322,7 @@ test("新五步完整流程：先归并最多20条、审核删减后按实际条
     assert.equal(publishingLinkIssue([ready]), "");
     const byId = { ...ready.rowShares };
     const edited = [
-      { ...ready.rows[2], question: "办公练习专题的百度网盘地址在哪？" },
+      { ...ready.rows[2], question: "办公练习清单的百度网盘地址在哪？" },
       ready.rows[0],
       ready.rows[1],
     ];
@@ -1337,6 +1356,267 @@ test("新五步完整流程：先归并最多20条、审核删减后按实际条
       3,
     );
     assert.deepEqual(f.flow.get(ready.id).resource.keywords, resource.keywords);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("精武五虎截图回归：旧稿重新归并，验证获取标题和中文简介，预览与表格共用三段式答文", async () => {
+  const f = await setup();
+  try {
+    const resource = { ...f.resource, ...accessReplay.resource };
+    const [record] = f.flow.planMany([resource]);
+    const oldRows = [
+      "《精武五虎》是一部什么剧，主要讲什么？",
+      "“精武精武《精武五虎》”指的是同一部剧吗？",
+    ].map((question, index) => ({
+      id: randomUUID(),
+      keyword: resource.keywords[index],
+      question,
+      answer: "<p>《精武五虎》是1993年TVB电视剧。</p>",
+      reviewed: false,
+    }));
+    f.app.db.setSetting(`zhidao-publishing-resource:${record.id}`, {
+      ...record, rows: oldRows,
+      generation: { id: randomUUID(), status: "completed", planVersion: 3, targets: [], drafts: [] },
+    });
+    f.setPlanOutput(accessReplay.plan);
+    const modelDrafts = accessReplay.drafts.map((row, index) =>
+      index === 0 ? { ...row, ...accessReplay.overLengthDraft } : row,
+    );
+    assert.equal(publishingIntroductionCount(modelDrafts[0].introduction), 226);
+    f.setAiOutput(({ rows }) => ({
+      rows: rows.map(({ index }) => index === 1
+        ? { ...modelDrafts[1], question: oldRows[0].question }
+        : modelDrafts[index]),
+    }));
+    await assert.rejects(
+      () => f.flow.generate(record.id, false, true),
+      /还有 1 条问答需要补写。第 2 条：标题需为5～49字/u,
+    );
+    const partial = f.flow.get(record.id);
+    assert.deepEqual(partial.rows, oldRows, "新稿未完成时可保留旧稿");
+    assert.deepEqual(partial.generation?.drafts, modelDrafts.filter(({ index }) => index !== 1));
+    assert.match(partial.generation!.writingIssues![0].reason, /咨询网盘链接/);
+
+    f.setAiOutput(({ rows }) => ({
+      rows: rows.map(({ index }) => modelDrafts[index]),
+    }));
+    const generated = await f.flow.generate(record.id);
+    assert.equal(f.planCalls.length, 1);
+    assert.deepEqual(f.aiCalls[1].rows.map(({ index }) => index), [1]);
+    assert.equal(generated.generation?.validation?.status, "passed");
+    assert.match(f.instructions.get("zhidao_publishing_plan")!, /归并错字、重复片名/);
+    assert.match(f.instructions.get("zhidao_publishing_questions")!, /求小说《书名》网盘链接/);
+    assert.match(f.instructions.get("zhidao_publishing_questions")!, /求链接仍然求链接/);
+    assert.match(f.instructions.get("zhidao_publishing_review")!, /所有成稿都按获取题检查/);
+    assert.ok(generated.rows.every((row) => !publishingRecordQuestionIssue(generated, row)));
+    assert.deepEqual(
+      new Set(generated.keywordPlan?.topics.flatMap(({ keyword, relatedKeywords }) => [keyword, ...relatedKeywords])),
+      new Set(resource.keywords),
+    );
+    const pending = publishingRowsWithLinks(generated, generated.rows, undefined, true);
+    assert.ok(pending.every(({ answer }) =>
+      answer.startsWith("<p><strong>点击链接获取完整素材：</strong><br/></p>\n<p>独立链接待准备<br/></p>\n<p>"),
+    ));
+    assert.equal(f.counts().creates, 0);
+    f.flow.saveRows(record.id, generated.rows.map((row) => ({ ...row, reviewed: true })), generated.generation!.id);
+    await f.flow.prepare(resource, "");
+    const linked = await f.flow.shares(record.id);
+    const rendered = publishingRowsWithLinks(linked);
+    for (const [index, row] of rendered.entries()) {
+      const share = linked.rowShares![row.id!];
+      const fullLink = new URL(share.url);
+      if (share.code) fullLink.searchParams.set("pwd", share.code);
+      assert.equal(row.answer, [
+        "<p><strong>点击链接获取完整素材：</strong><br/></p>",
+        `<p><a href="${fullLink.href}">${fullLink.href}</a><br/></p>`,
+        `<p>${modelDrafts[index].introduction}</p>`,
+      ].join("\n"));
+    }
+    let workbook: Uint8Array | undefined;
+    f.ports.saveFile = async (_name, bytes) => {
+      workbook = bytes;
+      return "/tmp/精武五虎问答.xlsx";
+    };
+    await f.flow.export([record.id]);
+    assert.deepEqual(readXlsx(Buffer.from(workbook!)).slice(1),
+      rendered.map((row) => ["", row.question, row.answer]),
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("发布问答14/20续跑：在同一轮修正版本问法和近似片名，保留已写好的14条", async () => {
+  const f = await setup();
+  try {
+    const raw = new Map([
+      [4, ["求《绝色神偷》未删减版网盘链接，有未删减吗", "想核实未删减版，可以先对照实际文件的片长和版本标注。现有说明没有确认这项条件。"]],
+      [6, ["求《绝色神偷》无删减版免费观看全集高清网盘链接，有全集吗", "如果同时关心清晰度、费用和完整度，先在分享目录查看文件说明，再按实际内容核对。"]],
+      [8, ["求《绝色神偷》未刷版免费观看网盘链接，有免费吗", "现在只知道分享指向这部电影，免费和未刷版要看实际目录或页面提示，标题无法证实。"]],
+      [9, ["求绝世神偷电影完整版网盘链接", "当前资源名写的是《绝色神偷》，搜索中的《绝世神偷》可能是另一部作品，需先对照片名和年份。"]],
+      [10, ["求《绝色神偷》未删减版在线观看网盘链接，是韩剧吗", "资源名称标为电影，关键词中的韩剧可能指另一部作品，建议先核对片名和作品类型。"]],
+      [14, ["求《绝色神偷》未删减电影完整版百度云网盘链接，有未删减吗", "如果从百度网盘找未删减版本，先看文件名或简介是否标明版本和时长。"]],
+    ]);
+    const targets = Array.from({ length: 20 }, (_, index) => index);
+    const resource = {
+      ...f.resource,
+      title: "《绝色神偷》电影百度网盘下载资源完整版在线观看",
+      summary: "分享名称标注为《绝色神偷》2001年电影。",
+      keywords: targets.map((index) => `绝色神偷网盘查询${index + 1}`),
+    };
+    const [record] = f.flow.planMany([resource]);
+    const completed = targets.filter((index) => !raw.has(index)).map((index) => ({
+      index,
+      question: `《绝色神偷》网盘第${index + 1}项怎么获取？`,
+      introduction: `第${index + 1}项围绕当前电影分享，可以按记录中提供的片名和年份一起核对。`,
+    }));
+    f.app.db.setSetting(`zhidao-publishing-resource:${record.id}`, {
+      ...record,
+      generation: {
+        id: randomUUID(), status: "failed", answerFormat: "resource-access",
+        planVersion: 3, targets, drafts: completed,
+        topics: resource.keywords.map((keyword) => ({ id: randomUUID(), keyword, relatedKeywords: [] })),
+        writingIssues: [...raw.keys()].map((index) => ({ index, reason: "原先的旧写作检查错误" })),
+      },
+    });
+    f.setAiOutput(({ rows }) => ({
+      rows: rows.map(({ index }) => {
+        const [question, introduction] = raw.get(index)!;
+        return { index, question, introduction };
+      }),
+    }));
+    const generated = await f.flow.generate(record.id);
+    assert.deepEqual(f.aiCalls.map(({ rows }) => rows.map(({ index }) => index)), [[...raw.keys()]]);
+    assert.equal(f.planCalls.length, 0);
+    assert.equal(f.reviewCalls.length, 1);
+    assert.equal(generated.rows.length, 20);
+    assert.deepEqual(generated.generation?.drafts.slice(0, 14), completed);
+    assert.equal(generated.generation?.writingIssues, undefined);
+    assert.equal(generated.generation?.validation?.status, "passed");
+    assert.match(generated.rows[4].question, /有未删减吗？$/u);
+    assert.match(generated.rows[9].question, /《绝色神偷》.*《绝世神偷》.*同一部吗？$/u);
+    assert.equal(f.counts().creates, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("已提交问答的标题预览使用当前文案模型，只返回关键词、原题和候选标题", async () => {
+  const f = await setup();
+  try {
+    const resource = { ...f.resource, ...accessReplay.resource };
+    const [planned] = f.flow.planMany([resource]);
+    const rows = accessReplay.drafts.map(({ question, introduction }, index) => ({
+      id: randomUUID(),
+      keyword: resource.keywords[accessReplay.plan.groups[index].index],
+      question: index === 1
+        ? "《精武五虎》国语全集的网盘链接在哪？"
+        : index === 2 ? "《精武五虎》有网盘链接吗？" : question,
+      answer: introduction,
+      reviewed: true,
+    }));
+    f.app.db.setSetting(`zhidao-publishing-resource:${planned.id}`, {
+      ...planned,
+      rows,
+      publicationRunId: randomUUID(),
+      generation: { id: randomUUID(), status: "completed", targets: [], drafts: [] },
+    });
+    const before = f.flow.get(planned.id);
+    let calls = 0;
+    f.app.ai.resourceExport = (async (phase, schema, prompt, input, _images, options) => {
+      assert.equal(phase, "zhidao_publishing_title_preview");
+      assert.equal(options?.model, f.app.ai.modelFor("copy"));
+      assert.match(prompt, /求小说《书名》网盘链接/u);
+      assert.match(prompt, /所有标题都明确含‘网盘’/u);
+      assert.match(prompt, /原题自然、切题，且带核心搜索词、问询语气和网盘词时，原样保留/u);
+      assert.deepEqual(
+        (input as { rows: { keyword: string; originalTitle: string }[] }).rows.map(
+          ({ keyword, originalTitle }) => [keyword, originalTitle],
+        ),
+        rows.map(({ keyword, question }) => [keyword, question]),
+      );
+      assert.ok(!JSON.stringify(input).includes(resource.link));
+      options?.beforeRequest?.();
+      calls++;
+      return schema.parse({
+        rows: accessReplay.drafts.map(({ index, question }) => ({
+          index,
+          title: index === 0
+            ? "《精武五虎》网盘下载怎么排序？"
+            : index === 1
+              ? accessReplay.drafts[0].question
+              : question,
+        })).reverse(),
+      });
+    }) as typeof f.app.ai.resourceExport;
+    const preview = await f.flow.previewTitles(planned.id, before.updatedAt);
+    assert.equal(calls, 1);
+    assert.equal(preview.rows.length, rows.length);
+    assert.deepEqual(preview.rows.map(({ originalTitle }) => originalTitle), rows.map(({ question }) => question));
+    assert.equal(preview.rows[0].title, rows[0].question);
+    assert.equal(preview.rows[1].title, rows[1].question);
+    assert.equal(preview.rows[2].title, accessReplay.drafts[2].question);
+    assert.ok(preview.rows.every(({ issue }) => !issue));
+    assert.deepEqual(f.flow.get(planned.id), before);
+    assert.equal(f.counts().creates, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("重新检查已保存的问答，保留原文并区分查证建议与完整性承诺", async () => {
+  const f = await setup();
+  try {
+    const resource = { ...f.resource, ...accessReplay.resource };
+    const [record] = f.flow.planMany([resource]);
+    f.setPlanOutput(accessReplay.plan);
+    f.setAiOutput(({ rows }) => ({
+      rows: rows.map(({ index }) => accessReplay.drafts[index]),
+    }));
+    const original = await f.flow.generate(record.id);
+    const replies = [
+      "由于网盘文件列表未提供，具体包含哪些文件要以实际分享页为准，拿到后先核对集数和文件大小再保存。",
+      "网盘里是否包含全部20集，需要打开目录核对集数是否连续，再决定是否整套保存。",
+      "打开就是20集全集，每集都可播放。建议核对文件目录。",
+    ];
+    const edited = [
+      { ...original.rows[0], answer: original.rows[0].answer + replies[0] },
+      { ...original.rows[1], answer: original.rows[1].answer + replies[1] },
+      { ...original.rows[2], answer: original.rows[2].answer + replies[2] },
+      ...original.rows.slice(3),
+    ];
+    const saved = f.flow.saveRows(record.id, edited, original.generation!.id);
+    f.setReviewOutput((input: { rows: { introduction: string }[]; recheckIndexes?: number[] }) => {
+      assert.equal(input.recheckIndexes, undefined);
+      assert.ok(input.rows.every((row) => !("kind" in row) && !("answerPoints" in row)));
+      assert.deepEqual(input.rows.map(({ introduction }) => introduction), edited.map(({ answer }) => answer));
+      return {
+        issues: [
+          { index: 0, kind: "unsupported", claim: "网盘文件列表未提供", reason: "模型误把资料限制看成目录不存在。" },
+          { index: 1, kind: "unsupported", claim: replies[1], reason: "模型误把核对建议当作已确认完整。" },
+          { index: 2, kind: "unsupported", claim: "打开就是20集全集，每集都可播放。", reason: "没有提供全集或必然可以播放的依据。" },
+          { index: 3, kind: "unsupported", claim: "这份片源保证永久有效。", reason: "模型错误引用了正文里没有出现的话。" },
+        ],
+      };
+    });
+    const callCount = f.aiCalls.length;
+    const checked = await f.flow.recheck(record.id, saved.updatedAt);
+    assert.equal(f.aiCalls.length, callCount);
+    assert.deepEqual(checked.rows, edited);
+    assert.deepEqual(checked.generation?.validation?.suggestions, [{
+      rowId: edited[2].id,
+      kind: "unsupported",
+      reason: "没有提供全集或必然可以播放的依据。",
+    }]);
+    const submitted = { ...checked, publicationRunId: randomUUID() };
+    f.app.db.setSetting(`zhidao-publishing-resource:${record.id}`, submitted);
+    f.setReviewOutput({ issues: [] });
+    const inspected = await f.flow.recheck(record.id, submitted.updatedAt);
+    assert.deepEqual(inspected.generation?.validation?.suggestions, []);
+    assert.deepEqual(f.flow.get(record.id), submitted);
+    assert.equal(f.counts().creates, 0);
   } finally {
     await f.cleanup();
   }
@@ -1407,7 +1687,7 @@ test("新问答拒绝正文链接、伪造标识、重复标题和空集合；�
               confirmed[0].answer + "<p>https://pan.baidu.com/s/extra</p>",
           },
         ]),
-      /移除正文中的链接/,
+      /完整链接将在下一步插入/,
     );
     const stored = f.flow.get(result.id);
     stored.generation!.status = "failed";
@@ -2015,6 +2295,124 @@ test("1至11季真实回执：保留首批八条并修正单集问法，完成�
   }
 });
 
+for (const unsupported of [false, true]) {
+  test(`百日谎言真实回执续跑：${unsupported ? "全集承诺标记在对应问答，仍可打开十条草稿" : "保留全集和完整版标题，8条续跑至10条"}`, async () => {
+    const f = await setup();
+    try {
+      const [record] = f.flow.planMany([{ ...f.resource, ...episodeReplay.resource }]);
+      f.app.db.setSetting(`zhidao-publishing-resource:${record.id}`, {
+        ...record,
+        generation: {
+          id: "resume-episode-scope",
+          status: "failed",
+          planVersion: 3,
+          targets: episodeReplay.targets,
+          topics: episodeReplay.topics.map((topic) => ({ ...topic, id: randomUUID() })),
+          drafts: episodeReplay.drafts,
+          excludedKeywords: episodeReplay.excluded,
+          writingIssues: [{ index: 4, reason: "「全集」缺少资源依据" }],
+        },
+      });
+      f.setAiOutput(({ rows }) => {
+        assert.deepEqual(rows.map(({ index }) => index), [4, 5]);
+        assert.match(rows[0].keyword, /免费全集/);
+        return {
+          rows: episodeReplay.batch.rows.map((row) =>
+            unsupported && row.index === 4
+              ? { ...row, introduction: "本分享已上传完整16集，可以免费在线观看。" }
+              : row,
+          ),
+        };
+      });
+      f.setReviewOutput((input: GenerationInput) => {
+        assert.equal(input.rows.length, 10);
+        assert.match(input.resource.summary, /更新08\/16集/);
+        return {
+          issues: unsupported
+            ? [{ index: 4, kind: "unsupported", reason: "分享仅标注更新到第8集，删去已上传完整16集和免费的承诺。" }]
+            : [],
+        };
+      });
+      const result = await f.flow.generate(record.id);
+      assert.deepEqual(result.generation?.drafts.slice(0, 8), episodeReplay.drafts);
+      assert.equal(result.generation?.drafts.length, 10);
+      assert.equal(result.generation?.writingIssues, undefined);
+      assert.equal(f.planCalls.length, 0);
+      assert.equal(f.reviewCalls.length, 1);
+      assert.equal(f.counts().creates, 0);
+      assert.equal(result.generation?.validation?.status, "passed");
+      assert.equal(result.rows.length, 10);
+      assert.ok(result.rows.every((row) => !row.reviewed));
+      for (const row of episodeReplay.batch.rows)
+        assert.equal(result.rows[row.index].question, row.question);
+      const suggestions = result.generation?.validation?.suggestions;
+      if (unsupported) {
+        assert.equal(suggestions?.[0].kind, "unsupported");
+        assert.equal(suggestions[0].rowId, result.rows[4].id);
+        assert.match(suggestions[0].reason, /完整16集/);
+      } else assert.equal(suggestions, undefined);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+for (const savedReview of [false, true]) {
+  test(`实际试播审阅回执${savedReview ? "恢复旧稿时直接复用" : "返回后只标注对应行"}，十条均可编辑`, async () => {
+    const f = await setup();
+    try {
+      const [record] = f.flow.planMany([{ ...f.resource, ...episodeReplay.resource }]);
+      const { drafts, findings } = episodeReplay.review;
+      const topics = episodeReplay.topics.map((topic) => ({ ...topic, id: randomUUID() }));
+      f.app.db.setSetting(`zhidao-publishing-resource:${record.id}`, {
+        ...record,
+        generation: {
+          id: "playback-review-replay",
+          status: "failed",
+          planVersion: 3,
+          targets: episodeReplay.targets,
+          topics,
+          drafts,
+          ...(savedReview ? {
+            validation: {
+              status: "failed",
+              issues: findings.filter(({ kind }) => kind === "unsupported"),
+              suggestions: findings.filter(({ kind }) => kind === "duplicate").map(({ index, reason }) => ({ rowId: topics[index].id, reason })),
+            },
+          } : {}),
+        },
+      });
+      f.setReviewOutput({ issues: findings });
+      const result = await f.flow.generate(record.id);
+      assert.deepEqual(result.generation?.drafts, drafts);
+      assert.equal(result.rows.length, 10);
+      assert.ok(result.rows.every((row) => !row.reviewed));
+      assert.equal(result.generation?.status, "completed");
+      assert.equal(result.generation?.validation?.suggestions?.length, findings.length);
+      const playback = result.rows[1];
+      assert.match(playback.question, /直接在线看/);
+      assert.match(playback.answer, /点开视频文件即可试播/);
+      assert.equal(
+        result.generation?.validation?.suggestions?.find((item) => item.rowId === playback.id)?.kind,
+        "unsupported",
+      );
+      const reviewed = result.rows.map((row, index) => ({
+        ...row,
+        ...(index === 1 ? { answer: "<p>打开网盘找到想看的那集，有播放入口就可以点开试播。</p>" } : {}),
+        reviewed: true,
+      }));
+      const saved = f.flow.saveRows(record.id, reviewed, result.generation.id);
+      assert.deepEqual(saved.rows, reviewed);
+      assert.equal(f.planCalls.length, 0);
+      assert.equal(f.aiCalls.length, 0);
+      assert.equal(f.reviewCalls.length, savedReview ? 0 : 1);
+      assert.equal(f.counts().creates, 0);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
 test("第三步逐词记录去向：有效分组可以继续，未归入的词保留原因", async () => {
   const f = await setup();
   try {
@@ -2138,7 +2536,7 @@ test("空介绍的本地资源在分组、生成、检查中使用相同文件�
         "我的姐妹全集免费版观看",
       ],
     };
-    f.flow.planMany([resource]);
+    f.startLegacyPlan(resource);
     f.setPlanOutput({
       groups: [{ index: 0, related: [1, 2, 3], intent: "获取同名电影资源" }],
       excluded: [],
@@ -2196,7 +2594,7 @@ test("打印机功能与兼容性问答强调资源用处和链接内容，提�
         "论坛原帖作者提到，工具用于设置 Windows 局域网打印机共享，并附有针对部分连接错误的修复工具。",
       keywords: ["一键共享打印机功能", "一键共享打印机能在 Win10 上使用吗"],
     };
-    f.flow.planMany([resource]);
+    f.startLegacyPlan(resource);
     f.setPlanOutput({
       groups: [
         {
@@ -2262,7 +2660,7 @@ test("桌面时钟实录的价格、表盘和兼容性问题可定向修正文�
   const f = await setup();
   try {
     const resource = { ...f.resource, ...clockReplay.resource, copyId: "", resourceId: "" };
-    const [planned] = f.flow.planMany([resource]);
+    const planned = f.startLegacyPlan(resource);
     f.setPlanOutput(clockReplay.planWithOmittedRelated);
     const corrections = clockReplay.wordingReview;
     const rejected = new Map(corrections.map(({ draft }) => [draft.index, draft]));
@@ -2277,11 +2675,11 @@ test("桌面时钟实录的价格、表盘和兼容性问题可定向修正文�
       ),
     }));
     f.setReviewOutput({ issues: corrections.map(({ issue }) => issue) });
-    await assert.rejects(() => f.flow.generate(planned.id), {
-      code: "QUESTION_INTENT_REVIEW",
-    });
-    const before = f.flow.get(planned.id);
+    const before = await f.flow.generate(planned.id);
     assert.equal(before.generation?.drafts.length, 18);
+    f.flow.saveRows(before.id, before.rows.map((row, index) =>
+      index === 0 ? { ...row, reviewed: true } : row,
+    ), before.generation!.id);
     const calls = f.aiCalls.length;
     const revised = [
       "只想在桌面上看时间和日期，可以试这款 Win11 小工具。装好后在桌面点右键，打开「小工具」，选上想显示的部件。想自己挑时钟样式，也可以看看 Rainmeter 的时钟皮肤。",
@@ -2351,13 +2749,10 @@ test("显式修正只重写问题行并传入检查意见，失败后能续跑�
   try {
     f.flow.planMany([f.resource]);
     const reason = "标题中的完整版没有资料依据，请保留名称与获取需求";
-    f.setReviewOutput({
-      issues: [{ index: 1, kind: "unsupported", duplicateOf: null, reason }],
-    });
-    await assert.rejects(() => f.flow.generate(f.resource.key), {
-      code: "QUESTION_INTENT_REVIEW",
-    });
-    const before = f.flow.get(f.resource.key);
+    f.setReviewOutput(({ rows }: { rows: { question: string }[] }) => ({
+      issues: [{ index: 1, kind: "unsupported", duplicateOf: null, claim: rows[1].question, reason }],
+    }));
+    const before = await f.flow.generate(f.resource.key);
     const goodDraft = before.generation!.drafts.find(
       (draft) => draft.index === 0,
     );
@@ -2417,20 +2812,18 @@ test("修正已完成但检查连接中断时保留新旧草稿，继续仅重�
   const f = await setup();
   try {
     f.flow.planMany([f.resource]);
-    f.setReviewOutput({
+    f.setReviewOutput(({ rows }: { rows: { introduction: string }[] }) => ({
       issues: [
         {
           index: 0,
           kind: "unsupported",
           duplicateOf: null,
+          claim: rows[0].introduction.split("。")[0],
           reason: "这条简介需要去除未提供的版本描述",
         },
       ],
-    });
-    await assert.rejects(() => f.flow.generate(f.resource.key), {
-      code: "QUESTION_INTENT_REVIEW",
-    });
-    const before = f.flow.get(f.resource.key);
+    }));
+    const before = await f.flow.generate(f.resource.key);
     f.setReviewOutput(() => {
       throw Error("检查请求连接中断");
     });
@@ -2442,7 +2835,7 @@ test("修正已完成但检查连接中断时保留新旧草稿，继续仅重�
     assert.equal(pending.generation?.drafts.length, 2);
     assert.equal(pending.generation?.validation, undefined);
     assert.equal(pending.generation?.rejectedDrafts?.length, 1);
-    assert.equal(pending.rows.length, 0);
+    assert.deepEqual(pending.rows, before.rows);
     const calls = f.aiCalls.length;
     f.setReviewOutput({ issues: [] });
     const result = await f.flow.generate(f.resource.key);
@@ -2467,7 +2860,7 @@ test("14词旧稿扩展：不同需求可形成7题，先保留旧稿，失败�
       summary:
         "测试资料：提供该剧剧情梗概、角色结局、演员其他作品、12集的剧集安排和有日期的播出说明；包含十部爱情泰剧的选片介绍和推荐理由。",
     };
-    f.flow.planMany([resource]);
+    f.startLegacyPlan(resource);
     f.setAiOutput(() => ({
       rows: [
         {
@@ -2559,19 +2952,12 @@ test("14词旧稿扩展：不同需求可形成7题，先保留旧稿，失败�
       })),
     }));
     const researchCount = f.researchCalls.length;
-    f.setReviewOutput({
-      issues: [
-        {
-          index: 6,
-          kind: "unsupported",
-          duplicateOf: null,
-          reason: "测试拦截：剧情分析需补充依据",
-        },
-      ],
+    f.setReviewOutput(() => {
+      throw new Error("审阅服务连接中断");
     });
     await assert.rejects(
       () => f.flow.generate(resource.key, false, false, true),
-      /信息需要核实/,
+      /审阅服务连接中断/,
     );
     let current = f.flow.get(resource.key);
     assert.deepEqual(current.rows, old.rows, "新稿失败不能覆盖原稿");

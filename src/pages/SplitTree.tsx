@@ -297,7 +297,7 @@ export default function SplitTree({
                   ) : (
                     <span
                       className="split-context-check"
-                      title="历史预览中的父目录；重新读取三级目录后可选择"
+                      title="历史预览中的父目录，重新读取后可选择"
                     />
                   )}
                   <Icon
@@ -319,7 +319,7 @@ export default function SplitTree({
                     <small>
                       第{node.depth}层 ·{" "}
                       {node.file.isDirectory
-                        ? node.depth === 3
+                        ? node.depth === run.depth
                           ? "文件夹 · 整夹分享"
                           : node.children.length
                             ? `${node.children.length} 个子项`
@@ -358,7 +358,7 @@ export default function SplitTree({
             ) : null}
           </div>
           <div className="split-tree-footnote">
-            勾选文件夹将为整个文件夹建链；子项可单独勾选。第3层文件夹内的内容仍随文件夹分享。
+            勾选文件夹会分享其中的全部内容。预览中展开的子项也可以单独勾选。
           </div>
         </div>
         <aside className="split-selection" aria-label="拆分选择清单">

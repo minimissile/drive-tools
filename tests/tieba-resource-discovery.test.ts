@@ -560,7 +560,8 @@ test("流量帖合并分页，去重后刷新两类记录且不会重新显示�
     }),
   }, () => now);
   const reading = (id: string) => ({
-    id, title: `帖子 ${id}`, forum: "网盘资源", url: `https://tieba.baidu.com/p/${id}`,
+    id, title: id === "101" ? "帖子 101 Excel_练习 100%" : `帖子 ${id}`,
+    forum: "网盘资源", url: `https://tieba.baidu.com/p/${id}`,
     publishedAt: new Date(now - 10 * day).toISOString(), checkedAt: now - day,
     author: "作者", views: 15_000, replies: 1, likes: 2, shares: 3, fromPotential: false,
   });
@@ -587,6 +588,19 @@ test("流量帖合并分页，去重后刷新两类记录且不会重新显示�
     assert.equal(discovery.trafficPosts(1, "high", "all").total, 11);
     assert.equal(discovery.trafficPosts(1, "qualified", "linked").total, 1);
     assert.equal(discovery.trafficPosts(1, "screened", "keywords").total, 0);
+    const search = (query: string) => discovery.trafficPosts(2, "all", "all", "views", "asc", query);
+    const matching = search("网盘 excel_练 100%");
+    assert.equal(matching.page, 1);
+    assert.equal(matching.total, 1);
+    assert.deepEqual(matching.items.map(({ id }) => id), ["101"]);
+    assert.equal(search("网盘").total, 12);
+    assert.equal(search("Excel%练习").total, 0);
+    assert.deepEqual(
+      discovery.trafficPosts(1, "qualified", "linked", "views", "desc", "网盘 112")
+        .items.map(({ id, kind }) => [id, kind]),
+      [["112", "old"]],
+    );
+    assert.equal(discovery.trafficPosts(1, "high", "all", "views", "desc", "112").total, 0);
     const archivedAt = first.items[0].archivedAt;
     assert.deepEqual(await discovery.refresh({ kind: "trafficPosts", ids: ["112", "111"] }),
       { updated: 2, failed: 0 });
@@ -655,6 +669,54 @@ test("流量帖复查未通过时按流量帖来源回收，缺读数不影响�
   }
 });
 
+test("流量帖按发帖时间筛选截止时间及更早的帖子，支持两类来源和搜索分页", () => {
+  const db = new Database(":memory:");
+  // 北京时间 7 月 31 日 01:30，一个月前的截止时间为 6 月 30 日 01:30。
+  const now = Date.parse("2026-07-30T17:30:00Z");
+  const service = fixedTimingDiscovery(db, undefined, () => now);
+  const posts = [
+    { id: "101", publishedAt: "2026-07-23T17:30:00Z", kind: "high" },
+    { id: "102", publishedAt: "2026-07-23T17:29:59.999Z", kind: "old" },
+    { id: "103", publishedAt: "2026-06-30T01:30:00+08:00", kind: "old" },
+    { id: "104", publishedAt: "2026-06-29T17:29:59.999Z", kind: "high" },
+    { id: "105", publishedAt: "2026-01-30T17:30:00Z", kind: "old" },
+    { id: "106", publishedAt: "2026-01-30T17:29:59.999Z", kind: "high" },
+    { id: "107", publishedAt: null, kind: "high" },
+    { id: "108", publishedAt: "2026-07-30T17:30:01Z", kind: "high" },
+    { id: "109", publishedAt: "2026-07-23T17:30:00.001Z", kind: "high" },
+  ];
+  try {
+    for (const { id, publishedAt, kind } of posts) {
+      const post = JSON.stringify({ id, publishedAt, archivedAt: now, checkedAt: now,
+        title: `测试帖 ${id}`, forum: "网盘资源", url: `https://tieba.baidu.com/p/${id}`, views: 12000 });
+      if (kind === "high") {
+        db.run("INSERT INTO tieba_discovery_traffic VALUES (?, ?, ?, ?)", id, now, 12000, post);
+      } else {
+        db.run(`INSERT INTO tieba_discovery_old_traffic
+          (thread_id, post, last_at, last_views, next_check_at, daily_added)
+          VALUES (?, ?, ?, ?, ?, ?)`, id, post, now, 12000, now + discoveryInterval, 10000);
+        db.run(`INSERT INTO tieba_discovery_old_resource
+          (thread_id, evidence, status, checked_at, admitted) VALUES (?, ?, 'linked', ?, 1)`,
+          id, '{"linkSources":["正文"],"keywords":[]}', now);
+      }
+    }
+    const list = (publishedBefore: "all" | "7d" | "1m" | "6m") => {
+      const result = service.trafficPosts(2, "all", "all", "archivedAt", "desc", "测试帖 网盘", publishedBefore);
+      assert.equal(result.page, 1);
+      assert.equal(result.total, result.items.length);
+      return result.items.map(({ id }) => id).sort();
+    };
+    assert.deepEqual(list("7d"), ["101", "102", "103", "104", "105", "106"]);
+    assert.deepEqual(list("1m"), ["103", "104", "105", "106"]);
+    assert.deepEqual(list("6m"), ["105", "106"]);
+    assert.deepEqual(list("all"), posts.map(({ id }) => id));
+    assert.deepEqual(service.trafficPosts(1, "qualified", "linked", "views", "asc", "103", "1m").items.map(({ id }) => id), ["103"]);
+  } finally {
+    service.dispose();
+    db.close();
+  }
+});
+
 test("流量帖手动入库标记按帖子保存，支持老帖、累计高流量和取消标记", async () => {
   const { app, cleanup } = await fixture();
   const now = Date.parse("2026-11-24T00:00:00Z");
@@ -662,7 +724,7 @@ test("流量帖手动入库标记按帖子保存，支持老帖、累计高流�
     id, title: `帖子 ${id}`, url: `https://tieba.baidu.com/p/${id}`, forum: "网盘资源",
     publishedAt: "2026-11-14T00:00:00Z", checkedAt: now, views: 12000,
   });
-  const list = async () => await app.invoke("tieba.discovery.trafficPosts", { page: 1, view: "all" }) as ReturnType<TiebaResourceDiscovery["trafficPosts"]>;
+  const list = async (query?: string) => await app.invoke("tieba.discovery.trafficPosts", { page: 1, view: "all", query }) as ReturnType<TiebaResourceDiscovery["trafficPosts"]>;
   const mark = (id: string, recorded: boolean) => app.invoke("tieba.discovery.setResourceRecorded", { id, recorded });
   try {
     app.db.run("INSERT INTO tieba_discovery_traffic VALUES (?, ?, ?, ?)",
@@ -687,6 +749,9 @@ test("流量帖手动入库标记按帖子保存，支持老帖、累计高流�
     }
     await mark("102", false);
     assert.deepEqual(marks(await list()), [["101", true], ["102", false]]);
+    assert.deepEqual(marks(await list("  101   网盘  ")), [["101", true]]);
+    await assert.rejects(list("长".repeat(201)));
+    await assert.rejects(app.invoke("tieba.discovery.trafficPosts", { page: 1, publishedBefore: "30m" }));
   } finally {
     await cleanup();
   }
@@ -1746,25 +1811,25 @@ test("老帖同时通过两项初筛，离线后按实际读数间隔复查并�
   }
 });
 
-test("贴吧跳过规则在第 50 篇无网盘线索处截断，并对命中和重复帖子分别处理", () => {
+test("贴吧跳过规则在第 100 篇无网盘线索处截断，并对命中和重复帖子分别处理", () => {
   const irrelevant = (start: number, count: number) => Array.from({ length: count }, (_, index) => ({
     id: String(start + index), title: "论坛资源与普通链接",
   }));
   const pinned = { id: "pinned", title: "网盘分享" };
-  const first = scanForumResourcePage([pinned, ...irrelevant(1, 49)]);
+  const first = scanForumResourcePage([pinned, ...irrelevant(1, 99)]);
   assert.equal(first.skip, false);
-  assert.equal(first.progress.misses, 49);
-  const next = scanForumResourcePage([pinned, ...irrelevant(49, 3), { id: "too-late", title: "网盘" }], first.progress);
+  assert.equal(first.progress.misses, 99);
+  const next = scanForumResourcePage([pinned, ...irrelevant(99, 3), { id: "too-late", title: "网盘" }], first.progress);
   assert.equal(next.skip, true);
-  assert.deepEqual(next.threads.map(({ id }) => id), ["pinned", "49", "50"]);
+  assert.deepEqual(next.threads.map(({ id }) => id), ["pinned", "99", "100"]);
 
   const newClue = { id: "body-link", title: "普通帖子", oldResource: { linkSources: [], keywords: ["提取码"] } };
-  const afterClue = scanForumResourcePage([newClue, ...irrelevant(50, 20)], first.progress);
+  const afterClue = scanForumResourcePage([newClue, ...irrelevant(100, 20)], first.progress);
   assert.equal(afterClue.skip, false);
   assert.equal(afterClue.progress.misses, 20);
 });
 
-test("巡查和扩散在达到 50 篇后停止当前吧的补读和增长取样，继续扫描下一吧", async () => {
+test("巡查和扩散连续 100 篇无网盘线索才停止补读和增长取样，接着扫描下一吧", async () => {
   const db = new Database(":memory:");
   const now = Date.parse("2026-11-24T00:00:00Z");
   const requests: string[] = [];
@@ -1788,7 +1853,10 @@ test("巡查和扩散在达到 50 篇后停止当前吧的补读和增长取样�
   try {
     const forums = ["无网盘线索吧", "另一个吧"];
     service.saveSeeds(forums);
-    const expected = ["无网盘线索吧:1:20", "无网盘线索吧:2:20", "无网盘线索吧:3:20", "另一个吧:1:20"];
+    const expected = [
+      "无网盘线索吧:1:20", "无网盘线索吧:2:20", "无网盘线索吧:3:20",
+      "无网盘线索吧:4:20", "无网盘线索吧:5:20", "另一个吧:1:20",
+    ];
     service.scan();
     for (let i = 0; i < 100 && service.isBusy; i++) await sleep(5);
     assert.deepEqual(requests, expected);
@@ -1800,14 +1868,14 @@ test("巡查和扩散在达到 50 篇后停止当前吧的补读和增长取样�
     service.scan("expand");
     for (let i = 0; i < 100 && service.isBusy; i++) await sleep(5);
     assert.deepEqual(requests, expected);
-    assert.ok(service.snapshot().logs?.some(({ message }) => /连续 50 篇.*跳过/.test(message)));
+    assert.ok(service.snapshot().logs?.some(({ message }) => /连续 100 篇.*跳过/.test(message)));
   } finally {
     service.dispose();
     db.close();
   }
 });
 
-test("历史扫描断点保存无网盘线索计数，恢复后达到 50 篇立即跳过", async () => {
+test("历史扫描断点保存无网盘线索计数，恢复后达到 100 篇才跳过", async () => {
   const db = new Database(":memory:");
   const now = Date.parse("2026-11-24T00:00:00Z");
   let failed = false;
@@ -1817,7 +1885,7 @@ test("历史扫描断点保存无网盘线索计数，恢复后达到 50 篇立�
     oldForum: async ({ name, page }) => {
       requests.push(`${name}:${page}`);
       const barren = name === "无网盘线索吧";
-      if (barren && page === 3 && !failed) { failed = true; throw new Error("暂时断网"); }
+      if (barren && page === 4 && !failed) { failed = true; throw new Error("暂时断网"); }
       return { id: "1", name, page, url: "", hasMore: barren,
         threads: Array.from({ length: barren ? 20 : 1 }, (_, index) => ({
           id: String((barren ? 0 : 1000) + (page - 1) * 20 + index + 1), title: "普通讨论",
@@ -1844,7 +1912,10 @@ test("历史扫描断点保存无网盘线索计数，恢复后达到 50 篇立�
     await scan();
     assert.equal(service.snapshot().historyProgress?.completed, 1);
     await scan();
-    assert.deepEqual(requests, ["无网盘线索吧:1", "无网盘线索吧:2", "无网盘线索吧:3", "无网盘线索吧:3", "另一个吧:1"]);
+    assert.deepEqual(requests, [
+      "无网盘线索吧:1", "无网盘线索吧:2", "无网盘线索吧:3",
+      "无网盘线索吧:4", "无网盘线索吧:4", "无网盘线索吧:5", "另一个吧:1",
+    ]);
   } finally {
     service.dispose();
     db.close();

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { DistributionStore } from "../core/distribution/store";
 import { distributionPlatform, type DistributionManualReceiptState, type DistributionOverview } from "../shared/distribution";
+import type { Account } from "../shared/types";
 import { fixture } from "./helpers";
 
 async function until(predicate: () => boolean) {
@@ -145,6 +147,87 @@ test("海搜按设置准备多个链接，逐条核对回执后复用窗口准�
     assert.equal(firstBatch.includes(drafts[1].links[0]), false);
     assert.equal(progress().delivered, 2);
     assert.equal(progress().pending, 1);
+  } finally {
+    f.app.distribution.pause(platformId);
+    await until(() => !f.app.distribution.isBusy);
+    await f.cleanup();
+  }
+});
+
+test("海搜排除新旧移动云盘链接，保留已提交记录", async () => {
+  const platformId = "haisou";
+  const filled: string[] = [];
+  const f = await fixture({}, {
+    distributionSessions: {
+      async open() {},
+      isOpen: () => false,
+      async inspect() { assert.fail("准备海搜不请求官网"); },
+      async fillManualDraft(platform, items) {
+        assert.equal(platform, platformId);
+        filled.push(...items.map(({ link }) => link));
+      },
+      async submit() { assert.fail("海搜由用户提交"); },
+    },
+  });
+  try {
+    const account = await f.app.invoke("account.add", {
+      provider: "cmcc",
+      alias: "移动云盘本人",
+    }) as Account;
+    await f.app.invoke("account.check", { id: account.id });
+    const addShare = async (title: string, prefix: string, accountId: string) => {
+      const link = `${prefix}${title}`;
+      const { resourceId, copyId } = await f.add(false, {
+        title,
+        sourceText: `${prefix}source-${title}`,
+        accountId,
+      });
+      f.app.db.run(
+        `UPDATE copies SET status='ready',owner_uid=?,share_owner_uid=?,share_id=?,share_url=?,
+         verified_at=CURRENT_TIMESTAMP,share_verified_at=CURRENT_TIMESTAMP,share_version=1 WHERE id=?`,
+        f.provider.uid, f.provider.uid, title, link, copyId,
+      );
+      return { resourceId, copyId, link };
+    };
+    const quark = await addShare("PublicQuark", "https://pan.quark.cn/s/", f.account.id);
+    const cmccPrefix = "https://yun.139.com/shareweb/#/w/i/";
+    await addShare("NewMobile", cmccPrefix, account.id);
+    const at = new Date().toISOString();
+    for (const [title, status] of [["OldMobile", "ready"], ["SubmittedMobile", "submitted"]]) {
+      const { resourceId, copyId, link } = await addShare(title, cmccPrefix, account.id);
+      const accepted = status === "submitted" ? at : null;
+      f.app.db.run(
+        `INSERT INTO distribution_tasks(id,platform_id,share_record_id,resource_id,copy_id,title,
+         provider,share_key,share_url,share_version,status,created_at,updated_at,submitted_at,accepted_at)
+         VALUES(?,'haisou',?,?,?,?,'cmcc',?,?,1,?,'2000-01-01',?,?,?)`,
+        title, `copy:${copyId}`, resourceId, copyId, title, `cmcc:${title}`, link, status, at, accepted, accepted,
+      );
+    }
+
+    await assert.rejects(
+      f.app.invoke("distribution.copySubmissionDraft", { taskId: "OldMobile" }),
+      /移动云盘/,
+    );
+    await assert.rejects(
+      f.app.invoke("distribution.fillManualDraft", { taskId: "OldMobile" }),
+      /不可用于此渠道/,
+    );
+    assert.deepEqual(filled, []);
+
+    new DistributionStore(f.app.db).recover();
+    f.app.distribution.prepare(platformId);
+    await until(() => !f.app.distribution.isBusy);
+    const current = f.app.distribution.overview().platforms.find(({ platform }) => platform.id === platformId)!;
+    assert.equal(current.pending, 1);
+    assert.equal(current.delivered, 1);
+    assert.equal(current.total, 2);
+    const history = f.app.distribution.list({ platformId, status: "all", query: "Mobile", page: 1 });
+    assert.deepEqual(
+      history.items.map(({ id, status }) => [id, status]).sort(),
+      [["OldMobile", "skipped"], ["SubmittedMobile", "submitted"]],
+    );
+    assert.equal(await f.app.invoke("distribution.fillManualDraft", { platformId }), 1);
+    assert.deepEqual(filled, [quark.link]);
   } finally {
     f.app.distribution.pause(platformId);
     await until(() => !f.app.distribution.isBusy);

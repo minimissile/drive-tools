@@ -13,8 +13,19 @@
   padding: 0;
   margin: 0;
 }
-.split-source-controls > .button {
+.split-read-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
+}
+.split-read-controls > span {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.split-read-controls .select-control {
+  width: 80px;
 }
 .split-source > small {
   display: block;
@@ -422,8 +433,8 @@
     flex-direction: column;
     gap: 10px;
   }
-  .split-source-controls > .button {
-    align-self: flex-start;
+  .split-read-controls {
+    flex-wrap: wrap;
   }
 }
 @media (max-width: 480px) {

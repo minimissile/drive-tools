@@ -1,5 +1,5 @@
 import type { Page } from "playwright-core";
-import { AppError } from "../errors";
+import { AppError, ServiceHttpError } from "../errors";
 import {
   zhihuRecommendedMinimumViews,
   zhihuRecommendedQuestionsUrl,
@@ -109,10 +109,16 @@ export async function readFeaturedQuestions(
     timeout: 30000,
   });
   await guard();
-  if (!response?.ok())
+  if (!response)
     throw new AppError(
       "ZHIHU_RECOMMEND_LOAD",
-      `推荐问题页加载失败${response ? `（HTTP ${response.status()}）` : ""}，未记作空结果。`,
+      "推荐问题页未返回加载结果，读取已停止。",
+    );
+  if (!response.ok())
+    throw new ServiceHttpError(
+      response.status(),
+      `推荐问题页加载失败（HTTP ${response.status()}），未保存推荐列表。`,
+      "ZHIHU_RECOMMEND_LOAD",
     );
   const script = `(() => { const __name = (fn) => fn; return (${featuredDom.toString()})(); })()`;
   const deadline = Date.now() + 10000;

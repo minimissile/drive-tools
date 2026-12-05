@@ -1,7 +1,7 @@
 import { StartupScreen } from "./startup/StartupScreen";
 import { ipc } from "./api/client";
 import { ToastMessage, useAppActivity } from "./state/feedback";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { Code2 } from "lucide-react";
 import {
   useAppActions,
@@ -19,7 +19,6 @@ import { WorkbenchNavigation } from "./workbench/WorkbenchNavigation";
 import { SessionWindows } from "./dev/SessionWindows";
 import { DevUpdateBanner } from "./dev/DevUpdateBanner";
 import { OperationsFocusProvider } from "./operations/OperationsFocus";
-import { tiebaAnalysisWindowId } from "../shared/workbench-windows";
 const Workbench = lazy(() => import("./pages/Workbench"));
 const PhotoPosts = lazy(() => import("./pages/PhotoPosts"));
 const BaiduDiscovery = lazy(() => import("./pages/BaiduDiscovery"));
@@ -39,9 +38,11 @@ const Tasks = lazy(() => import("./pages/Tasks"));
 const Traffic = lazy(() => import("./pages/Traffic"));
 const Studio = lazy(() => import("./pages/Studio"));
 const Publish = lazy(() => import("./pages/Publish"));
-const Distribution = lazy(() => import("./pages/Distribution"));
+const loadDistribution = () => import("./pages/Distribution");
+const Distribution = lazy(loadDistribution);
 const CsdnWorkflow = lazy(() => import("./csdn/Workflow"));
 const WeiboWorkflow = lazy(() => import("./weibo/Workspace"));
+const WeiboCollection = lazy(() => import("./weibo/Collection"));
 const BilibiliWorkspace = lazy(() => import("./bilibili/Workspace"));
 const TelegramResources = lazy(() => import("./pages/TelegramResources"));
 const PipixWorkflow = lazy(() => import("./pipix/Workflow"));
@@ -106,6 +107,7 @@ const surfaces = {
   "csdn-publish": CsdnPublish,
   "csdn-workflow": CsdnWorkflow,
   "weibo-marketing": WeiboWorkflow,
+  "weibo-collection": WeiboCollection,
   "bilibili-content": BilibiliWorkspace,
   "zhihu-operations": ZhihuWorkflow,
   "tieba-autocare": TiebaWorkflow,
@@ -127,12 +129,19 @@ export default function App() {
     { page, navigate, editResourceId, editCopyId, openSearch } =
       useAppNavigation();
   const Surface = surfaces[page];
-  const analysisWindow = window.panxu?.windowId === tiebaAnalysisWindowId;
   const pendingJobs =
     data?.jobs.filter((job) => !["completed", "cancelled"].includes(job.stage))
       .length ?? 0;
   const status = useWorkspaceStatus();
   const { refresh } = useAppActions();
+  const onWorkbench = Boolean(data) && page === "workbench";
+  useEffect(() => {
+    if (!onWorkbench) return;
+    const idle = window.requestIdleCallback(() => {
+      void loadDistribution().catch(() => {});
+    });
+    return () => window.cancelIdleCallback(idle);
+  }, [onWorkbench]);
   const retry = () => {
     void refresh().catch(() => {});
   };
@@ -155,7 +164,7 @@ export default function App() {
     );
   return (
     <OperationsFocusProvider key={data.dataPath}>
-      <div className={analysisWindow ? "app-shell app-shell--analysis" : "app-shell"}>
+      <div className="app-shell">
         <a
           className="skip-link"
           href="#main-content"
@@ -166,7 +175,7 @@ export default function App() {
         >
           跳到主要内容
         </a>
-        <aside className="sidebar" hidden={analysisWindow}>
+        <aside className="sidebar">
           <div className="brand">
             <img
               className="brand-mark"
@@ -220,20 +229,16 @@ export default function App() {
           </footer>
         </aside>
         <div className="app-body">
-          {(!analysisWindow || import.meta.env.DEV) && (
-            <div className="topbar">
-              {!analysisWindow && (
-                <div>
-                  <WorkbenchNavigation />
-                </div>
-              )}
-              <div className="topbar-task-actions">
-                <SessionWindows />
-                {!analysisWindow && <ActiveTaskSwitcher />}
-                <BusyStatus />
-              </div>
+          <div className="topbar">
+            <div>
+              <WorkbenchNavigation />
             </div>
-          )}
+            <div className="topbar-task-actions">
+              <SessionWindows />
+              <ActiveTaskSwitcher />
+              <BusyStatus />
+            </div>
+          </div>
           <DevUpdateBanner />
           <main
             key={page}

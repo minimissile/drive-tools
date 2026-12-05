@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { environmentIdSchema } from "../../shared/browser-environments";
+import { weiboAuthorUidSchema } from "../../shared/weibo-profile";
 import {
   websiteAccountIdSchema,
   websiteProviderSchema,
@@ -43,6 +44,10 @@ export function createWebsiteAccountHandlers(
     },
     "websiteAccounts.check": (object) =>
       services.websiteAccounts.verify(id.parse(object).id),
+    "websiteAccounts.openWeiboAuthor": (object) => {
+      const value = id.extend({ uid: weiboAuthorUidSchema }).parse(object);
+      return services.websiteAccounts.openWeiboAuthor(value.id, value.uid);
+    },
     "websiteAccounts.openDocument": (object) => {
       const value = id
         .extend({ url: z.string().trim().min(1).max(2048) })

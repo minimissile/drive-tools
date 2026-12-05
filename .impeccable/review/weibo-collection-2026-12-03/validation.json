@@ -1,0 +1,43 @@
+{
+  "windowId": "a0531b5d-547d-4638-9128-14f475d3fa73",
+  "viewport": "1440x900",
+  "browser": "Browser plugin not available; project Playwright test:session",
+  "checks": [
+    "工作台入口、页面身份与首批结果可见",
+    "真实零和缺失阅读分别显示",
+    "公共分页可切换到第二页",
+    "详情展示约数及作者评论出处",
+    "作者评论链接可见",
+    "复制包含对应链接与提取码",
+    "返回详情后保留筛选和输入",
+    "当前筛选导出实际经过采集服务",
+    "刷新失败保留已读取结果",
+    "读取错误提供单处恢复入口",
+    "刷新恢复未提交采集配置",
+    "主动采集与停止实际控制任务和请求",
+    "断点继续完成同一任务",
+    "桌面搜索卡片读取保持帖子身份和未知指标",
+    "无页面运行错误或框架异常覆盖层",
+    "1440×900 无页面横向溢出"
+  ],
+  "errors": [],
+  "consoleErrors": [],
+  "url": "http://127.0.0.1:8070/",
+  "title": "盘序 · 内容营销工作台",
+  "calls": {
+    "snapshot": 2,
+    "weibo.collection.automatic": 4,
+    "websiteAccounts.list": 2,
+    "weibo.collection.overview": 7,
+    "weibo.collection.list": 7,
+    "weibo.collection.get": 1,
+    "system.copyText": 1,
+    "weibo.collection.export": 1,
+    "weibo.collection.start": 1,
+    "weibo.collection.stop": 1,
+    "weibo.collection.resume": 1
+  },
+  "sharedBackendRestarted": false,
+  "sharedBusinessDataMutated": false,
+  "liveWebsiteAuthPaths": "not exercised by this isolated fixture; see live-validation.json for the real-account run"
+}

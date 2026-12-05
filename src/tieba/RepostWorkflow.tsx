@@ -9,17 +9,23 @@ import {
 import { z } from "zod";
 import type {
   TiebaPublishingDraft,
+  TiebaPublishingResource,
   TiebaPublishingSnapshot,
   TiebaRepostCopy,
 } from "../../shared/tieba-publishing";
 import { tiebaTargetHasIdentityPause } from "../../shared/tieba-autocare";
 import {
+  fitTiebaRepostTitle,
   tiebaRepostCommentHint,
   tiebaRepostCommentLimit,
   tiebaRepostLinkPlacementSchema,
   tiebaPublishingResourceLimit,
   tiebaRepostImageUrl,
   tiebaRepostIntakeSchema,
+  tiebaPublishingSourceKey,
+  tiebaRepostTitleKey,
+  tiebaRepostTitleLimit,
+  tiebaRepostTitleUnits,
   tiebaResourcePostLengthIssue,
   withTiebaRepostCommentHint,
   withoutTiebaRepostCommentHint,
@@ -58,6 +64,10 @@ import { WorkflowProgress } from "../ui/WorkflowProgress";
 import { Workspace } from "../ui/Workspace";
 import { wechatImagePreviewUrl } from "../wechat/image-preview";
 import {
+  openPublishingResources,
+  repostPublishingRows,
+} from "../zhidao/repost-handoff";
+import {
   publishingBackendPending,
   publishingStatus,
 } from "../tieba-publishing/view";
@@ -90,6 +100,13 @@ const [
   publishStep,
   recordStep,
 ] = [0, 1, 2, 3, 4, 5] as const;
+const librarySteps = [
+  "读取资源",
+  "确认资源信息",
+  "本人分享",
+  steps[accountStep],
+  steps[publishStep],
+];
 
 export const repostPostSchema = z.object({
   id: z.string(),
@@ -259,10 +276,10 @@ const defaults: z.infer<typeof formSchema> = {
 
 function repostDrafts(
   snapshot: TiebaPublishingSnapshot | null,
-  threadId: string,
+  sourceKey: string,
 ) {
   return (snapshot?.drafts ?? [])
-    .filter((draft) => draft.sourceThreadId === threadId)
+    .filter((draft) => tiebaPublishingSourceKey(draft) === sourceKey)
     .sort((left, right) => (left.repostOrder ?? 0) - (right.repostOrder ?? 0));
 }
 
@@ -273,25 +290,50 @@ function repostVersions(drafts: TiebaPublishingDraft[]) {
 export function RepostWorkflow({
   workspace,
   post,
+  libraryResource,
+  librarySnapshot,
   onBack,
   onRecorded,
 }: {
   workspace: string;
-  post: z.infer<typeof repostPostSchema>;
   onBack(): void;
-  onRecorded(): void;
-}) {
+} & (
+  | {
+      post: z.infer<typeof repostPostSchema>;
+      libraryResource?: never;
+      librarySnapshot?: never;
+      onRecorded(): void;
+    }
+  | {
+      post?: never;
+      libraryResource: TiebaPublishingResource & { category: string; image?: string; savedDraftId?: string };
+      librarySnapshot: ReturnType<typeof useIpcQuery<"tieba.publishing.snapshot">>;
+      onRecorded?: never;
+    }
+)) {
   const { navigate } = useAppNavigation();
   const { notify } = useFeedbackActions();
+  const threadId = post?.id;
+  const sourceResourceId = libraryResource?.resourceId;
+  const sourceKey = tiebaPublishingSourceKey({ sourceThreadId: threadId, sourceResourceId });
+  const sourceTitle = post ? post.title : libraryResource.title;
+  const firstStep = libraryResource ? accountStep : readStep;
+  const lastStep = libraryResource ? publishStep : recordStep;
   const form = useLocalDraft(
-    `tieba-repost-v1:${workspace}:${post.id}`,
+    `tieba-repost-v1:${workspace}:${threadId ?? sourceKey}`,
     defaults,
     formSchema.parse,
   );
   const { value, update } = form;
+  const [openingSavedDraft, setOpeningSavedDraft] = useState(!!libraryResource?.savedDraftId);
   const [pending, setPending] = useState("");
-  const [recorded, setRecorded] = useState(post.resourceRecorded === true);
+  const [recorded, setRecorded] = useState(post?.resourceRecorded === true);
   const [preview, setPreview] = useState(false);
+  const [copyProgress, setCopyProgress] = useState<{
+    position: number;
+    total: number;
+    forumName: string;
+  }>();
   const [undoCopies, setUndoCopies] = useState<Record<string, TiebaRepostCopy | undefined>>({});
   const [postedUrls, setPostedUrls] = useState<Record<string, string>>({});
   const [manualLink, setManualLink] = useState("");
@@ -316,11 +358,12 @@ export function RepostWorkflow({
   const sourceLinksInput = useRef<HTMLTextAreaElement>(null);
   const source = value.source;
   const intakeTitle =
-    value.intake.title ?? (source?.title || post.title).slice(0, 200);
+    value.intake.title ?? (source?.title || sourceTitle).slice(0, 200);
   const intakeFields = {
     ...value.intake,
+    category: libraryResource?.category || value.intake.category,
     title: intakeTitle,
-    summary: value.intake.summary ?? source?.body ?? "",
+    summary: value.intake.summary ?? source?.body ?? libraryResource?.summary ?? "",
     keywords: value.intake.keywords ?? repostIntakeKeywords(intakeTitle),
   };
   const keywordSource = `${intakeTitle}\n${intakeFields.keywords.seeds}\n${intakeFields.keywords.text}`;
@@ -343,7 +386,7 @@ export function RepostWorkflow({
     value.linkText !== null && value.linkText !== formattedLinks;
   const images = [
     ...new Set(
-      (source?.images ?? [])
+      (source?.images ?? (libraryResource?.image ? [libraryResource.image] : []))
         .map(tiebaRepostImageUrl)
         .filter((url) => url !== null),
     ),
@@ -353,12 +396,14 @@ export function RepostWorkflow({
     {
       urls: links.map((link) => link.url),
     },
-    { enabled: links.length > 0, keepPrevious: true },
+    { enabled: !libraryResource && links.length > 0, keepPrevious: true },
   );
-  const publishing = useIpcQuery("tieba.publishing.snapshot", undefined, {
+  const repostSnapshot = useIpcQuery("tieba.publishing.snapshot", undefined, {
+    enabled: !librarySnapshot,
     keepPrevious: true,
   });
-  const savedDrafts = repostDrafts(publishing.data, post.id);
+  const publishing = librarySnapshot ?? repostSnapshot;
+  const savedDrafts = repostDrafts(publishing.data, sourceKey);
   const awaitingReceipt = savedDrafts.find(
     (draft) =>
       draft.status !== "verified" &&
@@ -384,18 +429,21 @@ export function RepostWorkflow({
     ? (saved?.repostImageUrls ?? [])
     : imageUrls;
   const confirmed = completed > 0 && completed === savedDrafts.length;
-  const step =
-    value.step ??
-    (confirmed ? recordStep : batchLocked ? publishStep : readStep);
+  const step = openingSavedDraft
+    ? publishStep
+    : value.step ?? (confirmed ? lastStep : batchLocked ? publishStep : firstStep);
   const chosen = links.filter(({ url }) => !value.excluded.includes(url));
   const byUrl = new Map(resources.data?.map((item) => [item.url, item]));
-  const shares = chosen.flatMap(({ url }) => {
-    const share = byUrl.get(url)?.share;
-    return share ? [share] : [];
-  });
+  const shares = libraryResource
+    ? [libraryResource]
+    : chosen.flatMap(({ url }) => {
+        const share = byUrl.get(url)?.share;
+        return share ? [share] : [];
+      });
   const copyIds = [...new Set(shares.map(({ copyId }) => copyId))];
   const transferReady =
-    shares.length > 0 && shares.length === chosen.length && !resources.error;
+    !!libraryResource ||
+    (shares.length > 0 && shares.length === chosen.length && !resources.error);
   const repostTargetIds = publishing.data?.repostTargetIds;
   const targets =
     publishing.data?.targets.filter(
@@ -421,13 +469,12 @@ export function RepostWorkflow({
     "";
   const account = accounts.find(({ id }) => id === accountId);
   const blockingRepost = publishing.data?.drafts.find(
-    (draft) =>
-      draft.sourceThreadId &&
-      draft.sourceThreadId !== post.id &&
-      draft.accountId === accountId &&
-      draft.uid === account?.uid &&
-      draft.submittedAt &&
-      (draft.status === "uncertain" || draft.status === "pending_review"),
+    (draft) => {
+      const key = tiebaPublishingSourceKey(draft);
+      return key && key !== sourceKey && draft.accountId === accountId &&
+        draft.uid === account?.uid && draft.submittedAt &&
+        (draft.status === "uncertain" || draft.status === "pending_review");
+    },
   );
   const accountConnected = account?.status === "connected" && !!account.uid;
   const forumSyncKey = accountConnected ? `${accountId}:${account.uid}` : "";
@@ -478,6 +525,7 @@ export function RepostWorkflow({
   const manyTargets = targetIds.length > 1;
   const canSaveBatch =
     !manyTargets || publishing.data?.repostBatchSupported === true;
+  const canSaveSource = !libraryResource || publishing.data?.resourceHandoffSupported === true;
   const forumCopySupported = publishing.data?.repostForumCopySupported === true;
   const editTargetId = targetIds.find((id) => id === value.editTargetId) ?? targetIds[0];
   const activeTargetId = step === publishStep && forumCopySupported &&
@@ -496,6 +544,8 @@ export function RepostWorkflow({
     saved?.receipt?.status === "verified";
   const commentSupported = !!publishing.data?.repostCommentSupported;
   const automaticPublishing = !!publishing.data?.automaticRepostSupported;
+  const oneClickPublishing = automaticPublishing && publishing.data?.repostResumeSupported &&
+    (!handedOff || saved?.automaticRepost);
   const automaticCommentReady =
     automaticPublishing && commentPending && saved?.automaticRepost && !saved.commentSubmittedAt;
   const verificationStage = saved?.waitingForVerification;
@@ -514,9 +564,9 @@ export function RepostWorkflow({
     ) ? targetDraft : undefined;
     const baseline = distinct ?? commonDraft;
     const title = own?.title ?? distinct?.title ?? value.title ?? baseline?.title ??
-      (source?.title ?? post.title).slice(0, 30);
+      fitTiebaRepostTitle(source?.title ?? sourceTitle);
     const rawBody = own?.body ?? distinct?.body ?? value.body ?? baseline?.body ??
-      source?.body.slice(0, 10000) ?? "";
+      source?.body.slice(0, 10000) ?? libraryResource?.summary.slice(0, 9500) ?? "";
     const previousShares = baseline?.resources
       .map(({ url, code }) => formatShareCopyText(url, code)).join("\n\n") ?? "";
     const baseBody = withoutTiebaRepostCommentHint(withoutShareSuffix(
@@ -591,7 +641,7 @@ export function RepostWorkflow({
       !eligibleTargets.length,
   });
   const maxStep = confirmed
-    ? recordStep
+    ? lastStep
     : batchLocked
       ? publishStep
       : !transferReady
@@ -601,12 +651,14 @@ export function RepostWorkflow({
           : publishStep;
   const furthestStep = Math.max(step, value.furthestStep);
   const canOpenStep = (index: number) =>
+    index >= firstStep &&
+    index <= lastStep &&
     !pending &&
     !keywordSearching &&
     (index < step ||
       (index <= maxStep &&
         index <= Math.max(furthestStep, step + 1) &&
-        (index <= intakeStep || batchLocked || intake.success) &&
+        (libraryResource || index <= intakeStep || batchLocked || intake.success) &&
         (step !== readStep ||
           batchLocked ||
           !linksChanged ||
@@ -614,6 +666,7 @@ export function RepostWorkflow({
   const openStep = (index: number) => {
     if (index === step || !canOpenStep(index)) return;
     const advance = (patch: Partial<typeof value> = {}) => {
+      setOpeningSavedDraft(false);
       update({
         ...patch,
         step: index,
@@ -667,6 +720,10 @@ export function RepostWorkflow({
       : "请选择发帖账号与目标贴吧。",
     verificationStage
       ? "等待官网验证，完成后自动继续。"
+      : pending === "publish"
+        ? saved?.status === "submitting" || (batchLocked && !handedOff)
+          ? saved?.message || "正在发布并核对。"
+          : "正在发布并核对。"
       : saved?.status === "submitting" && saved.automaticRepost
         ? saved.message
         : confirmed
@@ -675,10 +732,12 @@ export function RepostWorkflow({
         ? automaticCommentReady
           ? saved.message
           : saved?.automaticRepost
-            ? "主题帖已核实，链接评论结果待核对。"
+            ? oneClickPublishing ? saved.message : "主题帖已核实，链接评论结果待核对。"
             : "主题帖已核实，待提交并核对链接评论。"
         : pending === "optimize"
-          ? "正在结合资源关键词优化标题和正文…"
+          ? copyProgress?.forumName
+            ? `正在优化「${copyProgress.forumName}」的标题和正文…`
+            : "正在结合资源关键词优化标题和正文…"
           : pending === "save"
             ? "正在保存并检查稿件…"
             : batchLocked && !handedOff
@@ -694,8 +753,9 @@ export function RepostWorkflow({
                     : `已保存草稿。${saved.message}`
                   : (invalidCopy && `「${eligibleTargets.find(({ id }) => id === invalidCopy.targetId)?.name ?? "目标贴吧"}」的稿件需调整。 ${tiebaResourcePostLengthIssue(invalidCopy.title, invalidCopy.body, true)}`) ||
                     tiebaResourcePostLengthIssue(title, body, true) ||
-                    (automaticPublishing
-                      ? "保存并检查后可开始发布。"
+                    (oneClickPublishing
+                      ? "发布时会自动保存检查，并核对官网结果。"
+                      : automaticPublishing ? "保存并检查后可开始发布。"
                       : "保存并检查后可打开官网填稿。")
                 : "核对到官网发布结果后可继续。",
     recorded ? "流量帖已标记为已入库。" : "完成后可返回流量帖列表。",
@@ -792,7 +852,7 @@ export function RepostWorkflow({
       : account?.unverified && identityPaused);
   useEffect(() => {
     if (
-      step !== accountStep ||
+      libraryResource || step !== accountStep ||
       batchLocked ||
       working ||
       syncingForumKey ||
@@ -803,6 +863,7 @@ export function RepostWorkflow({
     void syncFollowedForums(accountId, forumSyncKey, true);
   }, [
     step,
+    libraryResource,
     batchLocked,
     working,
     syncingForumKey,
@@ -812,10 +873,10 @@ export function RepostWorkflow({
     syncFollowedForums,
   ]);
   const loadSource = useCallback(
-    () =>
+    () => threadId &&
       run("source", async () => {
         const next = await ipc("tieba.publishing.repostSource", {
-          threadId: post.id,
+          threadId,
         });
         const scannedLinks = next.links.filter(
           (link) => !value.extraLinks.some(({ url }) => url === link.url),
@@ -831,7 +892,7 @@ export function RepostWorkflow({
           },
         });
       }),
-    [post.id, value.extraLinks, run, update],
+    [threadId, value.extraLinks, run, update],
   );
   const needsSourceRead =
     source?.repliesCount === undefined ||
@@ -913,53 +974,92 @@ export function RepostWorkflow({
       } });
     } else edit({ ...patch, ...(patch.body !== undefined && { addedShares: "" }) });
   };
-  const optimizeCopy = (all = false) =>
+  const optimizeCopy = () =>
     void run("optimize", async () => {
-      const ids = all ? targetIds : [activeTargetId];
+      const forums = targetIds.map((id) => ({
+        id: forumCopySupported ? id : undefined,
+        name: eligibleTargets.find((target) => target.id === id)?.name ?? "目标贴吧",
+      }));
       const targetCopies = { ...value.targetCopies };
       const previousCopies = { ...undoCopies };
       const resourceIds = [...new Set(shares.map(({ resourceId }) => resourceId))];
-      for (const id of ids) {
-        const copy = getCopy(id);
-        const forumName = eligibleTargets.find((target) => target.id === (id ?? editTargetId))?.name;
-        try {
-          const optimized = await ipc("tieba.publishing.optimizeRepost", {
-            title: copy.title,
-            body: copy.baseBody,
-            resourceTitle: intakeTitle,
-            summary: intakeFields.summary.slice(0, 30000),
-            keywords: searchKeywords,
-            resourceIds,
-            ...(forumCopySupported && forumName && { forumName }),
-          });
+      const titles = new Map(forums.flatMap(({ id }) =>
+        id && (value.targetCopies[id] || byTarget.has(id)) ? [[id, getCopy(id).title] as const] : [],
+      ));
+      const failures: string[] = [];
+      try {
+        for (const [index, { id, name }] of forums.entries()) {
+          const copy = getCopy(id);
+          const otherTitles = manyTargets
+            ? [...new Set([...titles]
+              .filter(([targetId]) => targetId !== id)
+              .map(([, title]) => title.trim())
+              .filter((title) => title.length >= 3 && tiebaRepostTitleUnits(title) <= tiebaRepostTitleLimit))]
+            : [];
+          setCopyProgress({ position: index + 1, total: forums.length, forumName: name });
+
+          let optimized: TiebaRepostCopy;
+          try {
+            optimized = await ipc("tieba.publishing.optimizeRepost", {
+              title: copy.title,
+              body: copy.baseBody,
+              resourceTitle: intakeTitle,
+              summary: intakeFields.summary.slice(0, 30000),
+              keywords: searchKeywords,
+              resourceIds,
+              ...(forumCopySupported && { forumName: name }),
+              ...(otherTitles.length > 0 && { otherTitles }),
+            });
+            if (otherTitles.some((title) => tiebaRepostTitleKey(title) === tiebaRepostTitleKey(optimized.title)))
+              throw new Error("优化后的标题与本批其他贴吧重复，请重试优化。");
+          } catch (error) {
+            if (!mounted.current) return;
+            const message = error instanceof Error ? error.message : "请重试优化。";
+            if (publishingBackendPending(message)) throw error;
+            if (id) titles.set(id, copy.title);
+            failures.push(`「${name}」优化失败。${message}`);
+            continue;
+          }
+
           if (!mounted.current) return;
           previousCopies[id ?? ""] = { title: copy.title, body: copy.baseBody };
           setUndoCopies({ ...previousCopies });
           if (id) {
+            titles.set(id, optimized.title);
             targetCopies[id] = optimized;
             edit({ targetCopies: { ...targetCopies } });
           } else edit({ ...optimized, addedShares: "" });
           setPreview(false);
-        } catch (error) {
-          if (forumName && error instanceof Error)
-            throw new Error(`「${forumName}」优化未完成。${error.message}`);
-          throw error;
         }
+      } finally {
+        if (mounted.current) setCopyProgress(undefined);
       }
-      notify(all ? `已生成 ${ids.length} 份逐吧文案。` : "已优化标题和正文，可以继续编辑。", "success");
+
+      if (failures.length) {
+        const updated = forums.length - failures.length;
+        if (!updated) throw new Error(failures.join(" "));
+        notify(`已优化 ${updated} / ${forums.length} 个贴吧。${failures.join(" ")}`, "warning");
+      } else {
+        notify(manyTargets ? `已优化 ${forums.length} 个贴吧的标题和正文。` : "已优化标题和正文，可以继续编辑。", "success");
+      }
     });
+  const titleUnits = tiebaRepostTitleUnits(title.trim());
   const draftFields = (
     <div className="tieba-repost-draft">
-      <Field label="转帖标题" hint="3–30 字">
+      <Field
+        label={libraryResource ? "发帖标题" : "转帖标题"}
+        hint={`已用 ${titleUnits} / ${tiebaRepostTitleLimit} 个单位 · 汉字和全角符号计 2，英数和半角空格计 1`}
+      >
         <input
           value={title}
-          maxLength={30}
+          maxLength={tiebaRepostTitleLimit}
+          aria-invalid={titleUnits > tiebaRepostTitleLimit || undefined}
           disabled={batchLocked || (step === publishStep && working)}
           onChange={(event) => editCopy({ title: event.target.value })}
         />
       </Field>
       <Field
-        label="转帖正文"
+        label={libraryResource ? "发帖正文" : "转帖正文"}
         hint={
           step === readStep
             ? "可先整理正文，本人分享会在审阅时加入。"
@@ -993,7 +1093,7 @@ export function RepostWorkflow({
   );
   const accept = (snapshot: TiebaPublishingSnapshot) => {
     publishing.setData(snapshot);
-    const drafts = repostDrafts(snapshot, post.id);
+    const drafts = repostDrafts(snapshot, sourceKey);
     if (drafts.length)
       update({
         version: drafts[0].version,
@@ -1003,45 +1103,85 @@ export function RepostWorkflow({
 
   const openPublished = (url: string) =>
     void run("receipt", () => ipc("system.external", { url }));
+  const canSave = !stale && !publishing.error && validTarget && canSaveBatch &&
+    canSaveSource && transferReady && !invalidCopy &&
+    (!inComment || (commentSupported && body.length <= 10000 && commentBody.length <= tiebaRepostCommentLimit));
+  const saveReview = async () => {
+    const snapshot = await ipc("tieba.publishing.saveRepost", {
+      ...(post ? { threadId: post.id } : { sourceResourceId: libraryResource.resourceId }),
+      ...(publishing.data?.repostBatchSupported
+        ? {
+            targetIds,
+            draftVersions: repostVersions(savedDrafts),
+            ...(forumCopySupported && { targetCopies: reviewedCopies }),
+          }
+        : { targetId: targetIds[0], version: saved?.version }),
+      copyIds,
+      title: reviewedCopies[0]?.title ?? title,
+      body: reviewedCopies[0]?.body ?? body,
+      imageUrls,
+      ...(inComment && { linkPlacement }),
+    });
+    accept(snapshot);
+    const drafts = repostDrafts(snapshot, sourceKey);
+    if (drafts.some(({ status }) => status === "draft")) setPreview(false);
+    return drafts;
+  };
+  const submitReview = async (draft: TiebaPublishingDraft) => {
+    accept(await ipc("tieba.publishing.submit", {
+      id: draft.id,
+      version: draft.version,
+      confirmed: true,
+      ...(oneClickPublishing && draft.submittedAt && {
+        resumeRepost: { threadUrl: commentPending ? undefined : postedUrl.trim() || undefined },
+      }),
+    }));
+  };
   const startPublishing = () =>
-    saved &&
-    void run("browser", async () =>
-      accept(
-        await ipc("tieba.publishing.submit", {
-          id: saved.id,
-          version: saved.version,
-          confirmed: true,
-        }),
-      ),
-    );
+    saved && void run("browser", () => submitReview(saved));
+  const publishReviewed = () => void run("publish", async () => {
+    let next = saved;
+    if (!batchLocked && !ready) {
+      const drafts = await saveReview();
+      if (drafts.length !== targetIds.length || drafts.some(({ status }) => status !== "ready")) return;
+      next = drafts[0];
+    }
+    if (next) await submitReview(next);
+  });
+  const returnToBrowser = (
+    <Button
+      disabled={working || !saved?.submittedAt}
+      onClick={() => saved && void run("browser", async () => {
+        accept(await ipc("tieba.publishing.openRepost", { id: saved.id }));
+        if (commentPending && !saved.automaticRepost)
+          notify("评论已填入官网，请在原浏览器确认并提交。", "success");
+      })}
+    >
+      {commentPending && !saved?.automaticRepost ? "打开官网评论框" : "返回原浏览器"}
+    </Button>
+  );
   const publishActions =
-    handedOff || confirmed ? (
-      confirmed ? (
+    confirmed ? (
         !manyTargets &&
         saved?.receipt?.url && (
           <Button onClick={() => openPublished(saved.receipt!.url!)}>
             查看已发布帖子 <ArrowUpRight size={14} />
           </Button>
         )
-      ) : (
+    ) : oneClickPublishing ? (
+      <>
+        {handedOff && !working && returnToBrowser}
+        <Button
+          primary
+          disabled={working || !!publishing.error || (batchLocked ? !(handedOff || ready) : !canSave)}
+          onClick={publishReviewed}
+        >
+          {pending === "publish" ? "发布并核对中…" : batchLocked ? "继续发布" : "发布帖子"}
+        </Button>
+      </>
+    ) : handedOff ? (
         <>
-          <Button
-            disabled={working || !saved?.submittedAt}
-            onClick={() =>
-              saved &&
-              void run("browser", async () => {
-                accept(
-                  await ipc("tieba.publishing.openRepost", {
-                    id: saved.id,
-                  }),
-                );
-                if (commentPending && !saved.automaticRepost)
-                  notify("评论已填入官网，请在原浏览器确认并提交。", "success");
-              })
-            }
-          >
-            {commentPending && !saved?.automaticRepost ? "打开官网评论框" : "返回原浏览器"}
-          </Button>
+          {returnToBrowser}
           {automaticCommentReady && (
             <Button primary disabled={working} onClick={startPublishing}>
               继续发布链接评论
@@ -1067,51 +1207,13 @@ export function RepostWorkflow({
             {commentPending ? "核对评论" : "核对发布结果"}
           </Button>
         </>
-      )
     ) : (
       <>
         {!batchLocked && (
           <Button
             primary={!ready}
-            disabled={
-              working ||
-              stale ||
-              !!publishing.error ||
-              !validTarget ||
-              !canSaveBatch ||
-              !transferReady ||
-              (inComment &&
-                (!commentSupported ||
-                  body.length > 10000 ||
-                  commentBody.length > tiebaRepostCommentLimit)) ||
-              !!invalidCopy
-            }
-            onClick={() =>
-              void run("save", async () => {
-                const snapshot = await ipc("tieba.publishing.saveRepost", {
-                  threadId: post.id,
-                  ...(publishing.data?.repostBatchSupported
-                    ? {
-                        targetIds,
-                        draftVersions: repostVersions(savedDrafts),
-                        ...(forumCopySupported && { targetCopies: reviewedCopies }),
-                      }
-                    : { targetId: targetIds[0], version: saved?.version }),
-                  copyIds,
-                  title: reviewedCopies[0]?.title ?? title,
-                  body: reviewedCopies[0]?.body ?? body,
-                  imageUrls,
-                  ...(inComment && { linkPlacement }),
-                });
-                accept(snapshot);
-                if (
-                  repostDrafts(snapshot, post.id).some(
-                    ({ status }) => status === "draft",
-                  )
-                )
-                  setPreview(false);
-              })
-            }
+            disabled={working || !canSave}
+            onClick={() => void run("save", saveReview)}
           >
             {pending === "save" ? "正在保存并检查…" : "保存并检查稿件"}
           </Button>
@@ -1122,6 +1224,7 @@ export function RepostWorkflow({
             working ||
             stale ||
             !!publishing.error ||
+            !canSaveSource ||
             !ready ||
             (!batchLocked && !transferReady) ||
             !validTarget
@@ -1141,13 +1244,13 @@ export function RepostWorkflow({
       primary
       disabled={working || !confirmed}
       onClick={() =>
-        void run("mark", async () => {
+        threadId && void run("mark", async () => {
           await ipc("tieba.discovery.setResourceRecorded", {
-            id: post.id,
+            id: threadId,
             recorded: true,
           });
           setRecorded(true);
-          onRecorded();
+          onRecorded?.();
           notify("流量帖已标记为已入库。", "success");
         })
       }
@@ -1155,13 +1258,43 @@ export function RepostWorkflow({
       {pending === "mark" ? "标记中…" : "标为已入库"}
     </Button>
   );
+  const continueToQuestions = () =>
+    void run("questions", async () => {
+      const publishedShares = savedDrafts.length
+        ? savedDrafts
+            .filter((draft) => draft.status === "verified")
+            .flatMap((draft) => draft.resources)
+        : shares;
+      const { rows, skipped } = await repostPublishingRows(
+        publishedShares,
+        { ...intakeFields, keywords: searchKeywords },
+        draftImageUrls[0],
+      );
+      if (!mounted.current) return;
+      const { added, selected, full } = openPublishingResources(workspace, rows);
+      const message = [
+        added
+          ? `已带入 ${added} 份资源，请检查候选关键词。`
+          : selected
+            ? "本批已有该资源，已定位到原记录。"
+            : "已打开问答发布。",
+        skipped ? `${skipped} 份资源缺少可复用的本人百度网盘分享。` : "",
+        full ? `问答批次已满，${full} 份资源未带入。` : "",
+        !selected && !skipped && !full ? "当前没有可带入的本人百度网盘资源。" : "",
+      ].filter(Boolean).join("");
+      notify(message, skipped || full || !selected ? "warning" : "success");
+      navigate("zhidao-publish");
+    });
+  const waitingForQuestionResources =
+    (!publishing.data && publishing.loading) ||
+    (!savedDrafts.length && !resources.data && resources.loading);
 
   const viewOriginal = (
     <Button
       quiet
       size="compact"
       onClick={() =>
-        void run("original", () => ipc("system.external", { url: post.url }))
+        post && void run("original", () => ipc("system.external", { url: post.url }))
       }
     >
       查看原帖 <ArrowUpRight size={14} />
@@ -1172,8 +1305,8 @@ export function RepostWorkflow({
     <Workspace
       className="tieba-repost"
       footer={
-        <ActionBar label="转帖步骤操作" status={stepStatus}>
-          {step > readStep && (
+        <ActionBar label={libraryResource ? "发帖步骤操作" : "转帖步骤操作"} status={stepStatus}>
+          {step > firstStep && (
             <Button
               disabled={!canOpenStep(step - 1)}
               onClick={() => openStep(step - 1)}
@@ -1185,13 +1318,22 @@ export function RepostWorkflow({
           {step === publishStep && publishActions}
           {step === recordStep &&
             (recorded ? (
-              <Button primary disabled={!!pending} onClick={onBack}>
-                完成并返回流量帖
-              </Button>
+              <>
+                <Button
+                  disabled={!!pending || waitingForQuestionResources}
+                  onClick={continueToQuestions}
+                >
+                  {pending === "questions" ? "正在带入资源…" : "去发布问答"}
+                  <ArrowRight size={15} />
+                </Button>
+                <Button primary disabled={!!pending} onClick={onBack}>
+                  完成并返回流量帖
+                </Button>
+              </>
             ) : (
               markAction
             ))}
-          {step < recordStep && (
+          {step < lastStep && (
             <Button
               primary={step !== publishStep || confirmed}
               disabled={!canOpenStep(step + 1)}
@@ -1207,14 +1349,14 @@ export function RepostWorkflow({
       <header className="tieba-repost-heading">
         <Button size="compact" onClick={onBack} disabled={!!pending}>
           <ArrowLeft size={15} />
-          返回流量帖
+          {libraryResource ? "返回问答发布" : "返回流量帖"}
         </Button>
         <h1 id="tieba-repost-heading" tabIndex={-1}>
-          转帖到我的贴吧
+          {libraryResource ? "贴吧资源发帖" : "转帖到我的贴吧"}
         </h1>
         <WorkflowProgress
-          label="转帖步骤"
-          steps={steps}
+          label={libraryResource ? "发帖步骤" : "转帖步骤"}
+          steps={libraryResource ? librarySteps : steps}
           active={step}
           canOpen={canOpenStep}
           onOpen={openStep}
@@ -1222,9 +1364,12 @@ export function RepostWorkflow({
       </header>
       {step > readStep && (
         <div className="tieba-repost-post">
-          <strong>{post.title}</strong>
-          <small>{post.forum}</small>
-          {viewOriginal}
+          <strong>{sourceTitle}</strong>
+          {libraryResource ? (
+            <small aria-label="本人分享">{formatShareCopyText(libraryResource.url, libraryResource.code)}</small>
+          ) : (
+            <><small>{post?.forum}</small>{viewOriginal}</>
+          )}
         </div>
       )}
       {form.error && <Notice warning>{form.error}</Notice>}
@@ -1236,7 +1381,7 @@ export function RepostWorkflow({
         className="tieba-repost-step"
         data-step={step}
       >
-        {step === readStep && (
+        {step === readStep && post && (
           <Panel
             title={source?.title || post.title}
             extra={
@@ -1387,8 +1532,9 @@ export function RepostWorkflow({
           />
         )}
 
-        <div hidden={step !== transferStep}>
-          <RepostResources
+        {!libraryResource && (
+          <div hidden={step !== transferStep}>
+            <RepostResources
             intake={intake.data ?? null}
             intakeSupported={
               publishing.data
@@ -1414,8 +1560,9 @@ export function RepostWorkflow({
             handedOff={batchLocked}
             pending={pending}
             run={run}
-          />
-        </div>
+            />
+          </div>
+        )}
 
         {step === accountStep && (
           <Panel
@@ -1612,7 +1759,7 @@ export function RepostWorkflow({
                         disabled={working || stale}
                         onClick={() => editCopy(beforeOptimization)}
                       >
-                        撤销优化
+                        {manyTargets ? "撤销本吧优化" : "撤销优化"}
                       </Button>
                     )}
                     <Button
@@ -1620,25 +1767,25 @@ export function RepostWorkflow({
                       disabled={
                         working ||
                         stale ||
+                        !validTarget ||
+                        (manyTargets && !forumCopySupported) ||
                         !intake.success ||
                         !!publishing.error
                       }
-                      title="使用已配置的文案模型，计入全局 AI 预算"
-                      onClick={() => optimizeCopy()}
+                      title={manyTargets
+                        ? `分别生成 ${targetIds.length} 份文案，计入全局 AI 预算`
+                        : "使用已配置的文案模型，计入全局 AI 预算"}
+                      onClick={optimizeCopy}
                     >
                       <Sparkles size={14} aria-hidden="true" />
-                      {pending === "optimize" ? "正在优化…" : manyTargets && forumCopySupported ? "AI 优化当前吧" : "AI 优化文案"}
+                      {pending === "optimize"
+                        ? copyProgress && copyProgress.total > 1
+                          ? `正在优化 ${copyProgress.position} / ${copyProgress.total}…`
+                          : "正在优化…"
+                        : manyTargets
+                          ? `AI 优化 ${targetIds.length} 个贴吧`
+                          : "AI 优化文案"}
                     </Button>
-                    {manyTargets && forumCopySupported && (
-                      <Button
-                        size="compact"
-                        disabled={working || stale || !intake.success || !!publishing.error}
-                        title={`分别生成 ${targetIds.length} 份文案，计入全局 AI 预算`}
-                        onClick={() => optimizeCopy(true)}
-                      >
-                        AI 优化全部贴吧
-                      </Button>
-                    )}
                   </>
                 )}
                 <Button
@@ -1652,6 +1799,9 @@ export function RepostWorkflow({
               </div>
             }
           >
+            {libraryResource && publishing.data && !canSaveSource ? (
+              <Notice warning>应用顶部的后端更新后，即可保存并检查这份稿件。</Notice>
+            ) : null}
             {verificationStage && (
               <Notice warning>
                 {verificationStage === "topic" ? "主帖" : "链接评论"}
@@ -1725,9 +1875,7 @@ export function RepostWorkflow({
                   <p className="muted">
                     {forumCopySupported
                       ? "选择贴吧可编辑各自的标题和正文，按顺序发布并核对。"
-                      : automaticPublishing
-                      ? "各吧共用同一份稿件，按顺序发布并核对。"
-                      : "各吧共用同一份稿件。每次打开一个贴吧，在官网提交并核对后继续下一吧。"}
+                      : "应用顶部的后端更新后，即可批量优化各吧的标题和正文。"}
                   </p>
                 )}
               </section>
@@ -1766,6 +1914,7 @@ export function RepostWorkflow({
                 另一个窗口更新了草稿。
                 <Button
                   size="compact"
+                  disabled={working}
                   onClick={() => {
                     if (saved) {
                       setUndoCopies({});
@@ -1847,7 +1996,8 @@ export function RepostWorkflow({
                   : "回到原浏览器核对稿件和人机验证，提交后点击「核对发布结果」。请保持标题和正文与已保存稿件一致。"}
               </Notice>
             )}
-            {handedOff && !confirmed && !commentPending && saved?.status !== "submitting" && saved && (
+            {handedOff && !confirmed && !commentPending && saved?.status !== "submitting" && saved &&
+              (!oneClickPublishing || !working) && (
               <details key={saved.id} className="tieba-repost-source">
                 <summary>用已发布的帖子链接核对</summary>
                 <Field label="已发布的帖子链接">

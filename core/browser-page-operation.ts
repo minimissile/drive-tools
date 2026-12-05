@@ -89,6 +89,11 @@ export async function hasBrowserPageDraft(page: Page) {
                   return false;
                 if (/^(q|kw|wd|query|search|keyword)$/i.test(element.name))
                   return false;
+                if (
+                  location.origin === "https://tieba.baidu.com" &&
+                  element.matches("#tb_header_search_form #wd1[name='kw1']")
+                )
+                  return false;
                 return (
                   !!element.value &&
                   (element.value !== element.defaultValue ||

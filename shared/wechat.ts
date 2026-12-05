@@ -90,6 +90,13 @@ export const wechatTiebaSourceSchema = smzdmSourceSchema.extend({
 export type WechatTiebaImportSource = z.infer<typeof wechatTiebaSourceSchema>;
 export type WechatImportSource = SmzdmSource | WechatTiebaImportSource;
 
+export const wechatLinkQrSizes = ["small", "medium", "large"] as const;
+export const wechatLinkQrSchema = z.object({
+  enabled: z.boolean(),
+  size: z.enum(wechatLinkQrSizes),
+});
+export const defaultWechatLinkQr = { enabled: false, size: "large" } as const;
+
 export const wechatTextInput = z.object({
   title: z.string().trim().min(1, "请填写文章标题").max(64, "标题最多 64 字"),
   body: z
@@ -113,6 +120,7 @@ export const wechatTextInput = z.object({
       }
     }, "请选择本地图片或填写 HTTPS 图片地址"),
   readMore: wechatReadMoreSchema.optional(),
+  linkQr: wechatLinkQrSchema.optional(),
   templateId: wechatTemplateSchema.optional(),
 });
 export type WechatText = z.infer<typeof wechatTextInput>;
@@ -188,6 +196,7 @@ export interface WechatArticle extends WechatText {
 }
 export interface WechatDetail {
   article: WechatArticle;
+  linkQrSupport?: true;
   draftEditorOpened?: boolean;
   resourceTransferSupport?: true;
   templateSupport?: true;

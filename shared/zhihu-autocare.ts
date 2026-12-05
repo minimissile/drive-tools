@@ -5,9 +5,16 @@ import type {
 } from "./zhihu-participation";
 import type { ZhihuSnapshot } from "./zhihu";
 import type { RuntimeLogPage, runtimeLogQuery } from "./runtime-logs";
+export const autocareAccountLimit = 20;
 export const autocareConfigSchema = z
   .object({
-    accountIds: z.string().min(1).max(150).array().max(20).default([]),
+    accountIds: z
+      .string()
+      .min(1)
+      .max(150)
+      .array()
+      .max(autocareAccountLimit)
+      .default([]),
     accountTargets: z
       .record(
         z.string().min(1).max(150),
@@ -49,6 +56,17 @@ export const autocareConfigSchema = z
     message: "周上限不能低于日上限",
   });
 export type AutocareConfig = z.output<typeof autocareConfigSchema>;
+export function hasAutocareOperations(config: AutocareConfig) {
+  return (
+    config.publish ||
+    config.answerRecommended ||
+    config.readRecommended ||
+    config.likeCandidates ||
+    config.randomLikes ||
+    config.randomComments ||
+    config.followCandidates
+  );
+}
 export const autocareJobSchema = z.object({
   id: z.string(),
   accountId: z.string(),
@@ -242,6 +260,7 @@ export interface AutocareBlocker {
   recoverable?: boolean;
 }
 export interface AutocareSnapshot extends AutocareState {
+  supportsRunSetup?: true;
   blockers?: AutocareBlocker[];
   todayPlan?: AutocareDayPlan;
   busy: boolean;
@@ -276,6 +295,10 @@ type Contract<A, V> = { args: A; value: V };
 export interface AutocareContract {
   "zhihu.autocare.snapshot": Contract<undefined, AutocareSnapshot>;
   "zhihu.autocare.save": Contract<
+    { config: z.input<typeof autocareConfigSchema>; revision: number },
+    AutocareSnapshot
+  >;
+  "zhihu.autocare.start": Contract<
     { config: z.input<typeof autocareConfigSchema>; revision: number },
     AutocareSnapshot
   >;

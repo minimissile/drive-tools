@@ -39,7 +39,15 @@ export const shareStatsFilterSchema = z.object({
   query: z.string().trim().max(200).default(""),
   scope: z.enum(["all", "managed"]).default("all"),
   state: z
-    .enum(["all", "active", "expired", "unavailable", "unknown", "missing"])
+    .enum([
+      "all",
+      "active",
+      "expired",
+      "unavailable",
+      "unknown",
+      "firstSync",
+      "missing",
+    ])
     .default("all"),
   sort: z
     .enum([...countMetricNames, "trafficBytes", "createdAt"])
@@ -494,7 +502,9 @@ export class ShareStatisticsService {
         filter.state === "missing"
           ? !!row.present
           : !row.present ||
-            (filter.state !== "all" && data.state !== filter.state)
+            (filter.state === "firstSync"
+              ? row.previous_at != null
+              : filter.state !== "all" && data.state !== filter.state)
       )
         continue;
       if (

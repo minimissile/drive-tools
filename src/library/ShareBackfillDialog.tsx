@@ -6,13 +6,21 @@ import {
   shareBackfillMaxIntervalSeconds,
 } from "../../shared/share-backfill";
 import type { Account } from "../../shared/types";
+import { providerDriveName } from "../../shared/providers";
 import { ipc } from "../api/client";
 import { useIpcQuery } from "../api/useIpcQuery";
 import { formatTime } from "../lib/format";
 import { CheckboxField } from "../ui/CheckboxField";
 import { Dialog } from "../ui/Dialog";
 import { LogWindow } from "../ui/LogWindow";
-import { Button, Empty, Field, LoadingState, Notice } from "../ui/primitives";
+import {
+  Button,
+  Empty,
+  Field,
+  LoadingState,
+  Notice,
+  Status,
+} from "../ui/primitives";
 import { QueryError } from "../ui/QueryError";
 import { Select } from "../ui/Select";
 
@@ -47,17 +55,19 @@ export function ShareBackfillDialog({
     >
       {accounts.length ? (
         <>
-          <Field label="本人夸克账号">
-            <Select
-              aria-label="本人夸克账号"
-              value={accountId}
-              onValueChange={onAccountChange}
-              items={accounts.map((account) => ({
-                value: account.id,
-                label: account.alias,
-              }))}
-            />
-          </Field>
+          <div className="share-backfill-account-picker">
+            <Field label="本人网盘账号">
+              <Select
+                aria-label="本人网盘账号"
+                value={accountId}
+                onValueChange={onAccountChange}
+                items={accounts.map((account) => ({
+                  value: account.id,
+                  label: `${providerDriveName(account.provider)} · ${account.alias}`,
+                }))}
+              />
+            </Field>
+          </div>
           <ShareBackfillAccount
             key={accountId}
             accountId={accountId}
@@ -66,7 +76,7 @@ export function ShareBackfillDialog({
           />
         </>
       ) : (
-        <Empty compact title="请先连接并核验夸克账号" />
+        <Empty compact title="请先连接并核验网盘账号" />
       )}
     </Dialog>
   );
@@ -83,7 +93,6 @@ function ShareBackfillAccount({
 }) {
   const [category, setCategory] = useState(initialCategory);
   const [confirmed, setConfirmed] = useState(false);
-  const [absent, setAbsent] = useState(false);
   const [follow, setFollow] = useState(true);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
@@ -119,7 +128,6 @@ function ShareBackfillAccount({
       if (mounted.current) {
         runQuery.setData(result);
         setConfirmed(false);
-        setAbsent(false);
       }
     } catch (error) {
       if (mounted.current)
@@ -138,212 +146,272 @@ function ShareBackfillAccount({
   const uncertainItem =
     run?.current?.state === "uncertain" ? run.current : null;
 
+  const showSetup = editable && (!runQuery.loading || !!run);
+  const totals = preview.data;
+  const showStart = showSetup && !!totals?.pending;
+
   return (
-    <div className="share-backfill-body">
-      <ShareBackfillIntervalFields accountId={accountId} />
-      {failure ? <Notice danger>{failure}</Notice> : null}
-      <QueryError
-        error={runError}
-        loading={runQuery.loading}
-        onRetry={runQuery.reload}
-      />
-      {!run && runQuery.loading ? (
-        <LoadingState compact label="正在读取补录任务…" />
-      ) : null}
-      {run ? (
-        <section className="share-backfill-run" aria-label="补录进度">
-          <div className="share-backfill-status" role="status">
-            <strong>{statuses[run.status]}</strong>
-            <span>
-              {run.category || "全部分类"} · 共 {run.total} 项
-            </span>
-            <span>
-              复用 {run.reused} · 新建 {run.created} · 待处理 {run.pending}
-              {run.skipped ? ` · 已跳过 ${run.skipped}` : ""}
-              {run.failed ? ` · 未完成 ${run.failed}` : ""}
-            </span>
-          </div>
-          {run.current ? <p>当前资源 · {run.current.title}</p> : null}
-          {run.nextCreateAt ? (
-            <p className="muted">
-              最早可再次建链 ·{" "}
-              {formatTime(new Date(run.nextCreateAt).toISOString())}
-            </p>
+    <>
+      <div className="share-backfill-body">
+        <div className="share-backfill-settings">
+          <ShareBackfillIntervalFields
+            accountId={accountId}
+            defaultExpanded={showSetup || !run}
+          />
+          {failure ? <Notice danger>{failure}</Notice> : null}
+          <QueryError
+            error={runError}
+            loading={runQuery.loading}
+            onRetry={runQuery.reload}
+          />
+          {!run && runQuery.loading ? (
+            <LoadingState compact label="正在读取补录任务…" />
           ) : null}
-          {run.message ? <p>{run.message}</p> : null}
-          {run.logs.length ? (
-            <LogWindow
-              items={run.logs}
-              label="分享补录日志"
-              newestFirst
-              simple
-              follow={follow}
-              onFollowChange={setFollow}
-            />
-          ) : null}
-          {!follow ? (
-            <Button quiet size="compact" onClick={() => setFollow(true)}>
-              查看最新
-            </Button>
-          ) : null}
-          {uncertainItem ? (
-            <div className="share-backfill-recovery">
-              {uncertainItem.canConfirmAbsent ? (
-                <CheckboxField
-                  label="我已在夸克官网核实，上次未创建链接"
-                  checked={absent}
-                  onChange={(event) => setAbsent(event.target.checked)}
+          {showSetup ? (
+            <section className="share-backfill-setup" aria-label="补录范围">
+              <Field label="补录范围">
+                <Select
+                  aria-label="补录范围"
+                  value={category}
+                  onValueChange={(value) => {
+                    setCategory(value);
+                    setConfirmed(false);
+                  }}
+                  items={[
+                    { value: "all", label: "该账号的全部分类" },
+                    ...categories.map((label) => ({ value: label, label })),
+                  ]}
                 />
+              </Field>
+              <QueryError
+                error={preview.error}
+                loading={preview.loading}
+                onRetry={preview.reload}
+              />
+              {preview.loading && !totals ? (
+                <LoadingState compact label="正在统计待补录资源…" />
               ) : null}
-              <div className="row compact">
-                <Button
-                  disabled={busy}
-                  onClick={() =>
-                    void perform(() =>
-                      ipc("shareBackfill.recheck", { runId: run.id }),
-                    )
-                  }
-                >
-                  只读核对
-                </Button>
-                {uncertainItem.canConfirmAbsent ? (
-                  <Button
-                    disabled={busy || !absent}
-                    onClick={() =>
-                      void perform(() =>
-                        ipc("shareBackfill.confirmAbsent", {
-                          runId: run.id,
-                          confirmed: true,
-                        }),
-                      )
+              {totals ? (
+                <>
+                  <dl className="share-backfill-totals">
+                    <div>
+                      <dt>已有分享</dt>
+                      <dd>{totals.existing} 项</dd>
+                    </div>
+                    <div>
+                      <dt>待匹配或建链</dt>
+                      <dd>{totals.pending} 项</dd>
+                    </div>
+                    <div>
+                      <dt>待核验文件</dt>
+                      <dd>{totals.unavailable} 项</dd>
+                    </div>
+                    {totals.skipped ? (
+                      <div>
+                        <dt>已跳过</dt>
+                        <dd>{totals.skipped} 项</dd>
+                      </div>
+                    ) : null}
+                  </dl>
+                  {totals.pending ? (
+                    <p className="muted">
+                      优先复用本人分享。需要新建时，同账号逐条处理。
+                    </p>
+                  ) : (
+                    <Empty compact title="该范围暂无待补录资源" />
+                  )}
+                </>
+              ) : null}
+            </section>
+          ) : null}
+        </div>
+        {run ? (
+          <section className="share-backfill-run" aria-label="补录进度">
+            <div className="share-backfill-run-summary">
+              <div className="share-backfill-status">
+                <div>
+                  <Status
+                    kind={
+                      run.status === "blocked"
+                        ? "warning"
+                        : run.status === "completed"
+                          ? "good"
+                          : "normal"
                     }
                   >
-                    确认未建链
-                  </Button>
-                ) : null}
-                {uncertainItem.id ? (
-                  <Button
-                    quiet
-                    disabled={busy}
-                    onClick={() =>
-                      void perform(() =>
-                        ipc("shareBackfill.skip", {
-                          runId: run.id,
-                          itemId: uncertainItem.id,
-                        }),
-                      )
-                    }
-                  >
-                    跳过此资源
-                  </Button>
-                ) : null}
+                    {statuses[run.status]}
+                  </Status>
+                  <span>
+                    {run.category || "全部分类"} · 共 {run.total} 项
+                  </span>
+                  {run.logs.length ? (
+                    <Button
+                      quiet
+                      size="compact"
+                      disabled={follow}
+                      onClick={() => setFollow(true)}
+                    >
+                      查看最新
+                    </Button>
+                  ) : null}
+                </div>
+                <span role="status">
+                  复用 {run.reused} · 新建 {run.created} · 待处理 {run.pending}
+                  {run.skipped ? ` · 已跳过 ${run.skipped}` : ""}
+                  {run.failed ? ` · 未完成 ${run.failed}` : ""}
+                </span>
               </div>
+              {run.current ? (
+                <p className="share-backfill-current" title={run.current.title}>
+                  当前资源 · <strong>{run.current.title}</strong>
+                </p>
+              ) : null}
+              {run.nextCreateAt ? (
+                <p className="muted">
+                  最早可再次建链 ·{" "}
+                  {formatTime(new Date(run.nextCreateAt).toISOString())}
+                </p>
+              ) : null}
+              {run.message ? (
+                <p className="share-backfill-summary-text" title={run.message}>
+                  {run.message}
+                </p>
+              ) : null}
+            </div>
+            {run.logs.length ? (
+              <LogWindow
+                items={run.logs}
+                label="分享补录日志"
+                newestFirst
+                simple
+                follow={follow}
+                onFollowChange={setFollow}
+              />
+            ) : null}
+          </section>
+        ) : null}
+      </div>
+      <div className="share-backfill-actions">
+        {run && uncertainItem ? (
+          <>
+            <div className="share-backfill-action-help">
+              {uncertainItem.canConfirmAbsent ? (
+                <p className="muted">
+                  在网盘官网确认上次未创建后，再点击「确认未建链」。
+                </p>
+              ) : null}
               {uncertainItem.id ? (
                 <p className="muted">跳过后，此资源将退出自动补录。</p>
               ) : null}
             </div>
-          ) : run.status !== "completed" ? (
-            <div className="row compact">
-              {run.status === "running" || run.status === "pausing" ? (
+            <div className="share-backfill-action-buttons">
+              {uncertainItem.id ? (
                 <Button
-                  disabled={busy || run.status === "pausing"}
+                  quiet
+                  disabled={busy}
                   onClick={() =>
                     void perform(() =>
-                      ipc("shareBackfill.pause", { runId: run.id }),
+                      ipc("shareBackfill.skip", {
+                        runId: run.id,
+                        itemId: uncertainItem.id,
+                      }),
                     )
                   }
                 >
-                  暂停补录
+                  跳过此资源
                 </Button>
-              ) : (
+              ) : null}
+              {uncertainItem.canConfirmAbsent ? (
                 <Button
-                  primary
-                  disabled={busy || !!runError}
+                  disabled={busy}
                   onClick={() =>
                     void perform(() =>
-                      ipc("shareBackfill.resume", { runId: run.id }),
+                      ipc("shareBackfill.confirmAbsent", {
+                        runId: run.id,
+                        confirmed: true,
+                      }),
                     )
                   }
                 >
-                  继续补录
+                  确认未建链
                 </Button>
-              )}
+              ) : null}
+              <Button
+                primary
+                disabled={busy}
+                onClick={() =>
+                  void perform(() =>
+                    ipc("shareBackfill.recheck", { runId: run.id }),
+                  )
+                }
+              >
+                只读核对
+              </Button>
             </div>
-          ) : null}
-        </section>
-      ) : null}
-      {editable && (!runQuery.loading || run) ? (
-        <section className="share-backfill-setup" aria-label="补录范围">
-          <Field label="补录范围">
-            <Select
-              aria-label="补录范围"
-              value={category}
-              onValueChange={(value) => {
-                setCategory(value);
-                setConfirmed(false);
-              }}
-              items={[
-                { value: "all", label: "该账号的全部分类" },
-                ...categories.map((label) => ({ value: label, label })),
-              ]}
+          </>
+        ) : run && run.status !== "completed" ? (
+          <div className="share-backfill-action-buttons">
+            {run.status === "running" || run.status === "pausing" ? (
+              <Button
+                disabled={busy || run.status === "pausing"}
+                onClick={() =>
+                  void perform(() =>
+                    ipc("shareBackfill.pause", { runId: run.id }),
+                  )
+                }
+              >
+                暂停补录
+              </Button>
+            ) : (
+              <Button
+                primary
+                disabled={busy || !!runError}
+                onClick={() =>
+                  void perform(() =>
+                    ipc("shareBackfill.resume", { runId: run.id }),
+                  )
+                }
+              >
+                继续补录
+              </Button>
+            )}
+          </div>
+        ) : showStart ? (
+          <>
+            <CheckboxField
+              label="我确认有权分享本批资源"
+              checked={confirmed}
+              onChange={(event) => setConfirmed(event.target.checked)}
             />
-          </Field>
-          <QueryError
-            error={preview.error}
-            loading={preview.loading}
-            onRetry={preview.reload}
-          />
-          {preview.loading && !preview.data ? (
-            <LoadingState compact label="正在统计待补录资源…" />
-          ) : null}
-          {preview.data ? (
-            <>
-              <p>
-                已有分享 {preview.data.existing} 项 · 待匹配或建链{" "}
-                {preview.data.pending} 项 · 待核验文件{" "}
-                {preview.data.unavailable} 项
-                {preview.data.skipped
-                  ? ` · 已跳过 ${preview.data.skipped} 项`
-                  : ""}
-              </p>
-              {preview.data.pending ? (
-                <>
-                  <p className="muted">
-                    优先复用本人分享。需要新建时，同账号逐条处理。
-                  </p>
-                  <CheckboxField
-                    label="我确认有权分享本批资源"
-                    checked={confirmed}
-                    onChange={(event) => setConfirmed(event.target.checked)}
-                  />
-                  <Button
-                    primary
-                    disabled={busy || preview.loading || !confirmed}
-                    onClick={() =>
-                      void perform(() =>
-                        ipc("shareBackfill.start", {
-                          ...scope,
-                          confirmed: true,
-                        }),
-                      )
-                    }
-                  >
-                    开始补录
-                  </Button>
-                </>
-              ) : (
-                <Empty compact title="该范围暂无待补录资源" />
-              )}
-            </>
-          ) : null}
-        </section>
-      ) : null}
-    </div>
+            <div className="share-backfill-action-buttons">
+              <Button
+                primary
+                disabled={busy || preview.loading || !confirmed}
+                onClick={() =>
+                  void perform(() =>
+                    ipc("shareBackfill.start", { ...scope, confirmed: true }),
+                  )
+                }
+              >
+                开始补录
+              </Button>
+            </div>
+          </>
+        ) : null}
+      </div>
+    </>
   );
 }
 
-function ShareBackfillIntervalFields({ accountId }: { accountId: string }) {
+function ShareBackfillIntervalFields({
+  accountId,
+  defaultExpanded,
+}: {
+  accountId: string;
+  defaultExpanded: boolean;
+}) {
   const helpId = useId();
+  const labelId = useId();
   const interval = useIpcQuery(
     "shareBackfill.interval",
     { accountId },
@@ -354,7 +422,10 @@ function ShareBackfillIntervalFields({ accountId }: { accountId: string }) {
   const [saved, setSaved] = useState(false);
   const [failure, setFailure] = useState("");
   const current = interval.data ?? shareBackfillIntervalSeconds;
-  const values = draft ?? { min: String(current.min), max: String(current.max) };
+  const values = draft ?? {
+    min: String(current.min),
+    max: String(current.max),
+  };
   const parsed = shareBackfillIntervalInput.safeParse({
     min: values.min ? Number(values.min) : NaN,
     max: values.max ? Number(values.max) : NaN,
@@ -395,53 +466,72 @@ function ShareBackfillIntervalFields({ accountId }: { accountId: string }) {
   };
 
   return (
-    <form
-      className="share-backfill-interval"
-      noValidate
-      onSubmit={(event) => {
-        event.preventDefault();
-        void save();
-      }}
-    >
-      <fieldset
-        className="share-backfill-interval-fields"
-        aria-describedby={helpId}
+    <details className="share-backfill-interval" open={defaultExpanded}>
+      <summary id={labelId}>
+        随机等待
+        {interval.data ? (
+          <span>
+            {current.min === current.max
+              ? current.min
+              : `${current.min}–${current.max}`}{" "}
+            秒
+          </span>
+        ) : null}
+      </summary>
+      <form
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
       >
-        <legend>随机等待</legend>
-        <div className="share-backfill-interval-row">
-          {(["min", "max"] as const).map((field) => (
-            <Field key={field} label={field === "min" ? "最短（秒）" : "最长（秒）"}>
-              <input
-                type="number"
-                min={0}
-                max={shareBackfillMaxIntervalSeconds}
-                step={1}
-                value={values[field]}
-                disabled={disabled}
-                aria-invalid={!!validation}
-                aria-describedby={helpId}
-                onChange={(event) => update(field, event.target.value)}
-              />
-            </Field>
-          ))}
-          <Button type="submit" disabled={disabled || !changed || !parsed.success}>
-            {saving ? "正在保存…" : "保存等待设置"}
-          </Button>
-        </div>
-        <p
-          id={helpId}
-          className={validation ? "share-backfill-interval-error" : "muted"}
-          aria-live="polite"
+        <fieldset
+          className="share-backfill-interval-fields"
+          aria-describedby={helpId}
+          aria-labelledby={labelId}
         >
-          {validation || `${saved ? "已保存。 " : ""}用于新建分享之间的等待，两个值相同即为固定等待。`}
-        </p>
-      </fieldset>
-      <QueryError
-        error={queryError}
-        loading={interval.loading}
-        onRetry={interval.reload}
-      />
-      {failure ? <Notice danger>{failure}</Notice> : null}
-    </form>
+          <div className="share-backfill-interval-row">
+            {(["min", "max"] as const).map((field) => (
+              <Field
+                key={field}
+                label={field === "min" ? "最短（秒）" : "最长（秒）"}
+              >
+                <input
+                  type="number"
+                  min={0}
+                  max={shareBackfillMaxIntervalSeconds}
+                  step={1}
+                  value={values[field]}
+                  disabled={disabled}
+                  aria-invalid={!!validation}
+                  aria-describedby={helpId}
+                  onChange={(event) => update(field, event.target.value)}
+                />
+              </Field>
+            ))}
+            <Button
+              type="submit"
+              disabled={disabled || !changed || !parsed.success}
+            >
+              {saving ? "正在保存…" : "保存等待设置"}
+            </Button>
+          </div>
+          <p
+            id={helpId}
+            className={validation ? "share-backfill-interval-error" : "muted"}
+            aria-live="polite"
+          >
+            {validation ||
+              `${saved ? "已保存。 " : ""}用于新建分享之间的等待，两个值相同即为固定等待。`}
+          </p>
+        </fieldset>
+        <QueryError
+          error={queryError}
+          loading={interval.loading}
+          onRetry={interval.reload}
+        />
+        {failure ? <Notice danger>{failure}</Notice> : null}
+      </form>
+    </details>
   );
 }

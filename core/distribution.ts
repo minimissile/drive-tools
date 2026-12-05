@@ -309,6 +309,7 @@ export class Distribution {
       if (platformId === "yiso") await this.yisoProgressRefresh;
       signal.throwIfAborted();
       await this.scan(platformId, signal);
+      if (platformId === "haisou") this.store.skipHaisouMobileLinks();
       if (platformId === "yiso") {
         this.store.state("yiso", "scanning", "正在筛选无提取码的本人分享…");
         this.changed();
@@ -399,7 +400,9 @@ export class Distribution {
     this.assertIdle(platformId);
     const updated = Number(
       this.db.run(
-        "UPDATE distribution_tasks SET status='ready',message='',updated_at=? WHERE platform_id=? AND status IN ('failed','rejected') AND yiso_has_code=0",
+        `UPDATE distribution_tasks SET status='ready',message='',updated_at=?
+         WHERE platform_id=? AND status IN ('failed','rejected') AND yiso_has_code=0
+           AND (platform_id!='haisou' OR provider!='cmcc')`,
         now(),
         platformId,
       ).changes,
@@ -716,6 +719,8 @@ export class Distribution {
     const code = await this.secrets.get(shareSecretKey(source));
     const current = this.current(task);
     const share = parseShare(source.shareUrl!, code ?? "");
+    if (task.platformId === "haisou" && share.provider === "cmcc")
+      throw new AppError("DISTRIBUTION_DRAFT_UNAVAILABLE", "海搜不接收移动云盘链接。");
     const description = ["free4share", "vde51", "wpfx"].includes(task.platformId)
       ? this.db.get<{ summary: string }>(
           "SELECT summary FROM resources WHERE id=?",

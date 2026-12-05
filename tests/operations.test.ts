@@ -307,10 +307,31 @@ test("批量预检分页未读完、根目录超过100项和重复记录均不�
     }
   }
 });
-test("三级拆分保留浅层文件和空目录，深层目录整体作为节点且不读取第四层", async () => {
+test("拆分只读取所选层级，保留范围内的文件和文件夹", async () => {
   for (const provider of ["quark", "baidu"] as const) {
     const f = await readyTree(provider);
     try {
+      const chapter = provider === "baidu" ? f.ref("章节") : "chapter";
+      const course = provider === "baidu" ? f.ref("课程") : "course";
+      const firstLevel = await preview(f, 1, "all");
+      assert.equal(firstLevel.status, "ready");
+      assert.equal(firstLevel.depth, 1);
+      assert.deepEqual(
+        firstLevel.items.map((i) => i.file.id),
+        ["readme", "course", "empty"],
+      );
+      assert.ok(!f.listed.includes(course));
+
+      const secondLevel = await preview(f, 2, "all");
+      assert.equal(secondLevel.status, "ready");
+      assert.equal(secondLevel.depth, 2);
+      assert.deepEqual(
+        secondLevel.items.map((i) => i.file.id),
+        ["readme", "course", "intro", "chapter", "empty"],
+      );
+      assert.ok(f.listed.includes(course));
+      assert.ok(!f.listed.includes(chapter));
+
       const run = await preview(f);
       assert.equal(run.status, "ready");
       assert.deepEqual(

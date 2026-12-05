@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import type { z } from "zod";
+import { toBuffer } from "qrcode";
 import { AppService, type AppPorts } from "../core/service";
 import { AppError, ServiceHttpError } from "../core/errors";
 import { AiService } from "../core/ai";
@@ -30,6 +31,7 @@ import {
   type WechatRewriteStyleId,
 } from "../shared/wechat-rewrite";
 import { wechatRewriteInstruction } from "../core/wechat/rewrite-styles";
+import { readWechatLocalImage } from "../core/wechat/local-image";
 import { wechatHtml } from "../shared/wechat-markup";
 import type { Account } from "../shared/types";
 
@@ -3137,10 +3139,57 @@ test("公众号资源绑定：拒绝不相干副本，允许复用同一来源�
   }
 });
 
-test("公众号发送：显式确认、本人分享实时核验、同版本幂等，修改后更新同一草稿", async () => {
+test("公众号链接二维码默认关闭，按最终送稿地址生成并可更新尺寸", async () => {
+  const f = await fixture();
+  try {
+    const ready = await f.ready();
+    const finalShare = `${f.drive.ownUrl}?pwd=test`;
+    const guide = "https://example.org/guide?a=1&b=2#details";
+    const body = `${ready.article.body}\n\n[查看说明](${guide})\n\n再次查看 ${guide}`;
+    let current = await f.send(await f.save(ready, { body }));
+    assert.doesNotMatch(f.control.payloads[0].html, /alt="链接二维码"/);
+
+    for (const [size, width] of [
+      ["large", 240],
+      ["small", 144],
+      ["medium", 192],
+    ] as const) {
+      const local = await f.save(current, { linkQr: { enabled: true, size } });
+      current = await f.send(local);
+      assert.equal(current.article.body, local.article.body);
+      const sent = f.control.payloads.at(-1)!;
+      assert.equal(sent.draftId, "900001");
+      const images = [...sent.html.matchAll(/<img src="panxu-media:\/\/wechat\/([^"]+)" alt="链接二维码" width="(\d+)"/g)];
+      assert.deepEqual(images.map((image) => Number(image[2])), [width, width]);
+      assert.doesNotMatch(sent.html, /扫码打开阅读原文/, "阅读原文与正文链接相同只生成一次");
+      for (const [index, url] of [finalShare, guide].entries()) {
+        const { bytes } = await readWechatLocalImage(f.dir, images[index][1]);
+        assert.deepEqual(bytes, await toBuffer(url, { margin: 4, scale: 8 }));
+      }
+    }
+    assert.deepEqual((await f.save(current, { title: "更新标题" })).article.linkQr, {
+      enabled: true,
+      size: "medium",
+    });
+    current = f.app.wechat.get(current.article.id);
+    const disabled = await f.save(current, { linkQr: { enabled: false, size: "medium" } });
+    await f.send(disabled);
+    assert.doesNotMatch(f.control.payloads.at(-1)!.html, /alt="链接二维码"/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("公众号发送：复用已有本人分享核验，不访问网盘，同版本幂等", async (t) => {
   const f = await fixture();
   try {
     let current = await f.ready();
+    const driveLogin = t.mock.method(f.drive, "identity", async () => {
+      throw new Error("送稿不应登录网盘");
+    });
+    const shareCheck = t.mock.method(f.drive, "verifyShare", async () => {
+      throw new Error("送稿不应查询网盘分享");
+    });
     await assert.rejects(
       f.app.invoke("wechat.send", {
         id: current.article.id,
@@ -3179,12 +3228,14 @@ test("公众号发送：显式确认、本人分享实时核验、同版本幂�
       accountId: f.publisher.id,
       url: updated.article.remote?.url,
     });
+    assert.equal(driveLogin.mock.callCount(), 0);
+    assert.equal(shareCheck.mock.callCount(), 0);
   } finally {
     await f.cleanup();
   }
 });
 
-test("公众号发送：过期版本、外来链接、被改提取码和失效本人分享均不提交", async () => {
+test("公众号发送：过期版本、外来链接、被改提取码和已知失效分享均不提交", async () => {
   const f = await fixture();
   try {
     let current = await f.ready();
@@ -3204,7 +3255,11 @@ test("公众号发送：过期版本、外来链接、被改提取码和失效�
     await assert.rejects(f.send(current), { code: "WECHAT_CONTENT" });
     current = await f.save(current, { body: old.article.body });
     f.drive.ownValid = false;
-    await assert.rejects(f.send(current), { code: "WECHAT_SHARE_INVALID" });
+    const [check] = await f.invoke("copies.check", {
+      copyIds: [current.article.links[0].copyId!],
+    });
+    assert.equal(check.status, "invalid");
+    await assert.rejects(f.send(current), { code: "OWNERSHIP_UNVERIFIED" });
     assert.equal(f.control.writes, 0);
   } finally {
     await f.cleanup();
@@ -3681,7 +3736,7 @@ test("首次发送可选择公众号，发送后绑定；新一稿可以选择�
   }
 });
 
-test("公众号发送：处理中拒绝同篇并发操作，提交前再次核验分享变化", async () => {
+test("公众号发送：处理中拒绝同篇并发操作，提交前校验本地提取码变化", async () => {
   const f = await fixture();
   try {
     const current = await f.ready();
@@ -3703,9 +3758,9 @@ test("公众号发送：处理中拒绝同篇并发操作，提交前再次核�
       f.invoke("wechat.format", { id: current.article.id }),
       { code: "WECHAT_BUSY" },
     );
-    f.drive.ownValid = false;
+    await f.app.secrets.set(`share:${current.article.links[0].copyId!}`, "next");
     release();
-    await assert.rejects(sending, { code: "WECHAT_SHARE_INVALID" });
+    await assert.rejects(sending, { code: "WECHAT_LINK_CHANGED" });
     assert.equal(f.control.writes, 0);
     assert.equal(f.app.wechat.isBusy, false);
   } finally {
@@ -4801,7 +4856,7 @@ test("冰蓝模板通过能力列表、保存、新稿继承和微信交付全�
   const f = await fixture();
   try {
     const current = await f.ready();
-    assert.deepEqual(current.supportedTemplates, ["classic", "ice-blue"]);
+    assert.deepEqual(current.supportedTemplates, ["classic", "ice-blue", "warm-gold"]);
     const saved = await f.save(current, { templateId: "ice-blue" });
     assert.equal(saved.article.body, current.article.body);
     const sent = await f.send(saved);
@@ -4819,6 +4874,29 @@ test("冰蓝模板通过能力列表、保存、新稿继承和微信交付全�
     assert.equal(clone.article.templateId, "ice-blue");
     assert.equal(clone.article.body, sent.article.body);
     assert.equal(f.control.aiCalls.length, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("暖金模板随稿保存并用于模拟送稿，继承时保持稿件内容", async () => {
+  const f = await fixture();
+  try {
+    const current = await f.ready();
+    const saved = await f.save(current, { templateId: "warm-gold" });
+    const sent = await f.send(saved);
+    assert.equal(sent.article.stage, "synced");
+    assert.equal(sent.article.body, current.article.body);
+    const outgoing = f.control.payloads.at(-1)!;
+    assert.match(outgoing.html, /border:1px solid #ffd99c/);
+    assert.match(outgoing.html, /max-width:440px[^"]*background-color:#faf7ef/);
+    assert.equal(outgoing.sourceUrl, `${f.drive.ownUrl}?pwd=test`);
+    const next = await f.invoke("wechat.newEdition", {
+      id: sent.article.id,
+      revision: sent.article.revision,
+      requestId: randomUUID(),
+    });
+    assert.equal(next.article.templateId, "warm-gold");
   } finally {
     await f.cleanup();
   }

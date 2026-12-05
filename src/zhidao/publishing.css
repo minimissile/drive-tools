@@ -76,3 +76,12 @@
 .publish-audit-record small {
   color: var(--muted);
 }
+.publish-audit:has(+ .publish-tieba-receipts) {
+  margin-bottom: 0;
+}
+.publish-audit + .publish-tieba-receipts {
+  border-top: 0;
+}
+.publish-tieba-receipts .publish-audit-record .button {
+  margin-inline-start: auto;
+}

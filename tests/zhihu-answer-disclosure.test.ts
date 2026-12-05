@@ -121,7 +121,7 @@ const modernSettings = `
         control.setAttribute('aria-expanded', 'true');
         const list = document.createElement('div');
         list.setAttribute('role', 'listbox');
-        list.innerHTML = '<button role="option">包含 AI 辅助创作</button>';
+        list.innerHTML = '<button role="option">包含 AI 辅助创作 <span>作者对内容负责</span></button>';
         list.firstChild.onclick = () => {
           control.textContent = '包含 AI 辅助创作';
           control.setAttribute('aria-expanded', 'false');

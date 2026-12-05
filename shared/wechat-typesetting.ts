@@ -1,12 +1,17 @@
 import { providerSpecs } from "./providers";
-import { getWechatTemplate, type WechatTemplateId } from "./wechat-templates";
+import {
+  getWechatTemplate,
+  type WechatTemplate,
+  type WechatTemplateId,
+} from "./wechat-templates";
 import { layoutWechatTemplate } from "./wechat-template-layout";
 import {
   wechatResourceCard,
   wechatResourceCards,
 } from "./wechat-resource-cards";
 
-export const wechatTypesettingVersion = 9;
+export const wechatTypesettingVersion = 10;
+type HeadingTag = keyof NonNullable<WechatTemplate["headingDetails"]>;
 
 function providerName(url: URL) {
   if (url.hostname === "yun.139.com") return "移动云盘";
@@ -36,10 +41,8 @@ export function typesetWechatHtml(
     combineShareCodes?: boolean;
   } = {},
 ) {
-  const { bodyStyle, styles, resource, sectionLayout } = getWechatTemplate(
-    options.templateId,
-    options.templateVersion,
-  );
+  const { bodyStyle, styles, resource, sectionLayout, headingDetails } =
+    getWechatTemplate(options.templateId, options.templateVersion);
   if (options.compactLists !== false)
     html = html.replace(
       /<(ul|ol)([^>]*)>([\s\S]*?)<\/\1>/g,
@@ -122,5 +125,18 @@ export function typesetWechatHtml(
         ? tag
         : `<${name}${attributes} style="${styles[name]}">`,
   );
-  return `<section style="${bodyStyle}">${sectionLayout ? layoutWechatTemplate(styled, sectionLayout) : styled}</section>`;
+  const withHeadingDetails = headingDetails
+    ? styled.replace(
+        /(<(h[2-6])\b[^>]*>)([\s\S]*?)(<\/\2>)/g,
+        (heading, opening: string, tag: HeadingTag, content: string, closing: string) => {
+          const details = headingDetails[tag];
+          if (!details) return heading;
+          const label = details.label
+            ? `<span style="${details.label}">${content}</span>`
+            : content;
+          return `${opening}${details.decoration ?? ""}${label}${closing}`;
+        },
+      )
+    : styled;
+  return `<section style="${bodyStyle}">${sectionLayout ? layoutWechatTemplate(withHeadingDetails, sectionLayout) : withHeadingDetails}</section>`;
 }

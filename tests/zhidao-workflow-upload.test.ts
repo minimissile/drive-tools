@@ -9,8 +9,9 @@ import {
   publishingSelectionRevision,
   publishingTaskName,
 } from "../shared/zhidao-workflow";
+import accessReplay from "./fixtures/zhidao-resource-access-replay.json";
 
-async function readyFixture(count = 3) {
+async function readyFixture(count = 3, accessFormat = false) {
   const f = await publishingFixture();
   try {
     let account = await f.invoke("account.add", {
@@ -61,7 +62,11 @@ async function readyFixture(count = 3) {
       link: "https://pan.baidu.com/s/fixture-source",
       category: "效率办公",
       summary: "包含表格整理、数据核对和月报练习。",
-      keywords: ["表格整理", "数据核对", "月报练习"].slice(0, count),
+      ...(accessFormat ? {
+        ...accessReplay.resource,
+        image: "https://img.example.com/jingwu.jpg?width=480&height=720",
+      } : {}),
+      keywords: (accessFormat ? accessReplay.resource.keywords : ["表格整理", "数据核对", "月报练习"]).slice(0, count),
     };
     const [plan] = f.service.zhidaoWorkflow.planMany([resource]);
     f.service.db.setSetting(`zhidao-publishing-resource:${plan.id}`, {
@@ -72,13 +77,18 @@ async function readyFixture(count = 3) {
         status: "completed",
         targets: [],
         drafts: [],
+        ...(accessFormat ? { answerFormat: "resource-access" } : {}),
       },
-      rows: resource.keywords.map((keyword) => ({
+      rows: resource.keywords.map((keyword, index) => ({
         id: randomUUID(),
         keyword,
         relatedKeywords: [],
-        question: `${keyword}材料的百度网盘链接在哪？`,
-        answer: `<p>这些办公材料包括${keyword}，可以结合现有表格和月报练习安排使用。</p>`,
+        question: accessFormat
+          ? accessReplay.drafts[index].question
+          : `${keyword}材料的百度网盘链接在哪？`,
+        answer: accessFormat
+          ? accessReplay.drafts[index].introduction
+          : `<p>这些办公材料包括${keyword}，可以结合现有表格和月报练习安排使用。</p>`,
         reviewed: true,
       })),
     });
@@ -103,6 +113,30 @@ async function readyFixture(count = 3) {
     throw error;
   }
 }
+
+test("网盘获取模板模拟上传保留完整访问链接和资源配图", async () => {
+  const f = await readyFixture(3, true);
+  try {
+    const run = await f.submit();
+    await f.service.zhidao.settled(run.id);
+    const uploads = f.events.filter((event) => event.type === "upload");
+    assert.equal(uploads.length, 1);
+    const rows = uploads[0].rows;
+    assert.ok(rows);
+    assert.deepEqual(
+      rows.slice(1),
+      publishingRowsWithLinks(f.record).map(({ question, answer }) => ["", question, answer]),
+    );
+    assert.ok(rows.slice(1).every(([, , answer]) =>
+      answer.includes("<strong>点击链接获取完整素材：</strong>") &&
+      /https:\/\/pan\.baidu\.com\/s\/[^"]+\?pwd=/u.test(answer),
+    ));
+    const image = '<img src="https://img.example.com/jingwu.jpg?width=480&amp;height=720"';
+    assert.ok(rows.slice(1).every(([, , answer]) => answer.includes(image)));
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test("五步真实组装：3条问答直接生成一份表格上传一次，重复调用及刷新返回同一任务", async () => {
   const f = await readyFixture();

@@ -5,7 +5,12 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
-import { compactDistributionRecords, migrateDistribution } from "./distribution/migration";
+import {
+  compactDistributionRecords,
+  legacyDistributionShareIndexes,
+  migrateDistribution,
+  repairDistributionShareHistory,
+} from "./distribution/migration";
 import { migrateTiebaAutocare } from "./tieba-autocare/migration";
 import { migrateTiebaParticipation } from "./tieba-participation/migration";
 import { migrateTiebaAutomation } from "./tieba-automation/migration";
@@ -13,6 +18,7 @@ import { migrateTiebaTopics } from "./tieba-topics/migration";
 import { migrateTiebaInsights } from "./tieba-insights/migration";
 import { migrateTiebaDiscoveryArchive, migrateTiebaTrafficArchive } from "./tieba-resource-discovery/archive";
 import { compactTiebaDiscoveryPaths } from "./tieba-resource-discovery/migration";
+import { migrateWeiboCollection } from "./weibo/collection-store";
 import { migrateTiebaOldTraffic } from "./tieba-resource-discovery/old-traffic";
 import { migrateTiebaOldResources, migrateTiebaOldResourceAdmission } from "./tieba-resource-discovery/old-resource";
 import { migrateTiebaForumCache } from "./tieba/forum-cache";
@@ -28,7 +34,7 @@ import {
 export const now = () => new Date().toISOString();
 export const id = (prefix: string) => `${prefix}_${randomUUID()}`;
 export const json = (v: unknown) => JSON.stringify(v);
-export const databaseSchemaVersion = 57;
+export const databaseSchemaVersion = 59;
 export const parseJson = <T>(value: unknown, fallback: T): T => {
   try {
     return JSON.parse(String(value)) as T;
@@ -96,12 +102,44 @@ export class Database {
     if (version > databaseSchemaVersion)
       throw new Error("数据库来自更新版本，请升级盘序后打开。");
     if (version === databaseSchemaVersion) return;
+    if (version === 58) {
+      const legacyIndexes = legacyDistributionShareIndexes(this.db);
+      if (!legacyIndexes.length) {
+        this.db.exec("PRAGMA user_version=59;");
+        return;
+      }
+      if (this.path !== ":memory:") {
+        const backup = `${this.path}.before-v59-${randomUUID()}.bak`;
+        this.db.prepare("VACUUM INTO ?").run(backup);
+        chmodSync(backup, 0o600);
+      }
+      // The child tables keep referencing distribution_tasks during its atomic replacement.
+      this.db.exec("PRAGMA foreign_keys=OFF;");
+      try {
+        this.transaction(() => {
+          repairDistributionShareHistory(this.db, legacyIndexes);
+          this.db.exec("PRAGMA user_version=59;");
+        });
+      } finally {
+        this.db.exec("PRAGMA foreign_keys=ON;");
+      }
+      return;
+    }
+    if (version === 57) {
+      this.transaction(() => {
+        migrateWeiboCollection(this.db);
+        this.db.exec("PRAGMA user_version=58;");
+      });
+      this.migrate(false);
+      return;
+    }
     if (version === 56) {
       this.transaction(() => {
         if (!this.get("SELECT 1 FROM pragma_table_info('distribution_tasks') WHERE name='yiso_has_code'"))
           this.db.exec("ALTER TABLE distribution_tasks ADD COLUMN yiso_has_code INTEGER NOT NULL DEFAULT 0;");
         this.db.exec("PRAGMA user_version=57;");
       });
+      this.migrate(false);
       return;
     }
     if (version === 55) {

@@ -14,6 +14,7 @@ import type {
   TiebaOldTrafficView,
   TiebaOldResourceFilter,
   TiebaTrafficPostsView,
+  TiebaTrafficPublishedBefore,
   TiebaTrafficSort,
   TiebaTrafficSortDirection,
   TiebaDiscoveryRefresh,
@@ -104,6 +105,11 @@ const logsKey = "tieba.resourceDiscovery.logs";
 const trafficResourceMarkKey = (id: string) => `tieba.resourceDiscovery.resourceRecorded:${id}`;
 const additionalForumsPerScan = 3;
 const recentPagesPerForum = 3;
+const forumListPageSize = 20;
+const recentPageLimit = Math.max(
+  recentPagesPerForum,
+  Math.ceil(tiebaForumNoResourceLimit / forumListPageSize),
+);
 const recentGrowthPageSize = 50;
 const recentGrowthProbesPerRun = 12;
 const recentGrowthDetailReadsPerSurvey = 20;
@@ -403,6 +409,8 @@ export class TiebaResourceDiscovery {
       oldResourceReady: true,
       oldResourceAdmission: true,
       trafficDeleteSupported: true,
+      trafficSearchSupported: true,
+      trafficPublishedBeforeSupported: true,
       oldResourcePending: rules.oldResourceCheckEnabled ? pendingOldResourceCount(this.db) : 0,
       historyProgress: this.historyProgress,
       filterAudit: this.filterAudit.summary(),
@@ -452,8 +460,10 @@ export class TiebaResourceDiscovery {
     resource: TiebaOldResourceFilter,
     sort: TiebaTrafficSort = "archivedAt",
     direction: TiebaTrafficSortDirection = "desc",
+    query = "",
+    publishedBefore: TiebaTrafficPublishedBefore = "all",
   ) {
-    const result = trafficPostsPage(this.db, page, this.rules(), view, resource, sort, direction);
+    const result = trafficPostsPage(this.db, page, this.rules(), view, resource, sort, direction, query, publishedBefore, this.now());
     if (!result.items.length) return result;
     const keys = result.items.map(({ id }) => trafficResourceMarkKey(id));
     const marked = new Set(this.db.all<{ key: string }>(
@@ -1771,7 +1781,12 @@ export class TiebaResourceDiscovery {
         const checked = scanForumResourcePage(result.threads, contiguous ? resourceScan : undefined);
         resourceScan = checked.progress;
         skipped = checked.skip;
-        const accepted = { ...result, threads: checked.threads };
+        const accepted = {
+          ...result,
+          threads: checked.threads,
+          noResourceClues: checked.progress.misses > 0 &&
+            checked.progress.misses === checked.progress.recentIds.length,
+        };
         ingestForumPage(source, accepted);
         return accepted;
       };
@@ -1779,7 +1794,8 @@ export class TiebaResourceDiscovery {
       let recentPages = 0;
       let historyStart: number | undefined;
       let firstPage: Awaited<ReturnType<typeof readPage>>;
-      for (let page = 1; page <= recentPagesPerForum; page++) {
+      // Allow the full threshold to be reached when the recent list has no clues.
+      for (let page = 1; page <= recentPageLimit; page++) {
         const result = await readPage(page);
         if (!result) {
           if (page === 1) this.log(`「${source.name}」暂未读取到，继续下一项`);
@@ -1791,6 +1807,7 @@ export class TiebaResourceDiscovery {
         historyStart = result.hasMore ? page + 1 : undefined;
         if (
           skipped || !historyStart ||
+          (page >= recentPagesPerForum && !result.noResourceClues) ||
           result.threads.every(
             (post) => post.publishedAt && !recent(post, this.now(), lookback) &&
               !growthCandidate(post, this.now()),
@@ -1816,7 +1833,7 @@ export class TiebaResourceDiscovery {
         // A busy forum can place the entire growth window well beyond the hot pages.
         source.recentGrowthSampleAt = this.now();
         let low = 1;
-        let high = Math.max(1, Math.ceil(firstPage.totalPages * 20 / recentGrowthPageSize));
+        let high = Math.max(1, Math.ceil(firstPage.totalPages * forumListPageSize / recentGrowthPageSize));
         let page = Math.min(high, source.recentGrowthPage ?? Math.floor((low + high) / 2));
         let found: Awaited<ReturnType<typeof queryTiebaAnalysisForumPosts>> | undefined;
         let interrupted = false;

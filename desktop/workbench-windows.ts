@@ -9,7 +9,6 @@ import {
   type DevSession,
   type OpenDevSession,
 } from "../shared/dev-sessions";
-import { tiebaAnalysisTitle, tiebaAnalysisWindowId } from "../shared/workbench-windows";
 
 export type WorkbenchWindowIdentity = Pick<DevSession, "id"> &
   Partial<Pick<DevSession, "status" | "createdAt">>;
@@ -43,10 +42,8 @@ export class WorkbenchWindows {
   }
   add(window: BrowserWindow, info: DevSession) {
     this.entries.set(info.id, { window, info });
-    if (this.labeled || info.id === tiebaAnalysisWindowId) {
-      const title = () => this.labeled
-        ? devSessionTitle(this.info(info.id))
-        : `盘序 · ${tiebaAnalysisTitle}`;
+    if (this.labeled) {
+      const title = () => devSessionTitle(this.info(info.id));
       window.setTitle(title());
       window.on("page-title-updated", (event) => {
         event.preventDefault();
@@ -128,11 +125,6 @@ export class WorkbenchWindows {
     window.show();
     window.focus();
     return true;
-  }
-  focusIfOpen(id: string) {
-    const entry = this.entries.get(id);
-    if (!entry || entry.window.isDestroyed()) return false;
-    return this.focus(id);
   }
   close(id: string) {
     this.info(id);

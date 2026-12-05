@@ -65,6 +65,7 @@ export const findEnvironmentPage = async (
   role: ManagedPageRole = "interactive",
   createPage: () => Promise<Page> = () => context.newPage(),
   reuseAddress: boolean | ((page: Page) => boolean) = false,
+  beforeNavigation?: (page: Page) => Promise<void>,
 ): Promise<Page> => {
   const ledger = pageLedger(context);
   const pending = ledger.pending.get(key);
@@ -127,6 +128,7 @@ export const findEnvironmentPage = async (
         navigationStatus: undefined as number | undefined,
       };
       await recordManagedPage(context, page, record);
+      await beforeNavigation?.(page);
       const navigation = await page.goto(url, {
         waitUntil: "domcontentloaded",
         timeout: 30000,

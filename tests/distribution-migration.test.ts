@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Database, databaseSchemaVersion } from "../core/database";
+import { legacyDistributionShareIndexes } from "../core/distribution/migration";
 import { DistributionStore } from "../core/distribution/store";
 import { distributionNoteLimit } from "../shared/distribution";
 
@@ -16,6 +17,10 @@ test("分发历史瘦身保留进度、去重、当前结果和核对依据", as
     db = new Database(path);
     const at = new Date().toISOString();
     db.db.exec(`
+      DROP TABLE weibo_collection_samples;
+      DROP TABLE weibo_collection_members;
+      DROP TABLE weibo_collected_posts;
+      DROP TABLE weibo_collection_jobs;
       DROP INDEX distribution_task_batch;
       ALTER TABLE distribution_tasks DROP COLUMN result_reference;
       CREATE TABLE distribution_events(id INTEGER PRIMARY KEY,task_id TEXT NOT NULL REFERENCES distribution_tasks(id),
@@ -167,6 +172,99 @@ test("分发历史瘦身保留进度、去重、当前结果和核对依据", as
       ).length,
       1,
     );
+  } finally {
+    db?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("97 盘搜迁移旧分享约束后可入队换链，保留历史提交与唯一去重", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "panxu-distribution-rebind-"));
+  const path = join(dir, "library.db");
+  const platformId = "pansoo97";
+  const share = {
+    sourceRow: 1,
+    shareRecordId: "copy:source",
+    resourceId: "resource",
+    copyId: "source",
+    splitItemId: null,
+    title: "资源",
+    category: "",
+    tagsJson: "[]",
+    provider: "quark",
+    shareUrl: "https://pan.quark.cn/s/oldLink",
+    shareId: "oldLink",
+    shareVersion: 1,
+    eligible: 1,
+  };
+  const replacement = {
+    ...share,
+    shareUrl: "https://pan.quark.cn/s/newLink",
+    shareId: "newLink",
+    shareVersion: 2,
+  };
+  let db: Database | undefined;
+  try {
+    db = new Database(path);
+    const table = db.get<{ sql: string }>("SELECT sql FROM sqlite_schema WHERE name='distribution_tasks'")!.sql;
+    const indexes = db.all<{ sql: string }>(
+      "SELECT sql FROM sqlite_schema WHERE tbl_name='distribution_tasks' AND type='index' AND sql IS NOT NULL",
+    );
+    db.db.exec("DROP TABLE distribution_tasks;");
+    db.db.exec(table.replace(/\)\s*$/, ", UNIQUE(platform_id,share_record_id))"));
+    for (const { sql } of indexes) db.db.exec(sql);
+    db.db.exec("PRAGMA user_version=58;");
+
+    let store = new DistributionStore(db);
+    store.recover();
+    store.sync(share, platformId);
+    const oldTask = store.findByShareKey(platformId, "quark:oldLink")!;
+    const batchId = store.createBatch(platformId, [oldTask]);
+    store.sent(batchId, [oldTask]);
+    store.finishBatch(batchId, [oldTask], "submitted", "官网已接收", "original-receipt");
+    const submitted = store.get(oldTask.id);
+    assert.equal(legacyDistributionShareIndexes(db.db).length, 1);
+    assert.throws(
+      () => db!.transaction(() => store.sync(replacement, platformId)),
+      /UNIQUE constraint failed: distribution_tasks\.platform_id, distribution_tasks\.share_record_id/,
+    );
+    db.close();
+    db = undefined;
+
+    db = new Database(path);
+    assert.equal(legacyDistributionShareIndexes(db.db).length, 0);
+    assert.equal(db.get<{ foreign_keys: number }>("PRAGMA foreign_keys")?.foreign_keys, 1);
+    assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+    store = new DistributionStore(db);
+    assert.deepEqual(store.get(oldTask.id), submitted);
+    assert.equal(store.batches(platformId, 1).items[0].receipt, "original-receipt");
+    assert.equal(db.get<{ n: number }>("SELECT COUNT(*) n FROM distribution_attempts WHERE task_id=?", oldTask.id)?.n, 1);
+    db.transaction(() => store.sync(replacement, platformId));
+    db.transaction(() => store.sync(replacement, platformId));
+    const newTask = store.findByShareKey(platformId, "quark:newLink")!;
+    assert.equal(newTask.status, "ready");
+    assert.notEqual(newTask.id, oldTask.id);
+    assert.deepEqual(
+      db.all<{ task_id: string; active: number }>(
+        "SELECT task_id,active FROM distribution_task_sources WHERE platform_id=? AND share_record_id=? ORDER BY active",
+        platformId,
+        share.shareRecordId,
+      ).map(({ task_id, active }) => [task_id, active]),
+      [[oldTask.id, 0], [newTask.id, 1]],
+    );
+    const stats = store.summary().find(({ platform }) => platform.id === platformId)!;
+    assert.deepEqual([stats.delivered, stats.pending, stats.total], [1, 1, 2]);
+    assert.equal(store.list({ platformId, status: "all", query: "", page: 1 }).items
+      .find(({ id }) => id === oldTask.id)?.reference, "original-receipt");
+    assert.throws(
+      () => db!.run("UPDATE distribution_tasks SET share_key='quark:oldLink' WHERE id=?", newTask.id),
+      /UNIQUE constraint failed: distribution_tasks\.platform_id, distribution_tasks\.share_key/,
+    );
+    assert.throws(
+      () => db!.run("UPDATE distribution_task_sources SET active=1 WHERE task_id=?", oldTask.id),
+      /UNIQUE constraint failed: distribution_task_sources\.platform_id, distribution_task_sources\.share_record_id/,
+    );
+    assert.equal((await readdir(dir)).filter((name) => name.startsWith("library.db.before-v59-")).length, 1);
   } finally {
     db?.close();
     await rm(dir, { recursive: true, force: true });

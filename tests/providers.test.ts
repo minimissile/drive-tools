@@ -331,3 +331,46 @@ test("百度分享记录兼容shareId字段，核验提取码后才能恢复私�
     await f.cleanup();
   }
 });
+
+test("百度批量补录继续查找后续分享页，分页缺失时不会当作不存在", async () => {
+  const f = await fixture();
+  try {
+    const own = { ...file, id: "12345" };
+    const found = {
+      shareId: 9988,
+      fsIds: [12345],
+      shortlink: "https://pan.baidu.com/s/1mine",
+      status: 0,
+      public: 1,
+    };
+    let missingPage = false;
+    const pages: string[] = [];
+    const adapter = new BaiduProvider({
+      async text() { return ""; },
+      async json(_account, raw) {
+        const url = new URL(raw);
+        if (url.pathname === "/api/gettemplatevariable")
+          return { errno: 0, result: { uk: 777, bdstoken: "token" } };
+        assert.equal(url.pathname, "/share/record");
+        const page = url.searchParams.get("page")!;
+        pages.push(page);
+        return {
+          errno: 0,
+          total: 2,
+          list: page === "1"
+            ? [{ ...found, shareId: 9987, fsIds: [8888] }]
+            : missingPage ? [] : [found],
+        };
+      },
+    });
+    assert.equal((await adapter.findOwnShare(f.account, [own], { complete: true }))?.id, "9988");
+    assert.deepEqual(pages, ["1", "2"]);
+    missingPage = true;
+    await assert.rejects(
+      adapter.findOwnShare(f.account, [own], { complete: true }),
+      { code: "INCOMPLETE_SHARE_HISTORY" },
+    );
+  } finally {
+    await f.cleanup();
+  }
+});

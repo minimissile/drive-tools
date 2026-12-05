@@ -155,7 +155,8 @@ export const defaultTiebaDiscoveryRules: Readonly<TiebaDiscoveryRules> = {
 };
 
 export const tiebaDiscoveryPageSize = 10;
-export const tiebaForumNoResourceLimit = 50;
+export const tiebaForumNoResourceLimit = 100;
+export const tiebaTrafficSearchLimit = 200;
 export const tiebaDiscoveryRecycleLimit = 500;
 export type TiebaDiscoveryRecycleSource = "potential" | "pending" | "traffic";
 export interface TiebaDiscoveryRecycledPost {
@@ -198,10 +199,14 @@ export const tiebaOldTrafficPageSchema = tiebaDiscoveryPotentialPageSchema.exten
 });
 export type TiebaOldTrafficView = z.output<typeof tiebaOldTrafficPageSchema>["view"];
 export type TiebaOldResourceFilter = z.output<typeof tiebaOldTrafficPageSchema>["resource"];
+export const tiebaTrafficPublishedBeforeSchema = z.enum(["all", "7d", "1m", "6m"]);
+export type TiebaTrafficPublishedBefore = z.infer<typeof tiebaTrafficPublishedBeforeSchema>;
 export const tiebaTrafficPostsPageSchema = tiebaOldTrafficPageSchema.extend({
   view: z.enum(["all", "high", "screened", "qualified"]).default("all"),
   sort: z.enum(["archivedAt", "views", "lifetimeDailyViews", "dailyAddedViews"]).default("archivedAt"),
   direction: z.enum(["asc", "desc"]).default("desc"),
+  query: z.string().trim().max(tiebaTrafficSearchLimit).default(""),
+  publishedBefore: tiebaTrafficPublishedBeforeSchema.default("all"),
 });
 export type TiebaTrafficPostsView = z.output<typeof tiebaTrafficPostsPageSchema>["view"];
 export type TiebaTrafficSort = z.output<typeof tiebaTrafficPostsPageSchema>["sort"];
@@ -322,6 +327,8 @@ export interface TiebaDiscoverySnapshot {
   oldResourceReady?: boolean;
   oldResourceAdmission?: boolean;
   trafficDeleteSupported?: boolean;
+  trafficSearchSupported?: boolean;
+  trafficPublishedBeforeSupported?: boolean;
   oldResourcePending?: number;
   historyProgress?: TiebaHistoryProgress;
   filterAudit?: TiebaDiscoveryFilterAuditSummary | null;

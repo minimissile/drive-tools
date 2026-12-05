@@ -1,4 +1,4 @@
-import { useId, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useEffect, useId, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { BarChart3, Search } from "lucide-react";
 import { z } from "zod";
 import { tiebaPostExposure, type TiebaAnalysisPage } from "../../shared/tieba-analysis";
@@ -6,6 +6,7 @@ import { ipc } from "../api/client";
 import { useIpcQuery } from "../api/useIpcQuery";
 import { useLocalDraft } from "../hooks/useLocalDraft";
 import { useAppData } from "../state";
+import { useTaskFocus } from "../tasks/TaskFocus";
 import { ClearableField } from "../ui/ClearableField";
 import {
   Button,
@@ -57,12 +58,19 @@ export default function TiebaAnalysis() {
 
 function AnalysisWorkspace({ workspace }: { workspace: string }) {
   const user = useRef<AnalysisHandle>(null);
+  const { focus, consume } = useTaskFocus();
   const [rulesOpen, setRulesOpen] = useState(false);
   const selection = useLocalDraft<z.infer<typeof modeSchema>>(
     `tieba-analysis-mode:${workspace}`,
     { mode: "user" },
     modeSchema.parse,
   );
+  const { update: selectMode } = selection;
+  useEffect(() => {
+    if (focus?.kind !== "tieba-discovery") return;
+    selectMode({ mode: "discovery" });
+    consume();
+  }, [focus, consume, selectMode]);
   const discovery = useIpcQuery("tieba.discovery.snapshot", undefined, {
     enabled: rulesOpen || selection.value.mode === "discovery",
     keepPrevious: true,

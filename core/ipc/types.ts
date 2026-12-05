@@ -79,6 +79,8 @@ export interface HandlerServices {
   resourceAnswers: import("../resource-answers").ResourceAnswers;
   weiboPosts: import("../weibo/posts").WeiboPosts;
   weiboWorkspace: import("../weibo/workspace").WeiboWorkspace;
+  weiboCollection: import("../weibo/collection").WeiboCollection;
+  weiboDiscovery: import("../weibo/discovery").WeiboDiscovery;
   weiboStatistics: import("../weibo/statistics").WeiboStatistics;
   weibo: import("../weibo/marketing").WeiboMarketing;
   csdn: import("../csdn/workflow").CsdnWorkflows;

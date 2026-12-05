@@ -131,6 +131,7 @@ export const csdnOperations: WorkbenchEntry[] = [
   },
 ];
 export const weiboOperations: WorkbenchEntry[] = [
+  { page: "weibo-collection", title: "微博数据采集", description: "自动发现资源帖与博主，持续采集网盘链接和互动数据", Icon: Radar },
   { page: "weibo-marketing", title: "微博内容", description: "按账号管理选题、草稿、发布与数据复盘", Icon: Send },
 ];
 export const bilibiliOperations: WorkbenchEntry[] = [
@@ -150,7 +151,7 @@ export const tiebaOperations: WorkbenchEntry[] = [
   {
     page: "tieba-analysis",
     title: "贴吧数据分析",
-    description: "在独立窗口查询贴吧帖子、浏览量和发现结果",
+    description: "查询贴吧帖子、浏览量和互动数据，查看资源发现结果",
     Icon: ChartNoAxesCombined,
   },
 ];

@@ -10,6 +10,9 @@ import type {
 } from "../../shared/zhidao-workflow";
 import {
   publishingQuestionIssue,
+  publishingRecordQuestionIssue,
+  publishingCanAdoptAccessFormat,
+  publishingTextKey,
   publishingQuestionLimit,
   publishingContentReviewed,
   publishingLinkIssue,
@@ -17,7 +20,7 @@ import {
   publishingRowsWithLinks,
   publishingSelectionRevision,
   publishingCanKeepDrafts,
-  publishingIsSuggestion,
+  publishingSuggestedCorrections,
   publishingSearchProviders,
 } from "../../shared/zhidao-workflow";
 import {
@@ -40,8 +43,8 @@ import { publicationWorkbook } from "./publishing";
 import {
   generatePublishingBatch,
   publishingDraftBatches,
-  publishingTextKey,
   planPublishingTopics,
+  previewPublishingTitles,
   reviewPublishingDrafts,
   savedFailedPublishingPlan,
 } from "./publishing-generation";
@@ -917,27 +920,38 @@ export class ZhidaoPublishingWorkflow {
         record.generation.status !== "completed" &&
         !optimize &&
         !expand;
-      const correcting =
-        optimize &&
-        record.generation?.status === "failed" &&
-        record.generation.validation?.status === "failed" &&
-        record.generation.topics?.length;
+      const previousGeneration = record.generation;
+      const previousReview = previousGeneration?.validation;
+      const adoptAccessFormat =
+        !previousGeneration?.answerFormat &&
+        publishingCanAdoptAccessFormat(record) &&
+        (!record.rows.length || optimize);
+      const replan = expand || (adoptAccessFormat && !!record.rows.length);
+      const corrections =
+        optimize && !expand && !adoptAccessFormat
+          ? previousGeneration?.status === "failed" && previousGeneration.topics?.length && previousReview?.status === "failed"
+            ? previousReview.issues
+            : publishingSuggestedCorrections(record)
+          : [];
       const savedPlan =
         record.contentFirst && resuming
           ? savedFailedPublishingPlan(this.d.repo.db, record)
           : undefined;
-      if (correcting) {
+      if (corrections.length) {
         this.d.ai.assertTextConfigured("copy");
         const previous = record.generation!;
-        const failed = new Set(
-          previous.validation!.issues.map((issue) => issue.index),
-        );
+        const failed = new Set(corrections.map((issue) => issue.index));
         // Keep the plan, successful batches and review feedback. An explicit
         // correction only regenerates rejected targets, then reviews all rows.
         record.generation = {
           ...previous,
           id: randomUUID(),
           status: "running",
+          validation: {
+            status: "failed",
+            issues: corrections,
+            suggestions: previousReview?.suggestions,
+          },
           drafts: previous.drafts.filter((draft) => !failed.has(draft.index)),
           rejectedDrafts: [...failed].flatMap((index) => {
             const draft =
@@ -971,20 +985,22 @@ export class ZhidaoPublishingWorkflow {
         ).flatMap((_, index) => (record.rows[index]?.reviewed ? [] : [index]));
         if (!targets.length && record.rows.length) return record;
         this.d.ai.assertTextConfigured("copy");
-        const previousGeneration = record.generation;
         record.generation = {
           id: randomUUID(),
           status: "running",
           targets:
-            record.contentFirst && (!record.rows.length || expand)
+            record.contentFirst && (!record.rows.length || replan)
               ? []
               : targets,
           drafts: [],
-          ...(expand ? { replacesRows: true as const } : {}),
+          ...(adoptAccessFormat || previousGeneration?.answerFormat === "resource-access"
+            ? { answerFormat: "resource-access" as const }
+            : {}),
+          ...(replan ? { replacesRows: true as const } : {}),
           ...(previousGeneration?.research
             ? { research: previousGeneration.research }
             : {}),
-          ...(record.contentFirst && record.rows.length && !expand
+          ...(record.contentFirst && record.rows.length && !replan
             ? {
                 topics: record.rows.map((row) => ({
                   id: row.id!,
@@ -1017,9 +1033,9 @@ export class ZhidaoPublishingWorkflow {
         this.d.ai.assertTextConfigured("copy");
       }
       const generation = record.generation!;
-      const savedSuggestions =
+      const savedReview =
         resuming && publishingCanKeepDrafts(generation)
-          ? generation.validation!.issues
+          ? generation.validation
           : undefined;
       generation.status = "running";
       delete generation.message;
@@ -1113,18 +1129,27 @@ export class ZhidaoPublishingWorkflow {
           if (!generation.writingIssues.length) delete generation.writingIssues;
           this.store(record);
         }
-        if (incomplete.length)
+        if (incomplete.length) {
+          const { index, reason } = incomplete[0];
+          const detail = reason.replace(/[。！？]+$/u, "");
           throw new AppError(
             "INVALID_AI_RESPONSE",
-            `还有 ${incomplete.length} 条问答需要补写。第 ${incomplete[0].index + 1} 条${incomplete[0].reason}。已保留完成的问答，继续时仅补写剩余内容。`,
+            `还有 ${incomplete.length} 条问答需要补写。第 ${index + 1} 条：${detail}。已保留完成的问答，继续时仅补写剩余内容。`,
           );
+        }
         if (generation.planVersion) {
           // Rewriting has finished. If the review request fails, resuming only
           // rechecks these drafts instead of paying to rewrite them again.
+          const rewritten = new Set(
+            generation.rejectedDrafts?.map(({ index }) => generation.topics?.[index]?.id),
+          );
+          const previousSuggestions = (generation.validation?.suggestions ?? []).filter(
+            ({ rowId }) => !rewritten.has(rowId),
+          );
           delete generation.validation;
           this.store(record);
           const findings =
-            savedSuggestions ??
+            savedReview?.issues ??
             (await reviewPublishingDrafts(
               this.d.ai,
               record,
@@ -1132,26 +1157,26 @@ export class ZhidaoPublishingWorkflow {
               copy?.files ?? [],
             ));
           assertCurrent();
-          const issues = findings.filter(
-            (issue) => !publishingIsSuggestion(issue),
-          );
-          const suggestions = findings.flatMap((issue) => {
-            const topic = generation.topics?.[issue.index];
-            return topic && publishingIsSuggestion(issue)
-              ? [{ rowId: topic.id, reason: issue.reason }]
-              : [];
-          });
+          const suggestions = [
+            ...previousSuggestions,
+            ...findings.flatMap((issue) => {
+              const topic = generation.topics?.[issue.index];
+              return topic
+                ? [{
+                    rowId: topic.id,
+                    reason: issue.reason,
+                    ...(issue.kind === "unsupported" || !issue.kind
+                      ? { kind: "unsupported" as const }
+                      : {}),
+                  }]
+                : [];
+            }),
+          ];
           generation.validation = {
-            status: issues.length ? "failed" : "passed",
-            issues,
+            status: "passed",
+            issues: [],
             ...(suggestions.length ? { suggestions } : {}),
           };
-          this.store(record);
-          if (issues.length)
-            throw new AppError(
-              "QUESTION_INTENT_REVIEW",
-              `有 ${new Set(issues.map((issue) => issue.index)).size} 条问答中的信息需要核实。可让 AI 修正这些问答，或补充资源说明后再生成。`,
-            );
         }
         const image = generationResource.shape.image.safeParse(
           record.resource.image,
@@ -1161,6 +1186,8 @@ export class ZhidaoPublishingWorkflow {
             ? `<img src="${escapeHtml(image.data)}" alt="${escapeHtml(record.resource.title)}" />`
             : "";
         const previous = record.rows;
+        const previousById = new Map(previous.map((row) => [row.id, row]));
+        const rewritten = generation.rejectedDrafts?.map(({ index }) => index);
         const topics =
           generation.topics ??
           record.resource.keywords.map((keyword) => ({
@@ -1169,7 +1196,11 @@ export class ZhidaoPublishingWorkflow {
             relatedKeywords: [],
           }));
         record.rows = topics.map((topic, index) => {
-          if (previous[index]?.reviewed) return previous[index];
+          const saved = record.contentFirst
+            ? previousById.get(topic.id)
+            : previous[index];
+          if (saved && (saved.reviewed || (rewritten && !rewritten.includes(index))))
+            return saved;
           const draft = generation.drafts.find((row) => row.index === index)!;
           const share = record.contentFirst
             ? undefined
@@ -1183,8 +1214,9 @@ export class ZhidaoPublishingWorkflow {
               : {}),
             keyword: topic.keyword,
             question: draft.question,
-            answer:
-              (record.contentFirst
+            answer: generation.answerFormat === "resource-access"
+              ? draft.introduction
+              : (record.contentFirst
                 ? ""
                 : "<p><strong>点击链接获取网盘资源：</strong><br/></p>" +
                   `<p><a href="${url}">${url}</a><br/></p>`) +
@@ -1196,7 +1228,9 @@ export class ZhidaoPublishingWorkflow {
               cover,
             reviewed: false,
           };
-          const issue = publishingQuestionIssue(row, true);
+          const issue = generation.answerFormat
+            ? publishingRecordQuestionIssue(record, row)
+            : publishingQuestionIssue(row, true);
           if (issue) throw new AppError("INVALID_AI_RESPONSE", issue);
           return row;
         });
@@ -1224,6 +1258,59 @@ export class ZhidaoPublishingWorkflow {
     const records: PublishingRecord[] = [];
     for (const id of ids) records.push(await this.generate(id));
     return records;
+  }
+  async recheck(id: string, updatedAt: string) {
+    return this.locked(id, async () => {
+      const record = this.get(id);
+      const generation = record.generation;
+      if (!record.contentFirst || generation?.status !== "completed" ||
+          !record.rows.length)
+        throw new AppError("REVIEW_REQUIRED", "请先完成问答生成，再检查已保存的内容。");
+      const assertCurrent = () => {
+        if (this.get(id).updatedAt !== updatedAt)
+          throw new AppError("STALE_ROWS", "问答内容已更新，请重新读取后检查。");
+      };
+      assertCurrent();
+      for (const row of record.rows) {
+        const issue = publishingRecordQuestionIssue(record, row);
+        if (issue) throw new AppError("CONTENT_REVIEW", issue);
+      }
+      const files = record.resource.copyId
+        ? this.d.repo.getCopy(record.resource.copyId).files
+        : [];
+      const findings = await reviewPublishingDrafts(
+        this.d.ai, record, assertCurrent, files, true,
+      );
+      assertCurrent();
+      generation.validation = {
+        status: "passed",
+        issues: [],
+        suggestions: findings.map(({ index, reason, kind }) => ({
+          rowId: record.rows[index].id!,
+          reason,
+          ...(kind === "unsupported" ? { kind } : {}),
+        })),
+      };
+      // Submitted rows can still be checked, but their stored record is historical.
+      return record.publicationRunId ? record : this.store(record);
+    });
+  }
+  async previewTitles(id: string, updatedAt: string) {
+    return this.locked(id, async () => {
+      const record = this.get(id);
+      if (!record.contentFirst || record.generation?.status !== "completed" ||
+          !record.rows.length || record.rows.length > publishingQuestionLimit)
+        throw new AppError("REVIEW_REQUIRED", "请选择一份已生成的问答记录，再预览新标题。");
+      const assertCurrent = () => {
+        if (this.get(id).updatedAt !== updatedAt)
+          throw new AppError("STALE_ROWS", "问答已更新，请重新读取后预览。");
+      };
+      assertCurrent();
+      const { model } = this.d.ai.assertTextConfigured("copy");
+      const rows = await previewPublishingTitles(this.d.ai, record, model, assertCurrent);
+      assertCurrent();
+      return { model, rows };
+    });
   }
   saveRows(id: string, rows: PublishingRecord["rows"], generationId?: string) {
     const record = this.get(id);
@@ -1272,7 +1359,7 @@ export class ZhidaoPublishingWorkflow {
         );
       for (const row of rows) {
         if (!row.reviewed) continue;
-        const issue = publishingQuestionIssue(row, true);
+        const issue = publishingRecordQuestionIssue(record, row);
         if (issue) throw new AppError("CONTENT_REVIEW", issue);
         if (
           answerShares(row.answer).length ||
@@ -1396,7 +1483,7 @@ export class ZhidaoPublishingWorkflow {
           record.rows.some(
             (row) =>
               !row.reviewed ||
-              publishingQuestionIssue(row, record.linkedAnswerFormat),
+              publishingRecordQuestionIssue(record, row),
           ),
       )
     )

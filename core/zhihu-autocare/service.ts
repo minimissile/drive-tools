@@ -32,6 +32,7 @@ import type { ContentSourceExport } from "../../shared/content-sources";
 import type { PipixCandidate } from "../../shared/pipix";
 import {
   autocareConfigSchema,
+  hasAutocareOperations,
   autocareInteractionInput,
   autocareParticipationScope,
   autocareRandomLikeScope,
@@ -192,6 +193,7 @@ export class ZhihuAutocare {
     return (
       !this.closed &&
       this.state.enabled &&
+      (this.working || withinAutocareRun(this.state)) &&
       this.state.config.accountIds.includes(accountId)
     );
   }
@@ -317,6 +319,7 @@ export class ZhihuAutocare {
         });
     return {
       ...structuredClone(this.state),
+      supportsRunSetup: true as const,
       todayPlan: autocareDayPlan(this.state, zhihu, participation),
       blockers,
       busy: this.working,
@@ -443,8 +446,7 @@ export class ZhihuAutocare {
       this.persist();
     }
   }
-  private competing() {
-    const ids = this.state.config.accountIds;
+  private competing(ids = this.state.config.accountIds) {
     return this.d.operations
       .snapshot()
       .plans.filter(
@@ -469,18 +471,26 @@ export class ZhihuAutocare {
       this.persist();
       return this.snapshot();
     }
-    if (this.working) fail("正在收尾，请稍后开启");
-    const cfg = this.state.config;
+    return this.start(this.state.config, revision);
+  }
+  start(raw: unknown, revision: number) {
+    if (revision !== this.state.revision) fail("设置已更新，请刷新后操作");
+    if (this.closed) fail("工作台已关闭");
+    if (this.working) fail("正在收尾，请稍后开始");
+    if (this.state.enabled && withinAutocareRun(this.state))
+      fail("当前轮次正在运行，请在本轮结束后重新选择账号");
+    const cfg = {
+      ...autocareConfigSchema.parse(raw),
+      gapMinutes: autocareRunGapMinutes,
+    };
+    cfg.accountIds = [...new Set(cfg.accountIds)];
     assertAutocareAccountTargets(cfg);
-    if (
-      !cfg.accountIds.length ||
-      !(cfg.publish || cfg.answerRecommended || hasAutocareResearch(this.state))
-    )
+    if (!cfg.accountIds.length || !hasAutocareOperations(cfg))
       fail("请选择账号和至少一项操作");
     const snapshot = this.d.zhihu.snapshot();
     if (snapshot.busy || this.d.operations.isBusy)
       fail("原运营任务仍在执行，请完成后切换");
-    const conflicts = this.competing();
+    const conflicts = this.competing(cfg.accountIds);
     if (
       conflicts.some((p) =>
         p.accounts.some(
@@ -519,6 +529,13 @@ export class ZhihuAutocare {
         gapMinutes: Math.max(cfg.gapMinutes, p.gapMinutes),
       });
     }
+    for (const accountId of cfg.accountIds)
+      if (
+        autocareAccountDomain(cfg, accountId) !==
+        autocareAccountDomain(this.state.config, accountId)
+      )
+        delete this.state.interactionDiscovery[accountId];
+    this.state.config = cfg;
     this.state.identities = Object.fromEntries(
       cfg.accountIds.map((accountId) => [
         accountId,
@@ -582,11 +599,7 @@ export class ZhihuAutocare {
     this.state.blockedAccountIds = [];
     this.state.nextCheckAt = null;
     if (this.state.enabled) {
-      if (!(
-        cfg.publish ||
-        cfg.answerRecommended ||
-        hasAutocareResearch(this.state)
-      )) {
+      if (!hasAutocareOperations(cfg)) {
         this.state.enabled = false;
         this.state.message = "未选择操作，养号已关闭";
       } else
@@ -648,7 +661,7 @@ export class ZhihuAutocare {
     this.state.nextCheckAt = null;
     this.state.message =
       status === "completed"
-        ? "本轮数量已处理完毕，执行结果见计划与日志；重新开启可安排新批次"
+        ? "本轮数量已处理完毕，执行结果见计划与日志"
         : "本轮两小时已结束；未完成任务保留原因，不在截止后补做";
     this.event(`batch.${status}`, this.state.message);
     this.persist();
@@ -1089,7 +1102,7 @@ export class ZhihuAutocare {
     this.state.cycles[accountId] = cycle;
     this.event(
       "cycle.planned",
-      `已安排${cycle.targets.join("、") || "账号任务"}，到时才启用无头环境`,
+      `已安排${cycle.targets.join("、") || "账号任务"}，到时使用账号关联的比特窗口`,
       undefined,
       "info",
       { accountId, ...cycle },
@@ -1232,7 +1245,7 @@ export class ZhihuAutocare {
         this.state.blockedAccountIds.includes(id),
       )
         ? "账号需要处理，已保留后续排期"
-        : "计划已保存，等待随机任务时间（无头运行）";
+        : "计划已保存，等待下一项任务";
       this.persist();
       return;
     }
@@ -1264,10 +1277,10 @@ export class ZhihuAutocare {
     this.event(
       "cycle.started",
       due.publish
-        ? "已到发布排期，准备无头执行"
+        ? "已到发布排期，准备检查账号并执行"
         : due.cycle?.kind === "interaction"
-          ? "已到随机互动排期，准备无头执行"
-          : "已到任务排期，准备无头执行",
+          ? "已到随机互动排期，准备检查账号并执行"
+          : "已到任务排期，准备检查账号并执行",
       undefined,
       "info",
       {
@@ -1276,7 +1289,6 @@ export class ZhihuAutocare {
         cycleId: due.publish ? undefined : due.cycle?.id,
         cycleKind: due.publish ? "publish" : due.cycle?.kind,
         taskId: due.publish ? due.publishTaskId : undefined,
-        browserMode: "headless",
         targets: due.publish ? ["文章或回答发布"] : due.cycle?.targets,
       },
     );

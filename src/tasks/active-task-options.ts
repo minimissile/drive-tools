@@ -2,10 +2,6 @@ import type { Job } from "../../shared/types";
 import type { DiscoverySummary } from "../../shared/baidu-discovery";
 import type { TiebaDiscoveryTask } from "../../shared/tieba-resource-discovery";
 import type { TelegramActiveTask } from "../../shared/telegram-resources";
-import {
-  tiebaAnalysisPage,
-  tiebaAnalysisTitle,
-} from "../../shared/workbench-windows";
 import { operationLabels, type OperationRun } from "../../shared/zhidao";
 import { stageName } from "../resources/labels";
 import { operationPage } from "../zhidao/navigation";
@@ -59,14 +55,15 @@ export function activeTaskOptions(
     ...tiebaTasks.map<ActiveTaskOption>(({ kind, forum, page }) => ({
       value: `tieba-discovery:${kind}`,
       label: [
-        tiebaAnalysisTitle,
+        "贴吧数据分析",
         tiebaTaskLabels[kind],
         forum && `「${forum}」`,
         page !== undefined && `第 ${page} 页`,
       ]
         .filter(Boolean)
         .join(" · "),
-      page: tiebaAnalysisPage,
+      page: "tieba-analysis",
+      focus: { id: kind, kind: "tieba-discovery" },
     })),
     ...discovery
       .filter((run) => run.status === "running")

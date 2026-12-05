@@ -2,7 +2,7 @@
   display: none;
 }
 
-#main-content[data-page="tieba-analysis"]:has(.tieba-repost),
+#main-content:is([data-page="tieba-analysis"], [data-page="tieba-publishing"]):has(.tieba-repost),
 .tieba-analysis:has(.tieba-repost),
 .tieba-analysis-modes:has(.tieba-repost),
 .tieba-analysis-modes > .tab-panel:has(.tieba-repost),
@@ -13,7 +13,7 @@
   min-height: 0;
 }
 
-#main-content[data-page="tieba-analysis"]:has(.tieba-repost) {
+#main-content:is([data-page="tieba-analysis"], [data-page="tieba-publishing"]):has(.tieba-repost) {
   overflow: hidden;
 }
 
